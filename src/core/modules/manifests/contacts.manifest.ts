@@ -40,6 +40,12 @@ export const contactsManifest: ModuleManifest = {
       description: 'Archive and restore contacts',
       category: 'Contacts',
     },
+    {
+      code: 'contacts.financial',
+      name: 'Manage Contact Bank Accounts and Credit Limits',
+      description: 'See and edit the bank accounts and the credit limit of a contact',
+      category: 'Contacts',
+    },
   ],
   navigation: [
     {

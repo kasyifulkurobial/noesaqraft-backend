@@ -48,6 +48,13 @@ export class ContactsService {
     }
   }
 
+  /** Setting a credit limit or bank accounts is for contacts.financial; a user without it leaves both out of the request */
+  private assertFinancialAccess(dto: { creditLimit?: number; bankAccounts?: unknown[] }, financial: boolean): void {
+    if (!financial && (dto.creditLimit !== undefined || dto.bankAccounts !== undefined)) {
+      throw new ForbiddenException('Setting a credit limit or bank accounts needs the permission contacts.financial.');
+    }
+  }
+
   private checkTaxIdentity(input: TaxIdentityInput): TaxIdentity {
     const r = validateTaxIdentity(input);
     if (!r.ok) throw new BadRequestException(r.error);
@@ -72,6 +79,9 @@ export class ContactsService {
       throw new BadRequestException(
         'The parent contact was not found in this company.',
       );
+    }
+    if (!parent.isActive) {
+      throw new BadRequestException('The parent contact is archived: restore it first, or choose an active contact.');
     }
 
     // Traverse upwards to prevent circular ancestor chains (A -> B -> C -> A)
@@ -193,15 +203,6 @@ export class ContactsService {
       taxIdNumber: c.taxIdNumber,
       nitku: c.nitku,
       isPkp: c.isPkp,
-      creditLimit: c.creditLimit ? c.creditLimit.toFixed(2) : '0.00',
-      bankAccounts: c.bankAccounts.map((b) => ({
-        id: b.id,
-        bankName: b.bankName,
-        accountNumber: b.accountNumber,
-        accountHolder: b.accountHolder,
-        branch: b.branch,
-        isPrimary: b.isPrimary,
-      })),
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     }));
@@ -218,7 +219,7 @@ export class ContactsService {
   /**
    * Get single contact detail with addresses, parent company, and sub-contacts
    */
-  async findOne(tenantId: string, companyId: string, id: string) {
+  async findOne(tenantId: string, companyId: string, id: string, financial: boolean) {
     await this.assertModuleActive(tenantId);
 
     const contact = await this.contactsRepo.findById(tenantId, companyId, id);
@@ -244,20 +245,25 @@ export class ContactsService {
       isActive: contact.isActive,
       addresses: contact.addresses,
       tags: contact.tags.map((t) => t.tag),
-      bankAccounts: contact.bankAccounts.map((b) => ({
-        id: b.id,
-        bankName: b.bankName,
-        accountNumber: b.accountNumber,
-        accountHolder: b.accountHolder,
-        branch: b.branch,
-        isPrimary: b.isPrimary,
-      })),
       subContacts: contact.subContacts,
       taxIdType: contact.taxIdType,
       taxIdNumber: contact.taxIdNumber,
       nitku: contact.nitku,
       isPkp: contact.isPkp,
-      creditLimit: contact.creditLimit ? contact.creditLimit.toFixed(2) : '0.00',
+      // Bank accounts and the credit limit are left out of the reply for a user without contacts.financial
+      ...(financial
+        ? {
+            creditLimit: contact.creditLimit ? contact.creditLimit.toFixed(2) : '0.00',
+            bankAccounts: contact.bankAccounts.map((b) => ({
+              id: b.id,
+              bankName: b.bankName,
+              accountNumber: b.accountNumber,
+              accountHolder: b.accountHolder,
+              branch: b.branch,
+              isPrimary: b.isPrimary,
+            })),
+          }
+        : {}),
       createdAt: contact.createdAt.toISOString(),
       updatedAt: contact.updatedAt.toISOString(),
     };
@@ -271,8 +277,10 @@ export class ContactsService {
     companyId: string,
     userId: string,
     dto: CreateContactDto,
+    financial: boolean,
   ) {
     await this.assertModuleActive(tenantId);
+    this.assertFinancialAccess(dto, financial);
 
     if (dto.parentContactId) {
       await this.validateParentContact(tenantId, companyId, dto.parentContactId);
@@ -298,7 +306,7 @@ export class ContactsService {
       payload: { name: contact.name, type: contact.type, isCustomer: contact.isCustomer, isVendor: contact.isVendor },
     });
 
-    return this.findOne(tenantId, companyId, contact.id);
+    return this.findOne(tenantId, companyId, contact.id, financial);
   }
 
   /**
@@ -310,8 +318,10 @@ export class ContactsService {
     userId: string,
     id: string,
     dto: UpdateContactDto,
+    financial: boolean,
   ) {
     await this.assertModuleActive(tenantId);
+    this.assertFinancialAccess(dto, financial);
 
     const existing = await this.contactsRepo.findById(tenantId, companyId, id);
     if (!existing) {
@@ -350,7 +360,7 @@ export class ContactsService {
       payload: { updatedFields: providedFields(dto) },
     });
 
-    return this.findOne(tenantId, companyId, id);
+    return this.findOne(tenantId, companyId, id, financial);
   }
 
   /**

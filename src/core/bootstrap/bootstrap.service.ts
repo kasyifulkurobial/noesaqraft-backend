@@ -142,6 +142,12 @@ export class BootstrapService implements OnApplicationBootstrap {
         description: 'Menonaktifkan dan memulihkan kontak mitra bisnis',
       },
       {
+        code: CORE_PERMISSIONS.CONTACTS_FINANCIAL,
+        name: 'Manage Contact Bank Accounts and Credit Limits',
+        category: 'Kontak',
+        description: 'See and edit the bank accounts and the credit limit of a contact',
+      },
+      {
         code: CORE_PERMISSIONS.PRODUCTS_READ,
         name: 'Lihat Produk',
         category: 'Produk',
@@ -362,6 +368,7 @@ export class BootstrapService implements OnApplicationBootstrap {
           CORE_PERMISSIONS.CONTACTS_CREATE,
           CORE_PERMISSIONS.CONTACTS_UPDATE,
           CORE_PERMISSIONS.CONTACTS_ARCHIVE,
+          CORE_PERMISSIONS.CONTACTS_FINANCIAL,
           CORE_PERMISSIONS.PRODUCTS_READ,
           CORE_PERMISSIONS.PRODUCTS_CREATE,
           CORE_PERMISSIONS.PRODUCTS_UPDATE,

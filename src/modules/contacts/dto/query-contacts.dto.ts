@@ -1,10 +1,14 @@
-import { IsOptional, IsString, IsEnum, IsIn, IsInt, IsUUID, Min, Max } from 'class-validator';
+import { IsOptional, IsString, IsEnum, IsIn, IsInt, IsUUID, Min, Max, MaxLength } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ContactTypeEnum } from './create-contact.dto';
+
+/** Longest search text: a contact name is up to 200 characters, but nobody types a whole name to find it, and a long text is a costly substring match */
+export const CONTACT_SEARCH_MAX_LENGTH = 100;
 
 export class QueryContactsDto {
   @IsOptional()
   @IsString()
+  @MaxLength(CONTACT_SEARCH_MAX_LENGTH, { message: `Search text must be at most ${CONTACT_SEARCH_MAX_LENGTH} characters` })
   search?: string;
 
   @IsOptional()

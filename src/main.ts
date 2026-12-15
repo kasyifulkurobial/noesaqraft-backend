@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { ForbiddenException, Logger, ValidationPipe } from '@nestjs/common';
 import * as cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
@@ -58,7 +58,8 @@ async function bootstrap() {
         callback(null, true);
       } else {
         logger.warn(`[Security] CORS access rejected for origin: ${origin}`);
-        callback(new Error('Origin tidak diizinkan oleh kebijakan CORS'), false);
+        // An HttpException, so the global filter answers 403 with this message (a plain Error would come out as a 500)
+        callback(new ForbiddenException('Origin is not allowed by the CORS policy'), false);
       }
     },
     credentials: true,

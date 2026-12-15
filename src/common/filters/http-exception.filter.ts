@@ -32,7 +32,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let errorCode = 'INTERNAL_SERVER_ERROR';
-    let errorMessage = 'Terjadi kesalahan internal pada server';
+    let errorMessage = 'An internal server error occurred';
     let details: any = undefined;
 
     if (exception instanceof HttpException) {
@@ -48,7 +48,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
         if (Array.isArray(obj.message)) {
           // Class-validator error array
           details = obj.message;
-          errorMessage = obj.message[0] || 'Validasi masukan gagal';
+          errorMessage = obj.message[0] || 'Input validation failed';
         }
       }
     } else if (exception instanceof Error) {

@@ -64,9 +64,6 @@ export class ContactsRepository {
           take: 1,
           select: { city: true, province: true, street: true },
         },
-        bankAccounts: {
-          orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-        },
         tags: { select: { tag: { select: { id: true, name: true, colorHex: true } } } },
       },
     });
@@ -116,6 +113,7 @@ export class ContactsRepository {
       select: {
         id: true,
         parentContactId: true,
+        isActive: true,
       },
     });
   }
@@ -162,7 +160,7 @@ export class ContactsRepository {
           data: {
             tenantId,
             contactId: created.id,
-            label: dto.address.label || 'Kantor Utama',
+            label: dto.address.label || 'Head office',
             street: dto.address.street.trim(),
             street2: dto.address.street2?.trim() || null,
             city: dto.address.city.trim(),
@@ -179,7 +177,7 @@ export class ContactsRepository {
                 tenantId,
                 contactId: created.id,
                 type: a.type ?? 'CONTACT',
-                label: a.label || 'Alamat',
+                label: a.label || 'Address',
                 street: a.street.trim(),
                 street2: a.street2?.trim() || null,
                 city: a.city.trim(),
@@ -269,7 +267,7 @@ export class ContactsRepository {
             data: {
               tenantId,
               contactId: id,
-              label: dto.address.label || 'Kantor Utama',
+              label: dto.address.label || 'Head office',
               street: dto.address.street.trim(),
               street2: dto.address.street2?.trim() || null,
               city: dto.address.city.trim(),
@@ -289,7 +287,7 @@ export class ContactsRepository {
                 tenantId,
                 contactId: id,
                 type: a.type ?? 'CONTACT',
-                label: a.label || 'Alamat',
+                label: a.label || 'Address',
                 street: a.street.trim(),
                 street2: a.street2?.trim() || null,
                 city: a.city.trim(),

@@ -23,6 +23,7 @@ import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
+import { canSeeContactFinancials } from './contacts-access';
 
 @Controller('contacts')
 @UseGuards(AuthGuard, PermissionsGuard)
@@ -105,7 +106,7 @@ export class ContactsController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.contactsService.findOne(user.tenantId, companyId, id);
+    return this.contactsService.findOne(user.tenantId, companyId, id, canSeeContactFinancials(user));
   }
 
   /**
@@ -119,7 +120,7 @@ export class ContactsController {
     @Body() dto: CreateContactDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.contactsService.create(user.tenantId, companyId, user.userId, dto);
+    return this.contactsService.create(user.tenantId, companyId, user.userId, dto, canSeeContactFinancials(user));
   }
 
   /**
@@ -133,7 +134,7 @@ export class ContactsController {
     @Body() dto: UpdateContactDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.contactsService.update(user.tenantId, companyId, user.userId, id, dto);
+    return this.contactsService.update(user.tenantId, companyId, user.userId, id, dto, canSeeContactFinancials(user));
   }
 
   /**

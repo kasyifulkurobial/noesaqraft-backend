@@ -1,10 +1,13 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  // pg_trgm: trigram indexes that make substring search (ILIKE '%text%') use an index
+  extensions = [pg_trgm]
 }
 
 // -------------------------------------------------------------
@@ -686,11 +689,20 @@ model Contact {
   analyticLines    AnalyticLine[]
   dunningLogs      DunningLog[]
 
-  @@index([tenantId, companyId, isActive])
+  // Lists: filtered by company and active state, sorted by creation date (default) or name
+  @@index([tenantId, companyId, isActive, createdAt(sort: Desc)])
+  @@index([tenantId, companyId, isActive, name])
   @@index([tenantId, companyId, isCustomer])
   @@index([tenantId, companyId, isVendor])
-  @@index([name])
+  // Duplicate warning: exact tax number
+  @@index([tenantId, companyId, taxIdNumber])
   @@index([parentContactId])
+  // Search box and duplicate warning (ILIKE '%text%' and ILIKE 'text'): one trigram index per searched column
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_contacts_name_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_contacts_email_trgm_idx")
+  @@index([phone(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_contacts_phone_trgm_idx")
+  @@index([mobile(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_contacts_mobile_trgm_idx")
+  @@index([taxIdNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_contacts_tax_trgm_idx")
   @@map("mod_contacts")
 }
 
