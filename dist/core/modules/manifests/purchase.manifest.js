@@ -1,0 +1,137 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.purchaseManifest = void 0;
+exports.purchaseManifest = {
+    id: 'purchase',
+    name: 'Purchase',
+    version: '1.0.0',
+    summary: 'Procurement, Requests for Quotation (RFQ), vendor purchase orders and price comparison',
+    description: 'Manage procurement and vendors in one place, with price comparison, vendor pricelists and official PDF printouts.',
+    author: 'Nusa ERP Procurement Team',
+    edition: 'community',
+    category: 'operations',
+    sequence: 40,
+    isCore: false,
+    dependencies: ['contacts', 'products'],
+    optionalDependencies: ['inventory', 'invoicing', 'accounting', 'manufacturing'],
+    capabilities: [
+        'purchase.rfq',
+        'purchase.orders',
+        'purchase.pricelists',
+        'purchase.alternatives',
+        'purchase.comparison',
+        'purchase.reports',
+    ],
+    icon: 'mdi-shopping-outline',
+    color: '#79A88B',
+    permissions: [
+        {
+            code: 'purchase.read',
+            name: 'View Purchases',
+            description: 'View RFQs, purchase orders and vendor pricelists',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.create',
+            name: 'Create Purchases',
+            description: 'Create RFQs and alternative vendor quotations',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.update',
+            name: 'Edit Purchases',
+            description: 'Update draft RFQs and their lines',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.confirm',
+            name: 'Confirm Purchase Orders',
+            description: 'Approve and confirm purchase orders (PO)',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.approve',
+            name: 'Approve Purchase Orders',
+            description: 'Approve orders above the approval threshold and confirm them without a second step',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.cancel',
+            name: 'Cancel Purchases',
+            description: 'Cancel RFQs or purchase orders',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.manage',
+            name: 'Full Purchase Management',
+            description: 'Full administrative access to purchasing operations',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.pricelists.manage',
+            name: 'Manage Vendor Pricelists',
+            description: 'Manage vendor reference prices, quantity tiers and lead times',
+            category: 'Purchase',
+        },
+        {
+            code: 'purchase.reports.read',
+            name: 'View Purchase Reports',
+            description: 'View purchasing metrics and vendor price comparison',
+            category: 'Purchase',
+        },
+    ],
+    navigation: [
+        {
+            id: 'purchase-orders-group',
+            label: 'Orders',
+            icon: 'mdi-clipboard-check-outline',
+            path: '/purchase/rfqs',
+            order: 10,
+            permissions: ['purchase.read'],
+            children: [
+                { id: 'purchase-rfq', label: 'Requests for Quotation', icon: 'mdi-file-document-edit-outline', path: '/purchase/rfqs', order: 10, permissions: ['purchase.read'] },
+                { id: 'purchase-orders', label: 'Purchase Orders', icon: 'mdi-clipboard-check-outline', path: '/purchase/orders', order: 20, permissions: ['purchase.read'] },
+                { id: 'purchase-vendors', label: 'Vendors', icon: 'mdi-domain', path: '/purchase/vendors', order: 30, permissions: ['contacts.read'] },
+            ],
+        },
+        {
+            id: 'purchase-products-group',
+            label: 'Products',
+            icon: 'mdi-package-variant-closed',
+            path: '/products',
+            order: 20,
+            permissions: ['products.read'],
+            children: [
+                { id: 'purchase-products', label: 'Products', icon: 'mdi-package-variant-closed', path: '/products', order: 10, permissions: ['products.read'] },
+                { id: 'purchase-product-variants', label: 'Product Variants', icon: 'mdi-shape-plus-outline', path: '/products/templates', order: 20, permissions: ['products.read'] },
+            ],
+        },
+        {
+            id: 'purchase-reporting-group',
+            label: 'Reporting',
+            icon: 'mdi-chart-box-outline',
+            path: '/purchase/reports/purchase',
+            order: 30,
+            permissions: ['purchase.reports.read'],
+            children: [
+                { id: 'purchase-report-purchase', label: 'Purchase Analysis', icon: 'mdi-chart-line', path: '/purchase/reports/purchase', order: 10, permissions: ['purchase.reports.read'] },
+                { id: 'purchase-report-vendors', label: 'Vendors', icon: 'mdi-domain', path: '/purchase/reports/vendors', order: 20, permissions: ['purchase.reports.read'] },
+                { id: 'purchase-report-products', label: 'Products', icon: 'mdi-package-variant', path: '/purchase/reports/products', order: 30, permissions: ['purchase.reports.read'] },
+                { id: 'purchase-report-buyers', label: 'Buyers', icon: 'mdi-account-tie', path: '/purchase/reports/buyers', order: 40, permissions: ['purchase.reports.read'] },
+            ],
+        },
+        {
+            id: 'purchase-configuration-group',
+            label: 'Configuration',
+            icon: 'mdi-cog-outline',
+            path: '/purchase/settings',
+            order: 40,
+            permissions: ['purchase.manage', 'purchase.pricelists.manage'],
+            children: [
+                { id: 'purchase-settings', label: 'Settings', icon: 'mdi-tune', path: '/purchase/settings', order: 10, permissions: ['purchase.manage'] },
+                { id: 'purchase-pricelists', label: 'Vendor Price Lists', icon: 'mdi-tag-multiple-outline', path: '/purchase/pricelists', order: 20, permissions: ['purchase.pricelists.manage', 'purchase.manage'] },
+            ],
+        },
+    ],
+};
+//# sourceMappingURL=purchase.manifest.js.map

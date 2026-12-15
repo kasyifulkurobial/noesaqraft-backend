@@ -1,0 +1,1 @@
+{"version":3,"file":"utc-timestamp.js","sourceRoot":"","sources":["../../../src/common/sql/utc-timestamp.ts"],"names":[],"mappings":";;AAOA,oCAEC;AATD,2CAAwC;AAOxC,SAAgB,YAAY,CAAC,CAAO;IAClC,OAAO,eAAM,CAAC,GAAG,CAAA,GAAG,CAAC,CAAC,WAAW,EAAE,CAAC,OAAO,CAAC,GAAG,EAAE,EAAE,CAAC,aAAa,CAAC;AACpE,CAAC"}

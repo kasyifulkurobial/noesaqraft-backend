@@ -1,0 +1,43 @@
+import type { DiningAreaDto, KitchenTicketDto, PageResult, RestaurantOrderDetailDto, RestaurantOrderListItemDto, RestaurantSplitResultDto, RestaurantTableDto } from '@nusa-erp/core-manifest';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import { AuditService } from '../../core/audit/audit.service';
+import { PriceResolverService } from '../../core/events/price-resolver.service';
+import type { ModuleActor } from '../../core/modules/module-active.guard';
+import { PosOrdersService } from '../pos/pos-orders.service';
+import { AreaDto, CancelRestaurantOrderDto, CreateOrderDto, OrderLinesDto, PayOrderDto, MergeOrderDto, QueryRestaurantOrdersDto, SendToKitchenDto, SplitOrderDto, TableDto, TicketStatusDto, TransferTableDto } from './dto/restaurant.dto';
+export declare class RestaurantService {
+    private readonly prisma;
+    private readonly audit;
+    private readonly pricing;
+    private readonly pos;
+    constructor(prisma: PrismaService, audit: AuditService, pricing: PriceResolverService, pos: PosOrdersService);
+    areas(actor: ModuleActor): Promise<DiningAreaDto[]>;
+    createArea(actor: ModuleActor, dto: AreaDto): Promise<DiningAreaDto[]>;
+    tables(actor: ModuleActor): Promise<RestaurantTableDto[]>;
+    saveTable(actor: ModuleActor, id: string | null, dto: TableDto): Promise<RestaurantTableDto[]>;
+    list(actor: ModuleActor, q: QueryRestaurantOrdersDto): Promise<PageResult<RestaurantOrderListItemDto>>;
+    get(actor: ModuleActor, id: string): Promise<RestaurantOrderDetailDto>;
+    private readonly orderInclude;
+    private priceMap;
+    private isPkp;
+    private toListItem;
+    create(actor: ModuleActor, dto: CreateOrderDto): Promise<RestaurantOrderDetailDto>;
+    setLines(actor: ModuleActor, id: string, dto: OrderLinesDto): Promise<RestaurantOrderDetailDto>;
+    send(actor: ModuleActor, id: string, dto: SendToKitchenDto): Promise<RestaurantOrderDetailDto>;
+    kitchen(actor: ModuleActor): Promise<KitchenTicketDto[]>;
+    setTicketStatus(actor: ModuleActor, ticketId: string, dto: TicketStatusDto): Promise<KitchenTicketDto>;
+    pay(actor: ModuleActor, id: string, dto: PayOrderDto): Promise<RestaurantOrderDetailDto>;
+    settle(actor: ModuleActor, id: string): Promise<RestaurantOrderDetailDto>;
+    cancel(actor: ModuleActor, id: string, dto: CancelRestaurantOrderDto): Promise<RestaurantOrderDetailDto>;
+    private releaseTable;
+    transferTable(actor: ModuleActor, id: string, dto: TransferTableDto): Promise<RestaurantOrderDetailDto>;
+    split(actor: ModuleActor, id: string, dto: SplitOrderDto): Promise<RestaurantSplitResultDto>;
+    merge(actor: ModuleActor, id: string, dto: MergeOrderDto): Promise<RestaurantOrderDetailDto>;
+    forPosOrder(actor: ModuleActor, posOrderId: string): Promise<{
+        orderId: string | null;
+        orderNumber: string | null;
+        ticketCount: number;
+    }>;
+    private lock;
+    private log;
+}

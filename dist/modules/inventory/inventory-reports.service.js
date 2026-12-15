@@ -1,0 +1,322 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.InventoryReportsService = void 0;
+const common_1 = require("@nestjs/common");
+const prisma_service_1 = require("../../core/prisma/prisma.service");
+const stock_ledger_repository_1 = require("./stock-ledger.repository");
+const stock_operations_repository_1 = require("./stock-operations.repository");
+const inventory_valuation_service_1 = require("./inventory-valuation.service");
+const operation_dashboard_1 = require("./operation-dashboard");
+const date_range_1 = require("../../common/date-range");
+let InventoryReportsService = class InventoryReportsService {
+    prisma;
+    ledger;
+    operations;
+    valuation;
+    constructor(prisma, ledger, operations, valuation) {
+        this.prisma = prisma;
+        this.ledger = ledger;
+        this.operations = operations;
+        this.valuation = valuation;
+    }
+    async overview(tenantId, companyId) {
+        const [warehouseCount, stockedProductCount, warehouses, openOperations, recentMovements, configs] = await Promise.all([
+            this.prisma.warehouse.count({ where: { tenantId, companyId, isActive: true } }),
+            this.ledger.countStockedProducts(this.prisma, companyId),
+            this.prisma.warehouse.findMany({
+                where: { tenantId, companyId, isActive: true },
+                select: { id: true, name: true, code: true },
+                orderBy: { code: 'asc' },
+            }),
+            this.prisma.stockOperation.findMany({
+                where: {
+                    tenantId,
+                    companyId,
+                    status: { in: ['DRAFT', 'READY'] },
+                },
+                select: {
+                    id: true,
+                    type: true,
+                    status: true,
+                    warehouseId: true,
+                    operationTypeId: true,
+                    scheduledDate: true,
+                    backorderOfId: true,
+                },
+            }),
+            this.operations.recentMovements(tenantId, companyId, 8),
+            this.prisma.operationTypeConfig.findMany({
+                where: { tenantId, companyId, isActive: true },
+                select: {
+                    id: true,
+                    warehouseId: true,
+                    warehouse: { select: { name: true, code: true } },
+                    type: true,
+                    name: true,
+                    sequencePrefix: true,
+                    showOnDashboard: true,
+                    sequence: true,
+                },
+                orderBy: [{ sequence: 'asc' }, { sequencePrefix: 'asc' }],
+            }),
+        ]);
+        const countByType = (type) => openOperations.filter((op) => op.type === type).length;
+        const mappedConfigs = configs.map((c) => ({
+            id: c.id,
+            warehouseId: c.warehouseId,
+            warehouseName: c.warehouse?.name ?? null,
+            warehouseCode: c.warehouse?.code ?? null,
+            type: c.type,
+            name: c.name,
+            sequencePrefix: c.sequencePrefix,
+            showOnDashboard: c.showOnDashboard,
+            sequence: c.sequence,
+        }));
+        return {
+            warehouseCount,
+            stockedProductCount,
+            pendingReceipts: countByType('RECEIPT'),
+            pendingDeliveries: countByType('DELIVERY'),
+            pendingTransfers: countByType('INTERNAL_TRANSFER'),
+            pendingAdjustments: countByType('ADJUSTMENT'),
+            recentMovements,
+            operationCards: (0, operation_dashboard_1.buildOperationCards)(warehouses, openOperations, mappedConfigs),
+        };
+    }
+    async stock(companyId, q) {
+        const groupBy = q.groupBy ?? 'product';
+        const page = q.page ?? 1;
+        const limit = q.limit ?? 50;
+        const { rows, total } = await this.ledger.stockReport(companyId, groupBy, {
+            warehouseId: q.warehouseId,
+            locationId: q.locationId,
+            productId: q.productId,
+            search: q.search?.trim() || undefined,
+            page,
+            limit,
+        });
+        return {
+            items: rows.map((r) => ({
+                key: [r.productId, r.warehouseId, r.locationId].filter(Boolean).join(':') || 'unassigned',
+                productId: r.productId,
+                productName: r.productName,
+                productSku: r.productSku,
+                baseUomSymbol: r.baseUomSymbol,
+                warehouseId: r.warehouseId,
+                warehouseCode: r.warehouseCode,
+                warehouseName: r.warehouseName,
+                locationId: r.locationId,
+                locationCode: r.locationCode,
+                onHand: r.onHand.toString(),
+                reserved: r.reserved.toString(),
+                available: r.onHand.sub(r.reserved).toString(),
+                incoming: r.incoming.toString(),
+                outgoing: r.outgoing.toString(),
+                forecasted: r.onHand.add(r.incoming).sub(r.outgoing).toString(),
+            })),
+            total,
+            page,
+            limit,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+        };
+    }
+    movements(tenantId, companyId, q) {
+        return this.operations.findMovements(tenantId, companyId, q);
+    }
+    async productSummary(tenantId, companyId, productId) {
+        const product = await this.prisma.product.findFirst({
+            where: { id: productId, tenantId, companyId },
+            select: { id: true, productType: true, baseUom: { select: { symbol: true } } },
+        });
+        if (!product)
+            throw new common_1.NotFoundException('Product not found');
+        const [totals, movementCount] = await Promise.all([
+            this.ledger.productTotals(this.prisma, companyId, productId),
+            this.prisma.stockMovement.count({ where: { tenantId, companyId, productId } }),
+        ]);
+        return {
+            productId,
+            isStockable: product.productType === 'GOODS',
+            baseUomSymbol: product.baseUom.symbol,
+            onHand: totals.onHand.toString(),
+            reserved: totals.reserved.toString(),
+            available: totals.onHand.sub(totals.reserved).toString(),
+            movementCount,
+        };
+    }
+    linkedToSalesOrder(tenantId, companyId, salesOrderId) {
+        return this.operations.linkedSummary(tenantId, companyId, { salesOrderId });
+    }
+    linkedToPurchaseOrder(tenantId, companyId, purchaseOrderId) {
+        return this.operations.linkedSummary(tenantId, companyId, { purchaseOrderId });
+    }
+    valuationReport(tenantId, companyId, q) {
+        return this.valuation.getValuationReport(tenantId, companyId, q);
+    }
+    valuationLayers(tenantId, companyId, q) {
+        return this.valuation.getValuationLayers(tenantId, companyId, q);
+    }
+    async movesAnalysis(tenantId, companyId, q) {
+        const where = {
+            tenantId,
+            companyId,
+            ...(q.startDate || q.endDate
+                ? {
+                    effectiveAt: {
+                        ...(q.startDate ? { gte: (0, date_range_1.startOfLocalDay)(q.startDate) } : {}),
+                        ...(q.endDate ? { lte: (0, date_range_1.endOfLocalDay)(q.endDate) } : {}),
+                    },
+                }
+                : {}),
+            ...(q.categoryId ? { product: { categoryId: q.categoryId } } : {}),
+            ...(q.warehouseId
+                ? {
+                    OR: [
+                        { sourceLocation: { warehouseId: q.warehouseId } },
+                        { destinationLocation: { warehouseId: q.warehouseId } },
+                    ],
+                }
+                : {}),
+        };
+        const movements = await this.prisma.stockMovement.findMany({
+            where,
+            include: {
+                product: { select: { id: true, name: true, internalReference: true, categoryId: true, category: { select: { id: true, name: true } } } },
+                sourceLocation: { select: { type: true, warehouseId: true, warehouse: { select: { id: true, name: true, code: true } } } },
+                destinationLocation: { select: { type: true, warehouseId: true, warehouse: { select: { id: true, name: true, code: true } } } },
+            },
+            orderBy: { effectiveAt: 'asc' },
+        });
+        const isOwned = (t) => t === 'INTERNAL' || t === 'TRANSIT';
+        let totalInQty = 0;
+        let totalOutQty = 0;
+        const monthlyMap = new Map();
+        const categoryMap = new Map();
+        const productMap = new Map();
+        const warehouseMap = new Map();
+        for (const m of movements) {
+            const isOwnedSource = isOwned(m.sourceLocation.type);
+            const isOwnedDest = isOwned(m.destinationLocation.type);
+            const qty = Number(m.baseQuantity);
+            const isIn = isOwnedDest && !isOwnedSource;
+            const isOut = isOwnedSource && !isOwnedDest;
+            if (isIn)
+                totalInQty += qty;
+            if (isOut)
+                totalOutQty += qty;
+            const period = new Date(m.effectiveAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 7);
+            const mon = monthlyMap.get(period) ?? { inQty: 0, outQty: 0, netQty: 0 };
+            if (isIn)
+                mon.inQty += qty;
+            if (isOut)
+                mon.outQty += qty;
+            mon.netQty = mon.inQty - mon.outQty;
+            monthlyMap.set(period, mon);
+            const catId = m.product.category?.id || 'uncategorized';
+            const catName = m.product.category?.name || 'Uncategorized';
+            const cat = categoryMap.get(catId) ?? { categoryId: catId, categoryName: catName, totalMovements: 0, inQty: 0, outQty: 0, totalQty: 0 };
+            cat.totalMovements += 1;
+            if (isIn)
+                cat.inQty += qty;
+            if (isOut)
+                cat.outQty += qty;
+            cat.totalQty += qty;
+            categoryMap.set(catId, cat);
+            const prod = productMap.get(m.productId) ?? {
+                productId: m.productId,
+                productName: m.product.name,
+                sku: m.product.internalReference,
+                inQty: 0,
+                outQty: 0,
+                netQty: 0,
+            };
+            if (isIn)
+                prod.inQty += qty;
+            if (isOut)
+                prod.outQty += qty;
+            prod.netQty = prod.inQty - prod.outQty;
+            productMap.set(m.productId, prod);
+            const srcWh = m.sourceLocation.warehouse;
+            const dstWh = m.destinationLocation.warehouse;
+            const touchWh = (wh, dir) => {
+                const wEntry = warehouseMap.get(wh.id) ?? {
+                    warehouseId: wh.id,
+                    warehouseName: wh.name,
+                    warehouseCode: wh.code,
+                    totalMovements: 0,
+                    inQty: 0,
+                    outQty: 0,
+                };
+                wEntry.totalMovements += 1;
+                if (dir === 'in')
+                    wEntry.inQty += qty;
+                else if (dir === 'out')
+                    wEntry.outQty += qty;
+                warehouseMap.set(wh.id, wEntry);
+            };
+            if (srcWh && dstWh && srcWh.id !== dstWh.id) {
+                touchWh(srcWh, 'out');
+                touchWh(dstWh, 'in');
+            }
+            else if (dstWh && isIn) {
+                touchWh(dstWh, 'in');
+            }
+            else if (srcWh && isOut) {
+                touchWh(srcWh, 'out');
+            }
+            else if (dstWh || srcWh) {
+                touchWh((dstWh ?? srcWh), 'internal');
+            }
+        }
+        const netChangeQty = totalInQty - totalOutQty;
+        const turnoverRate = totalInQty + totalOutQty > 0
+            ? Math.round((totalOutQty / (totalInQty + totalOutQty)) * 100)
+            : 0;
+        const monthlyTrajectory = Array.from(monthlyMap.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([period, d]) => ({ period, inQty: Math.round(d.inQty), outQty: Math.round(d.outQty), netQty: Math.round(d.netQty) }));
+        const totalCatQty = Array.from(categoryMap.values()).reduce((sum, c) => sum + c.totalQty, 0);
+        const categoryBreakdown = Array.from(categoryMap.values())
+            .map((c) => ({
+            ...c,
+            percentage: totalCatQty > 0 ? Math.round((c.totalQty / totalCatQty) * 100) : 0,
+        }))
+            .sort((a, b) => b.totalQty - a.totalQty);
+        const productBreakdown = Array.from(productMap.values())
+            .sort((a, b) => (b.inQty + b.outQty) - (a.inQty + a.outQty))
+            .slice(0, 50);
+        const warehouseBreakdown = Array.from(warehouseMap.values())
+            .sort((a, b) => b.totalMovements - a.totalMovements);
+        return {
+            kpis: {
+                totalMovements: movements.length,
+                totalInQty: Math.round(totalInQty),
+                totalOutQty: Math.round(totalOutQty),
+                netChangeQty: Math.round(netChangeQty),
+                turnoverRate,
+            },
+            monthlyTrajectory,
+            categoryBreakdown,
+            productBreakdown,
+            warehouseBreakdown,
+        };
+    }
+};
+exports.InventoryReportsService = InventoryReportsService;
+exports.InventoryReportsService = InventoryReportsService = __decorate([
+    (0, common_1.Injectable)(),
+    __metadata("design:paramtypes", [prisma_service_1.PrismaService,
+        stock_ledger_repository_1.StockLedgerRepository,
+        stock_operations_repository_1.StockOperationsRepository,
+        inventory_valuation_service_1.InventoryValuationService])
+], InventoryReportsService);
+//# sourceMappingURL=inventory-reports.service.js.map

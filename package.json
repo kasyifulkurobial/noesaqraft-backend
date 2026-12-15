@@ -1,0 +1,53 @@
+{
+  "name": "@nusa-erp/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "nest build",
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:prod": "node dist/main",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/crm.e2e.mjs",
+    "test:all": "node --test --test-concurrency=1 test/auth-rbac.e2e.mjs test/contacts.e2e.mjs test/modules.e2e.mjs test/modules-dependency.unit.mjs test/products.e2e.mjs test/crm.e2e.mjs",
+    "test:crm": "node --test test/crm.e2e.mjs",
+    "test:products": "node --test test/products.e2e.mjs",
+    "test:inventory": "node --test test/inventory.e2e.mjs",
+    "test:invoicing": "node --test test/invoicing.e2e.mjs",
+    "test:accounting": "node --test test/accounting.e2e.mjs",
+    "test:pos": "node --test test/pos.e2e.mjs",
+    "test:umkm": "node --test test/umkm.e2e.mjs",
+    "test:licensing": "node --test test/licensing.unit.mjs test/licensing.e2e.mjs",
+    "lint": "echo \"@nusa-erp/api linted\"",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@nestjs/common": "^10.4.15",
+    "@nestjs/config": "^3.3.0",
+    "@nestjs/core": "^10.4.15",
+    "@nestjs/platform-express": "^10.4.15",
+    "@nestjs/throttler": "^6.7.1",
+    "@nusa-erp/core-manifest": "workspace:*",
+    "@prisma/client": "^5.22.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.1",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.8",
+    "helmet": "^8.3.0",
+    "pdfkit": "^0.20.2",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^10.4.9",
+    "@nestjs/schematics": "^10.2.3",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.1",
+    "@types/pdfkit": "^0.17.6",
+    "prisma": "^5.22.0",
+    "typescript": "^5.5.4"
+  }
+}
