@@ -1,5 +1,5 @@
 // Phase 18.3 — Activities & Chatter E2E Suite
-// Run via: node --test apps/api/test/activities-chatter.e2e.mjs
+// Run via: node --test test/activities-chatter.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';

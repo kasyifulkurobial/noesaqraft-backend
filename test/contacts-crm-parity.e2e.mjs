@@ -368,7 +368,11 @@ test('Contacts and CRM parity fixes', async (t) => {
     const old = await prisma.contact.findUniqueOrThrow({ where: { id: source.id } });
     assert.equal(old.isActive, false, 'the merged contact is archived');
     assert.match(old.notes ?? '', /Merged into/);
-    assert.equal((await api('POST', `/contacts/${target.id}/merge`, { ...A(), body: { sourceIds: [source.id] } })).status, 200, 'merging an archived duplicate again is harmless');
+    // An archived duplicate was merged (or archived) before: merging it again is refused, so its "Merged into" note keeps pointing at the right contact
+    const again = await api('POST', `/contacts/${target.id}/merge`, { ...A(), body: { sourceIds: [source.id] } });
+    assert.equal(again.status, 400, JSON.stringify(again.data));
+    assert.match(JSON.stringify(again.data), /Archived contacts cannot be merged/);
+    assert.equal((await prisma.contact.findUniqueOrThrow({ where: { id: source.id } })).notes, old.notes, 'the note is not rewritten');
   });
 
   // ---- Leads lost, assignment -------------------------------------------------------------------------------------------

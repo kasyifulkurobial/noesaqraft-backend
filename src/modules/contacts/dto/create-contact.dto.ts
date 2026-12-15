@@ -12,11 +12,15 @@ import {
   IsIn,
   IsNumber,
   Min,
+  Max,
   IsArray,
   ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
+
+/** Largest value the credit limit column (Decimal(15,2)) can hold; a bigger number is a 400, not a database error */
+export const CREDIT_LIMIT_MAX = 9_999_999_999_999.99;
 
 export enum ContactTypeEnum {
   PERSON = 'PERSON',
@@ -188,6 +192,7 @@ export class CreateContactDto {
   @Type(() => Number)
   @IsNumber({}, { message: 'Credit limit must be a valid number' })
   @Min(0, { message: 'Credit limit cannot be negative' })
+  @Max(CREDIT_LIMIT_MAX, { message: 'Credit limit cannot exceed 9,999,999,999,999.99' })
   creditLimit?: number;
 
   @IsOptional()

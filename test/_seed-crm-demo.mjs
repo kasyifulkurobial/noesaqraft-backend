@@ -6,10 +6,10 @@
 // of createdAt / dateStageChange / dateClosed on the records created by THIS run: the API stamps "now" on those and the
 // analysis screens need ages spread over several months.
 //
-//   cd apps/api
+//   cd <repo root>
 //   # isolated test API + database (see docs/phase-10-inventory-plan.md section 9):
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4110/api/v1 node test/_seed-crm-demo.mjs
-//   # dev API (4000) and the dev database from apps/api/.env:
+//   # dev API (4000) and the dev database from .env:
 //   node test/_seed-crm-demo.mjs
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';

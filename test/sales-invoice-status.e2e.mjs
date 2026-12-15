@@ -1,5 +1,5 @@
 // Phase 18.2 — Quotation Sending & Invoicing Status E2E Suite
-// Run via: node --test apps/api/test/sales-invoice-status.e2e.mjs
+// Run via: node --test test/sales-invoice-status.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';

@@ -1,7 +1,7 @@
 // Phase 18.8 — Analytic accounting and customer follow-ups E2E suite
 // Run against an isolated API and database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist-test/main.js
-//   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test apps/api/test/analytic-followups.e2e.mjs
+//   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/analytic-followups.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

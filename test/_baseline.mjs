@@ -4,8 +4,8 @@
 //   Fresh start of the isolated test database (never the dev database):
 //     DATABASE_URL=...nusa_erp_test pnpm --filter api exec prisma db push --force-reset --skip-generate
 //     start the API against it (port 4100), then:
-//     DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node apps/api/test/_baseline.mjs
-//     node --test apps/api/test/*.e2e.mjs
+//     DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node test/_baseline.mjs
+//     node --test test/*.e2e.mjs
 //
 // Idempotent: on a database that already has them it changes nothing.
 import { PrismaClient } from '@prisma/client';

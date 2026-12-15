@@ -1,5 +1,5 @@
 // Phase 18.1a — payment terms schedule calculator unit tests
-//   node --test apps/api/test/payment-terms.unit.mjs
+//   node --test test/payment-terms.unit.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import manifest from '@nusa-erp/core-manifest';

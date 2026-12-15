@@ -2,7 +2,7 @@
 // that only answer PATCH, so saving an edit failed with a 404; no suite noticed because the e2e suites call the API directly.
 // Runs without a server:   node --test test/web-api-methods.unit.mjs
 //
-// Static check: every `apiClient.<method>('/path…')` in apps/web is matched to a controller route. A call is reported when no route
+// Static check: every `apiClient.<method>('/path…')` in the frontend is matched to a controller route. A call is reported when no route
 // of its method fits the path but a route of another method does. Path parts built at run time (`${x}`, `'…/' + id`) match any segment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const apiSrc = path.resolve(here, '../src');
-const webSrc = path.resolve(here, '../../web/src');
+// The frontend lives in its own repository; point WEB_SRC at its src folder (default: ../web/src).
+const webSrc = path.resolve(process.env.WEB_SRC ?? path.join(here, '../../web/src'));
 
 /** Calls known to be unreachable code or otherwise not a mismatch: file suffix and key. */
 const KNOWN = {};
@@ -50,7 +51,7 @@ const fits = (a, b) => {
   return want.every((s, i) => s === a[i] || s === ':p' || a[i] === ':p');
 };
 
-test('every web call uses the HTTP method of its API route', () => {
+test('every web call uses the HTTP method of its API route', { skip: !fs.existsSync(webSrc) && `frontend sources not found at ${webSrc} (set WEB_SRC)` }, () => {
   assert.ok(routes.length > 300, `only ${routes.length} routes were read: the controllers were not found`);
   const found = [];
   let calls = 0;

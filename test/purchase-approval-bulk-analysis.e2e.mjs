@@ -1,5 +1,5 @@
 // Phase 18.7 — Purchase approval (two-step), mass actions and purchase analysis E2E suite
-// Run against an isolated API: API_URL=http://127.0.0.1:4100/api/v1 node --test apps/api/test/purchase-approval-bulk-analysis.e2e.mjs
+// Run against an isolated API: API_URL=http://127.0.0.1:4100/api/v1 node --test test/purchase-approval-bulk-analysis.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';

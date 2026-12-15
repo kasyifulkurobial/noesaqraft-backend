@@ -1,5 +1,5 @@
 // Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite
-// Run via: node --test apps/api/test/sales-subscription.e2e.mjs
+// Run via: node --test test/sales-subscription.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';

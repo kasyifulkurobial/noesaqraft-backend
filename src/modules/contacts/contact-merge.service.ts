@@ -79,6 +79,13 @@ export class ContactMergeService {
 
     const moved: Record<string, number> = {};
     await this.prisma.$transaction(async (tx) => {
+      // Lock the kept and the merged contacts first, in a fixed order so two merges cannot wait on each other. A document being
+      // posted for one of them holds a share lock on its row through the foreign key: the merge then waits for it, and the
+      // accounting check below sees it. Nothing new is posted for them until the merge is done, and a contact that another merge
+      // has just archived is read as archived, not as a source that is still open.
+      const lockIds = Array.from(new Set([targetId, ...sources])).sort();
+      await tx.$queryRaw`SELECT "id" FROM "mod_contacts" WHERE "id" IN (${Prisma.join(lockIds)}) AND "tenantId" = ${tenantId} AND "companyId" = ${companyId} ORDER BY "id" FOR UPDATE`;
+
       const all = await tx.contact.findMany({
         where: { id: { in: [targetId, ...sources] }, tenantId, companyId },
         include: { bankAccounts: true, tags: true },
@@ -89,6 +96,11 @@ export class ContactMergeService {
       const merged = sources.map((id) => all.find((c) => c.id === id));
       if (merged.some((c) => !c)) throw new NotFoundException('A contact to merge was not found in the active company.');
       const sourceRows = merged as typeof all;
+      // A merged contact is archived: one that already is has been merged (or archived) before, and merging it again would only rewrite its note
+      const archivedSources = sourceRows.filter((c) => !c.isActive);
+      if (archivedSources.length > 0) {
+        throw new BadRequestException(`Archived contacts cannot be merged: ${archivedSources.map((c) => c.name).join(', ')}. Restore them first.`);
+      }
 
       // Accounting stays where it was posted
       const where = { partnerId: { in: sources } };
@@ -145,6 +157,10 @@ export class ContactMergeService {
       await tx.mrpBomSubcontractor.deleteMany({ where: { partnerId: { in: sources }, bomId: { in: listed.map((l) => l.bomId) } } });
       count('subcontract recipes', (await tx.mrpBomSubcontractor.updateMany({ where: { partnerId: { in: sources } }, data: { partnerId: targetId } })).count);
 
+      // Loyalty points (POS) are added to the kept contact; the merged ones keep none, so nothing is counted twice
+      const points = sourceRows.reduce((sum, s) => sum + s.loyaltyPoints, 0);
+      count('loyalty points', points);
+
       // Addresses, bank accounts and tags come along; what the kept contact already has is not repeated
       count('addresses', (await tx.contactAddress.updateMany({ where: { contactId: { in: sources } }, data: { contactId: targetId, isPrimary: false } })).count);
       const known = new Set(target.bankAccounts.map((b) => accountKey(b.accountNumber)));
@@ -181,6 +197,7 @@ export class ContactMergeService {
           isCustomer: target.isCustomer || sourceRows.some((s) => s.isCustomer),
           isVendor: target.isVendor || sourceRows.some((s) => s.isVendor),
           creditLimit: Prisma.Decimal.max(target.creditLimit, ...sourceRows.map((s) => s.creditLimit)),
+          ...(points > 0 ? { loyaltyPoints: { increment: points } } : {}),
           notes: target.notes ? `${target.notes}\n${note}` : note,
           ...(!target.taxIdNumber && withTax
             ? { taxIdType: withTax.taxIdType, taxIdNumber: withTax.taxIdNumber, nitku: withTax.nitku, isPkp: withTax.isPkp }
@@ -192,7 +209,7 @@ export class ContactMergeService {
       for (const s of sourceRows) {
         await tx.contact.update({
           where: { id: s.id },
-          data: { isActive: false, notes: `${s.notes ? `${s.notes}\n` : ''}Merged into ${target.name} (${new Date().toISOString().slice(0, 10)})` },
+          data: { isActive: false, loyaltyPoints: 0, notes: `${s.notes ? `${s.notes}\n` : ''}Merged into ${target.name} (${new Date().toISOString().slice(0, 10)})` },
         });
       }
     }, { timeout: 30_000 });

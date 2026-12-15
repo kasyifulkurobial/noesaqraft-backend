@@ -1,5 +1,5 @@
 // Phase 18.1a — Commercial & Payment Terms Foundations E2E Suite
-//   node --test apps/api/test/commercial.e2e.mjs
+//   node --test test/commercial.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';

@@ -1,5 +1,5 @@
 // Sales Odoo 19 Audit Fixes (P0/P1) E2E Suite
-// Run via: API_URL=http://localhost:4100/api/v1 DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public node --test apps/api/test/sales-audit-fixes.e2e.mjs
+// Run via: API_URL=http://localhost:4100/api/v1 DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public node --test test/sales-audit-fixes.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

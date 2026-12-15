@@ -11,12 +11,14 @@ import {
   IsIn,
   IsNumber,
   Min,
+  Max,
   IsArray,
   ArrayMaxSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 import {
+  CREDIT_LIMIT_MAX,
   ContactTypeEnum,
   CreateContactAddressDto,
   CreateContactBankAccountDto,
@@ -114,6 +116,7 @@ export class UpdateContactDto {
   @Type(() => Number)
   @IsNumber({}, { message: 'Credit limit must be a valid number' })
   @Min(0, { message: 'Credit limit cannot be negative' })
+  @Max(CREDIT_LIMIT_MAX, { message: 'Credit limit cannot exceed 9,999,999,999,999.99' })
   creditLimit?: number;
 
   @IsOptional()

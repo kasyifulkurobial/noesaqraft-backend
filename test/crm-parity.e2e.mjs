@@ -1,5 +1,5 @@
 // Phase 18.1b — CRM Record Enhancements & Stage Options E2E Suite
-// Run via: node --test apps/api/test/crm-parity.e2e.mjs
+// Run via: node --test test/crm-parity.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';
