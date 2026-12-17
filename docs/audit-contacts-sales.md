@@ -1,0 +1,221 @@
+# Audit Contacts & Sales — temuan, perbaikan, dan alur akhir
+
+Dokumen ini merangkum seluruh temuan audit modul **Contacts** dan **Sales**, status tiap temuan, alur kerja yang berlaku setelah perbaikan, dan pekerjaan yang masih terbuka.
+
+- **Cara audit:** membaca kode (backend + frontend), lalu temuan yang bisa diuji dibuktikan dengan skrip terhadap database uji `nusa_erp_test` sebelum diperbaiki. Perbaikan hanya dikerjakan atas perintah.
+- **Legenda status:** ✅ diperbaiki dan diuji · ◐ diperbaiki sebagian (sisanya dijelaskan) · ⚙️ diputuskan mengikuti Odoo 19 · ⏳ belum dikerjakan (dengan alasan) · ➖ di luar cakupan.
+- Semua tes e2e dijalankan ke `nusa_erp_test`; database dev `nusa_erp` tidak pernah di-reset (hanya menerima skema aditif).
+
+---
+
+## 1. Ringkasan
+
+| Modul | Temuan | ✅ | ◐ | ⚙️ | ⏳ | ➖ |
+| :-- | --: | --: | --: | --: | --: | --: |
+| Contacts | 22 | 14 | 2 | 0 | 5 | 1 |
+| Sales | 17 | 15 | 0 | 1 | 0 | 1 |
+
+Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisasi, SQL injection, mass assignment, dan XSS diperiksa dan aman.
+
+---
+
+## 2. Contacts
+
+### 2.1 Temuan yang sudah diperbaiki
+
+| # | Tingkat | Temuan | Bukti awal | Perbaikan | Tes |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| C1 | Sedang | Merge menghilangkan poin loyalty POS | Sumber 500 poin → tujuan 0 setelah merge | Poin dijumlahkan ke tujuan, sumber di-nol-kan; hasil merge menampilkan `loyalty points` | `contacts-merge-fixes` |
+| C2 | Sedang | Merge tanpa kunci baris; kontak yang sudah diarsipkan bisa di-merge lagi dan menimpa catatan "Merged into" | Merge kedua pada sumber terarsip → 200 | `SELECT … FOR UPDATE` pada kedua baris (urutan id tetap); kontak terarsip ditolak 400 | `contacts-merge-fixes`, `contacts-crm-parity` |
+| C3 | Sedang | Rekening bank dan `creditLimit` terbuka untuk semua pemegang `contacts.read` (juga di daftar) | Staff `employee` melihat rekening dan limit | Permission baru `contacts.financial`; daftar tidak lagi membawa `bankAccounts`/`creditLimit`; detail menyembunyikan field itu; menulisnya tanpa izin 403; UI menyembunyikan bagian itu | `contacts-merge-fixes` (9–11) |
+| C4 | Sedang | Pencarian `ILIKE` tanpa batas panjang dan tanpa indeks | Search 12.000 karakter diterima; tidak ada indeks trigram | `search` maks 100 karakter (400); 5 indeks GIN trigram, indeks daftar dan duplicate-check; 2 indeks lama dibuang | `contacts-merge-fixes` (7–8); diukur pada 300.000 kontak |
+| C5 | Sedang | `creditLimit` tanpa batas atas → HTTP 500 | `1e15` → 500 | `@Max(9.999.999.999.999,99)` → 400 | `contacts-merge-fixes` |
+| C6 | Rendah | Pesan API berbahasa Indonesia (pajak, filter error, CORS, label alamat default) | "NPWP hanya boleh berisi angka" | Semua jadi bahasa Inggris (kedua salinan `core-manifest` tetap identik) | `contacts-merge-fixes` (6) |
+| C7 | Rendah | Kontak bisa ditaruh di bawah parent yang diarsipkan | Dibuat di bawah parent terarsip → 201 | Ditolak 400 saat buat/edit; anak lama tetap bisa diedit selama parent tidak diubah | `contacts-merge-fixes` (5) |
+| C8 | Rendah | Origin CORS yang ditolak menghasilkan 500 | Respons "internal server error" | Origin ditolak dengan 403 dan pesan CORS | `cors` |
+
+### 2.2 Temuan lanjutan (putaran kedua)
+
+| # | Temuan | Status | Perbaikan / alasan | Tes |
+| :-- | :-- | :-- | :-- | :-- |
+| C9 | Alamat utama / rekening utama tidak dijamin satu | ◐ | Alamat utama kini selalu `isPrimary: true` (nilai `false` dari klien diabaikan), jadi kontak baru tidak lagi tanpa alamat utama atau berlipat. Rekening utama sudah dinormalkan satu per kontak. **Belum:** constraint DB (partial unique index tidak bisa ditulis di skema Prisma dan bisa gagal pada data lama) | `contacts-open-fixes` |
+| C10 | Cek siklus parent di luar transaksi | ✅ | Cek parent (diarsipkan, siklus) dipindah ke dalam transaksi tulis di bawah `pg_advisory_xact_lock` per company. Dua perubahan A→B dan B→A bersamaan: tepat satu menang (tanpa kunci, keduanya 200 dan siklus terbentuk — dibuktikan) | `contacts-open-fixes` |
+| C11 | Update menghapus-buat ulang alamat tambahan dan tag; audit mencatat `creditLimit` yang tidak dikirim | ✅ | Alamat tambahan dan tag dibandingkan: yang tidak berubah tetap memakai barisnya (id dan `createdAt`), hanya yang dihapus/baru yang diubah. Audit memakai `providedFields` dari request asli, reset limit dicatat terpisah (`creditLimitCleared`) | `contacts-open-fixes` |
+| C12 | Archive/restore dan `update` memakai `where: { id }` saja | ◐ | `setActiveState` dan `update` kini dibatasi `tenantId` + `companyId`. **Tidak ditambah:** pengecekan sub-kontak aktif, karena Odoo 19 tidak memblokir atau mengarsipkan anak saat induk diarsipkan | `contacts-open-fixes` |
+| C13 | `website` tidak divalidasi di server | ✅ | Hanya alamat biasa atau `http(s)://`; `javascript:`, `data:`, `ftp:`, `mailto:` dan spasi ditolak 400; `example.com:8080` dan kosong tetap diterima | `contacts-open-fixes` |
+| C15 | Default skema `Kantor Utama` | ✅ | Menjadi `Head office` (hanya default kolom; sudah di-push ke `nusa_erp_test` dan `nusa_erp`, data tidak berubah) | — |
+| C18 | Mengosongkan alamat utama di form edit tidak menghapus alamat lama | ✅ | Form edit mengirim `address: null` bila kotak alamat dikosongkan; server menghapus alamat utama (tidak dikirim = tetap) | `contacts-open-fixes` |
+| C19 | A11y daftar dan form kontak | ✅ | Kartu kontak `role="button"` + Space; tombol hapus rekening dan checkbox "Primary" punya `aria-label` berisi nomor rekening; kolom wajib (nama, bank, nomor, pemegang) `aria-required` | Browser (Chrome lewat `tools/ui-qa/shot.mjs`): kartu `role="button"` dibuka dengan Space; 4 kolom `aria-required`; label hapus/primary rekening terisi |
+
+### 2.3 Masih terbuka (sengaja tidak dikerjakan)
+
+| # | Temuan | Alasan |
+| :-- | :-- | :-- |
+| C14 ⏳ | Konsistensi skema: `ContactAddress` tanpa `companyId`, `ContactTag` tanpa `tenantId` | Menambah kolom NOT NULL butuh backfill dan migrasi data; isolasi sudah terjaga lewat kontak induk. Dikerjakan hanya bila ada kebutuhan query langsung per company |
+| C16 ⏳ | `assertModuleActive` melakukan satu query DB per request | Cache akan membuat penonaktifan modul tidak langsung berlaku (tes `contacts` 18 mengandalkan itu); dampak performa kecil |
+| C17 ⏳ | Celah merge: dokumen yang tertahan kunci lalu lanjut setelah merge bisa menempel ke kontak yang sudah diarsipkan | Butuh perubahan di tiap modul penerbit dokumen (invoicing, sales, …) — di luar Contacts |
+| C20 ⏳ | NPWP/NIK/NITKU terlihat oleh semua pemegang `contacts.read` | Disengaja (kebutuhan faktur/PPN; sama dengan Odoo). Ubah bila ingin dibatasi |
+| C21 ⏳ | Merge memindahkan rekening / mengambil credit limit tertinggi tanpa memeriksa `contacts.financial` | Risiko kecil: merge butuh `update` + `archive`, yang `employee` tidak punya |
+| C22 ➖ | Limiter login disimpan di memori (`Map`): reset saat restart dan tidak dibagi antar instance | Di luar Contacts |
+
+> `contacts.e2e` tes 17 ("JKT01 harus 0 kontak") gagal karena sisa data lama di `nusa_erp_test` (kontak "PT Cabang …" dan "PT Asing …" tertanggal 5 Desember). Itu masalah data uji, bukan kode; selesai dengan reset database uji + `_baseline.mjs`.
+
+---
+
+## 3. Sales
+
+### 3.1 Temuan yang sudah diperbaiki
+
+| # | Tingkat | Temuan | Bukti awal | Perbaikan | Tes |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| S1 | Tinggi | Email "terkirim" padahal hanya menulis `MailLog` (mock) | — | **SMTP sungguhan** (nodemailer); gagal → `FAILED`, 503/502, status order tidak maju | `sales-email-smtp` |
+| S2 | Sedang | Status order mundur CONFIRMED → SENT saat `send-email` dan `confirm` berbarengan | 13 dari 20 order tertimpa | `updateMany` bersyarat status+versi di `sendOrderEmail`, `markAsSent`, `lockOrder`, `unlockOrder` (409 bila kalah) | `sales-race-limits` |
+| S3 | Sedang | Angka besar (`quantity`, `unitPrice`, `sequence`) → HTTP 500 | qty 1e9 × harga 1e9 → 500 | `@Max` pada DTO + pengecekan batas total → 400 | `sales-input-limits` |
+| S5 | Sedang | Konfirmasi order tidak memeriksa batas kredit | — | **Opsi C**: blokir (400) bila piutang + order belum ditagih + order ini > `creditLimit`; override dengan izin `sales.credit.override` | `sales-credit-limit` |
+| S6 | Sedang | Pencarian tanpa batas panjang dan tanpa indeks | — | `search` maks 100; 6 indeks trigram + indeks `(tenantId, companyId, createdAt DESC)`; daftar default 83–220 ms → 0,1–0,3 ms (150k order) | `sales-input-limits` |
+| S7 | Sedang | `processDueSubscriptions` memuat semua langganan sekaligus | — | Diproses per 100 dengan kursor id | `sales-subscription-batch` |
+| S8 | Rendah | DTO tanpa batas panjang/format (`notes`, `subject`, `recipientEmail`, `currencyCode`, …) | — | `MaxLength`, `IsEmail`, validasi mata uang/tanggal | `sales-input-limits` |
+| S9 | Rendah | Nama produk bawaan berbahasa Indonesia masuk ke data | — | Nama bawaan bahasa Inggris | `sales-audit-fixes` |
+| S10 | Rendah | N+1 di `computeOrderLines` (500 baris ≈ 1000 query) | — | Pencarian produk/UoM per batch (Map); 300 baris = 42 query | `sales-lines-batch` |
+| S11 | Rendah | Pengecekan izin lewat string `'*'` di `setToQuotation` | — | Memakai pengecekan role `system-admin` seperti Contacts | `sales-set-to-quotation-permission` |
+| S12 | Rendah | A11y: kartu Kanban tanpa keyboard; Kanban Subscriptions tidak bisa dibuka (`@item-click`) | — | Space/Enter di `KanbanBoard`; `@open` diperbaiki | UI (typecheck) |
+| S13 | Sedang | Laporan breakdown: tanggal/`groupBy` tanpa validasi → 500 | — | `groupBy` ∈ {sales, salesperson, product, customer}; tanggal valid; mulai ≤ akhir → 400 | `sales-report-templates` |
+| S14 | Rendah | Template penawaran: nama duplikat → 500 | — | 409 yang jelas (create/rename), P2002 ikut ditangkap, nama kosong 400 | `sales-report-templates` |
+
+### 3.2 Keputusan produk
+
+| # | Temuan | Keputusan |
+| :-- | :-- | :-- |
+| S4 ⚙️ | `costPrice` dari klien dipercaya, biaya/margin terlihat semua `sales.read` | **Mengikuti Odoo 19 `sale_margin`.** Cost tetap bisa diedit (kolom "Auto"); bila kosong server menghitung dari biaya produk × rasio UoM; margin terlihat oleh pengguna Sales. Perubahan: Cost di-reset ketika produk atau UoM diganti sehingga dihitung ulang (seperti `_compute_purchase_price`). Penguncian `costPrice` **tidak** diterapkan karena lebih ketat dari Odoo |
+
+### 3.3 Temuan lanjutan (putaran kedua)
+
+| # | Temuan | Status | Perbaikan | Tes |
+| :-- | :-- | :-- | :-- | :-- |
+| S15 | Agregasi laporan breakdown di memori dan penjumlahan dengan `Number` | ✅ | Per salesperson dan per customer sudah memakai `groupBy` + jumlah `Decimal`. Per product dan tren bulanan (`sales`) sekarang dihitung di database (`SUM`/`COUNT`, satu baris per produk/bulan; bulan dihitung di zona waktu server seperti sebelumnya); tanggal diikat dengan `utcTimestamp()` | `sales-breakdown` (9) |
+| S16 | `pause/resume/close` langganan memakai `update` tanpa syarat | ✅ | `updateMany` bersyarat (order masih CONFIRMED + state yang dibaca); kalah balapan = 409. Dua pause/close bersamaan: tepat satu menang, satu entri audit | `sales-subscription-state-race` |
+| S17 ➖ | `purchase.controller.ts` memakai pola izin `'*'` seperti S11 | — | Di luar Sales; tidak diubah | — |
+
+### 3.4 Verifikasi UI di browser
+
+Dijalankan dengan Chrome terpasang (`apps/web/tools/ui-qa/shot.mjs`) terhadap API uji dan Vite lokal, screenshot diperiksa satu per satu:
+
+| Alur | Hasil |
+| :-- | :-- |
+| Form edit kontak: kosongkan alamat utama → Save | Alamat utama terhapus, alamat tambahan, rekening, dan credit limit tetap; berpindah ke halaman detail |
+| Kartu kontak (`?view=grid`): fokus + Space | Membuka detail kontak |
+| Konfirmasi order di atas batas kredit | Dialog "Credit limit exceeded" muncul dengan angka eksposur; "Confirm anyway" mengonfirmasi order (CONFIRMED) dan menulis audit `sales.order.credit_limit_overridden` |
+| Ganti produk pada baris order (Cost diisi manual 777) | Cost kembali kosong ("Auto"), margin dihitung ulang |
+| Probe tabel/overflow | Tanpa `nonLeft`, `drift`, atau overflow horizontal pada halaman yang diuji |
+
+Temuan dari verifikasi ini: ikon dialog batas kredit (`mdi-credit-card-alert-outline`) tidak ada di MDI sehingga lingkaran ikon kosong, dan teks dialog mengulang judul. Keduanya sudah diperbaiki (ikon `mdi-credit-card-off-outline`, awalan "Credit limit exceeded:" dibuang dari isi dialog).
+Dialog batas kredit juga diuji di layar 390×844 (Confirm ada di menu **More**) dan sebagai pengguna dengan `sales.confirm` tanpa `sales.credit.override`:
+
+| Kasus | Hasil |
+| :-- | :-- |
+| Admin, 390 px | Dialog 342 px (24–366 dari 390), tanpa overflow horizontal; tombol "Cancel" dan "Confirm anyway" terlihat |
+| Pengguna tanpa izin override, 390 px dan 1440 px | Pesan "Ask someone with the permission to override…" dan satu tombol "Close" (sebelumnya "Cancel" + "Close" yang sama-sama menutup; kini `ConfirmDialog` punya prop `hideConfirm`) |
+
+Catatan: tombol dialog setinggi 34 px, sama dengan dialog konfirmasi lain di aplikasi (di bawah 44 px yang disarankan untuk sentuhan); tidak diubah karena berasal dari komponen bersama.
+
+---
+
+## 4. Alur setelah perbaikan
+
+### 4.1 Mengirim dokumen Sales lewat email
+```
+POST /sales/orders/:id/send-email
+  ├─ SMTP_HOST/SMTP_PORT belum diatur        → MailLog FAILED, 503
+  ├─ Server menolak (penerima/otentikasi)    → MailLog FAILED, 502, order TETAP DRAFT
+  └─ Terkirim                                → MailLog SENT, order DRAFT → SENT
+                                               (update bersyarat: jika sudah CONFIRMED → 409, tidak ditimpa)
+```
+- Pengirim: `EMAIL_FROM` (bila berisi `@` dipakai apa adanya; bila hanya nama tampilan → nama + alamat `SMTP_USER`). Balasan ke `EMAIL_REPLY_TO`.
+- Lampiran PDF opsional (`attachPdf`).
+
+### 4.2 Konfirmasi order dan batas kredit
+```
+POST /sales/orders/:id/confirm   { overrideCreditLimit?: boolean }
+  1. Klaim status (updateMany: status+versi) → kalah balapan = 409
+  2. Hook 'sales-order.before-confirm' (dalam transaksi yang sama, dijalankan Invoicing)
+       eksposur = piutang terbuka (bersih kredit)
+                + order CONFIRMED lain yang masih TO_INVOICE (total − sudah ditagih)
+                + order ini
+       creditLimit ≤ 0 / kosong → tidak diperiksa
+       eksposur ≤ limit          → lolos
+       eksposur > limit:
+          tanpa override          → 400 "Credit limit exceeded …"  (order tetap DRAFT)
+          dengan override         → lolos + audit `sales.order.credit_limit_overridden`
+  3. Override tanpa izin `sales.credit.override` (dan bukan system-admin) → 403
+```
+UI: dialog `CreditLimitDialog` — pengguna ber-izin melihat "Confirm anyway"; lainnya hanya "Close".
+
+### 4.3 Merge kontak
+```
+POST /contacts/:id/merge
+  1. Tolak jika sumber/tujuan sudah diarsipkan (400)
+  2. Kunci baris kedua kontak (FOR UPDATE, urutan id tetap)
+  3. Pindahkan semua relasi + jumlahkan loyaltyPoints (sumber → 0)
+  4. Arsipkan sumber, catat "Merged into …"
+```
+Butuh `contacts.update` + `contacts.archive`.
+
+### 4.4 Data keuangan kontak
+- `contacts.financial` diperlukan untuk **melihat** dan **menulis** `bankAccounts` dan `creditLimit`.
+- Daftar kontak tidak pernah membawa kedua field itu. Tanpa izin: field hilang dari detail, menulisnya → 403, dan form tidak mengirimnya (rekening tersimpan tidak terhapus).
+- Diberikan ke `company-admin`; `system-admin` otomatis; `employee` tidak.
+
+### 4.5 Margin pada baris order
+```
+Baris tanpa costPrice → server: biaya produk (rata-rata/harga beli) × rasio UoM
+Ganti produk / UoM    → UI mengosongkan Cost → dihitung ulang server
+Cost diisi manual     → dipakai apa adanya (perilaku Odoo)
+```
+
+### 4.6 Langganan jatuh tempo dan perubahan state
+`processDueSubscriptions` memproses per 100 langganan dengan kursor id; faktur per periode tetap idempoten.
+`pause`/`resume`/`close` mengubah state hanya jika order masih CONFIRMED dan state-nya sama dengan yang dibaca; jika tidak → 409 "The subscription was changed by someone else".
+
+### 4.7 Menyimpan kontak
+```
+PATCH /contacts/:id
+  address                → diperbarui (selalu alamat utama); null = alamat utama dihapus; tidak dikirim = tetap
+  extraAddresses / tagIds → dibandingkan dengan yang ada: yang sama tetap, hanya selisihnya yang dihapus/ditambah
+  parentContactId (ganti) → dicek DI DALAM transaksi, di bawah kunci per company (arsip, siklus)
+  website                → kosong, alamat biasa, atau http(s)://
+  audit                  → hanya field yang dikirim (+ creditLimitCleared bila limit di-nol-kan otomatis)
+```
+
+---
+
+## 5. Konfigurasi dan izin yang ditambahkan
+
+| Item | Keterangan |
+| :-- | :-- |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `EMAIL_FROM`, `EMAIL_REPLY_TO` | Lihat README bagian 6. Rahasia, jangan di-commit |
+| `contacts.financial` | Lihat/tulis rekening bank dan credit limit kontak |
+| `sales.credit.override` | Menimpa blokir batas kredit saat konfirmasi order |
+| Ekstensi `pg_trgm` | Dibutuhkan indeks pencarian (Contacts dan Sales); sudah termasuk di `postgres:16-alpine` |
+
+Izin baru di-seed oleh bootstrap saat API start, jadi database yang sudah ada ikut terbarui tanpa `db push`. Peran kustom yang sudah ada **tidak** otomatis mendapat izin ini.
+
+---
+
+## 6. Cara menjalankan tes
+
+Suite berjalan terhadap API yang hidup dan **harus** memakai database uji. Suite yang memanggil `send-email` harus diarahkan ke SMTP uji agar tidak mengirim surat nyata:
+
+```bash
+node test/_smtp-sink.mjs &
+SMTP_HOST=127.0.0.1 SMTP_PORT=2525 SMTP_USER= SMTP_PASS= EMAIL_FROM=tests@nusa.test \
+  DATABASE_URL=…/nusa_erp_test?schema=public LOGIN_RATE_LIMIT=10000 PORT=4101 node dist/main.js
+
+API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test?schema=public \
+  node --test test/<suite>.e2e.mjs        # satu suite per perintah, jangan paralel
+```
+
+| Area | Suite |
+| :-- | :-- |
+| Contacts | `contacts-open-fixes`, `contacts-merge-fixes`, `contacts-crm-parity`, `contacts`, `cors` |
+| Sales | `sales`, `sales-parity`, `sales-invoice-status`, `sales-race-limits`, `sales-input-limits`, `sales-audit-fixes`, `sales-lines-batch`, `sales-set-to-quotation-permission`, `sales-subscription`, `sales-subscription-batch`, `sales-subscription-state-race`, `sales-breakdown`, `sales-report-templates`, `sales-email-smtp`, `sales-credit-limit`, `sales-margin-crm-assignment` |
+| Regresi terkait | `invoicing`, `commercial`, `confirmed-order-edit`, `order-cancel-return-scrap`, `vat-orders`, `crm-customers-quotations`, `analytic-followups`, `payment-credits`, `security-fixes-2`, `auth-rbac`, `pos` |

@@ -28,6 +28,9 @@ import {
   UpdateSubscriptionSettingsDto,
 } from './dto/subscriptions.dto';
 
+/** subscriptions read per round trip by the recurring invoicing run */
+const DUE_SUBSCRIPTIONS_BATCH = 100;
+
 @Injectable()
 export class SubscriptionsService {
   private readonly logger = new Logger(SubscriptionsService.name);
@@ -388,6 +391,25 @@ export class SubscriptionsService {
     };
   }
 
+  /**
+   * Changes the subscription state only if the order is still confirmed and in the state the caller read.
+   * A pause, resume or close that lost a race with another one (or with a cancel) is a 409, never a silent overwrite.
+   */
+  private async moveSubscription(
+    tenantId: string,
+    companyId: string,
+    orderId: string,
+    fromState: string | null,
+    data: Prisma.SalesOrderUncheckedUpdateManyInput,
+  ) {
+    const { count } = await this.prisma.salesOrder.updateMany({
+      where: { id: orderId, tenantId, companyId, isSubscription: true, status: 'CONFIRMED', subscriptionState: fromState as never },
+      data,
+    });
+    if (count === 0) throw new ConflictException('The subscription was changed by someone else. Reload it and try again.');
+    return this.prisma.salesOrder.findFirstOrThrow({ where: { id: orderId, tenantId, companyId } });
+  }
+
   async pauseSubscription(tenantId: string, companyId: string, orderId: string, actorId?: string) {
     const order = await this.prisma.salesOrder.findFirst({
       where: { id: orderId, tenantId, companyId, isSubscription: true },
@@ -401,12 +423,9 @@ export class SubscriptionsService {
       throw new BadRequestException('Only active in-progress subscriptions can be paused');
     }
 
-    const updated = await this.prisma.salesOrder.update({
-      where: { id: orderId },
-      data: {
-        subscriptionState: 'PAUSED',
-        updatedById: actorId || null,
-      },
+    const updated = await this.moveSubscription(tenantId, companyId, orderId, 'IN_PROGRESS', {
+      subscriptionState: 'PAUSED',
+      updatedById: actorId || null,
     });
 
     await this.audit.log({
@@ -441,12 +460,9 @@ export class SubscriptionsService {
       throw new BadRequestException('Only paused subscriptions can be resumed');
     }
 
-    const updated = await this.prisma.salesOrder.update({
-      where: { id: orderId },
-      data: {
-        subscriptionState: 'IN_PROGRESS',
-        updatedById: actorId || null,
-      },
+    const updated = await this.moveSubscription(tenantId, companyId, orderId, 'PAUSED', {
+      subscriptionState: 'IN_PROGRESS',
+      updatedById: actorId || null,
     });
 
     await this.audit.log({
@@ -486,15 +502,12 @@ export class SubscriptionsService {
     });
     if (!closeReason) throw new NotFoundException('Close reason not found');
 
-    const updated = await this.prisma.salesOrder.update({
-      where: { id: orderId },
-      data: {
-        subscriptionState: 'CLOSED',
-        closeReasonId: dto.closeReasonId,
-        closeReasonDetail: dto.closeReasonDetail || null,
-        subscriptionEndDate: new Date(),
-        updatedById: actorId || null,
-      },
+    const updated = await this.moveSubscription(tenantId, companyId, orderId, order.subscriptionState, {
+      subscriptionState: 'CLOSED',
+      closeReasonId: dto.closeReasonId,
+      closeReasonDetail: dto.closeReasonDetail || null,
+      subscriptionEndDate: new Date(),
+      updatedById: actorId || null,
     });
 
     await this.audit.log({
@@ -692,32 +705,45 @@ export class SubscriptionsService {
     return { result, nextInvoiceDate: current?.nextInvoiceDate ?? advanced };
   }
 
+  /**
+   * Invoices every subscription that is due, one period each. The due ones are read in batches (a cursor on the id), so a company
+   * with thousands of subscriptions never loads them all at once; a subscription that fails stays due and is reported as skipped.
+   */
   async processDueSubscriptions(tenantId: string, companyId: string, actor: any): Promise<ProcessRecurringInvoicesResultDto> {
     const now = new Date();
-    const dueSubscriptions = await this.prisma.salesOrder.findMany({
-      where: {
-        tenantId,
-        companyId,
-        isSubscription: true,
-        subscriptionState: 'IN_PROGRESS',
-        nextInvoiceDate: { lte: now },
-      },
-      include: { subscriptionPlan: true },
-    });
-
     const generatedInvoiceIds: string[] = [];
     let skippedCount = 0;
+    let cursor: string | undefined;
 
-    for (const sub of dueSubscriptions) {
-      try {
-        const { result } = await this.invoicePeriod(sub, actor);
-        if (result.created && result.invoice?.id) {
-          generatedInvoiceIds.push(result.invoice.id);
+    for (;;) {
+      const batch = await this.prisma.salesOrder.findMany({
+        where: {
+          tenantId,
+          companyId,
+          isSubscription: true,
+          subscriptionState: 'IN_PROGRESS',
+          nextInvoiceDate: { lte: now },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        include: { subscriptionPlan: true },
+        orderBy: { id: 'asc' },
+        take: DUE_SUBSCRIPTIONS_BATCH,
+      });
+      if (batch.length === 0) break;
+
+      for (const sub of batch) {
+        try {
+          const { result } = await this.invoicePeriod(sub, actor);
+          if (result.created && result.invoice?.id) {
+            generatedInvoiceIds.push(result.invoice.id);
+          }
+        } catch (err) {
+          skippedCount++;
+          this.logger.warn(`Subscription ${sub.id} was not invoiced: ${err instanceof Error ? err.message : String(err)}`);
         }
-      } catch (err) {
-        skippedCount++;
-        this.logger.warn(`Subscription ${sub.id} was not invoiced: ${err instanceof Error ? err.message : String(err)}`);
       }
+      cursor = batch[batch.length - 1].id;
+      if (batch.length < DUE_SUBSCRIPTIONS_BATCH) break;
     }
 
     return {

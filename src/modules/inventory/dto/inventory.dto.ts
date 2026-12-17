@@ -26,6 +26,9 @@ const QUERY_OPERATION_TYPES = ['RECEIPT', 'DELIVERY', 'INTERNAL_TRANSFER', 'ADJU
 const OPERATION_STATUSES = ['DRAFT', 'READY', 'DONE', 'CANCELLED'] as const;
 const ADJUSTMENT_REASONS = ['INITIAL_STOCK', 'COUNT_CORRECTION', 'DAMAGED', 'LOSS', 'OTHER'] as const;
 const SCHEDULE_BUCKETS = ['before', 'yesterday', 'today', 'day_1', 'day_2', 'after'] as const;
+/** Reordering rule columns are Decimal(15,4) and an Int: stay far below what they hold */
+const RULE_QTY_MAX = 999999999;
+const RULE_LEAD_TIME_MAX = 9999;
 const QTY = { maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false };
 
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
@@ -150,6 +153,67 @@ export class QueryLocationsDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   includeInactive?: boolean;
+
+  /** true: only system (virtual) locations; false: only the company's own */
+  @IsOptional()
+  @Transform(({ value }) => (value === undefined || value === '' ? undefined : value === 'true' || value === true))
+  @IsBoolean()
+  system?: boolean;
+
+  /** Opt-in paging: without `page` or `limit` the whole list is returned, as before */
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
+
+/** Operation cards the overview shows at most; the counts above them always cover everything */
+export class QueryOverviewDto {
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limit?: number;
+
+  /** Only the cards of this warehouse (and those that serve every warehouse) */
+  @IsOptional()
+  @IsUUID('all')
+  warehouseId?: string;
+}
+
+export class QueryWarehousesDto {
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  includeInactive?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  /** Opt-in paging: without `page` or `limit` the whole list is returned, as before */
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
 }
 
 // -------------------------------------------------------------
@@ -683,23 +747,27 @@ export class CreateReorderingRuleDto {
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Min quantity must be a valid number' })
   @Min(0, { message: 'Min quantity cannot be negative' })
+  @Max(RULE_QTY_MAX, { message: 'Min quantity is too large' })
   minQuantity: number;
 
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Max quantity must be a valid number' })
   @Min(0, { message: 'Max quantity cannot be negative' })
+  @Max(RULE_QTY_MAX, { message: 'Max quantity is too large' })
   maxQuantity: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Multiple quantity must be a valid number' })
   @Min(0.0001, { message: 'Multiple quantity must be greater than 0' })
+  @Max(RULE_QTY_MAX, { message: 'Multiple quantity is too large' })
   multipleQuantity?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: 'Lead time must be an integer' })
   @Min(0)
+  @Max(RULE_LEAD_TIME_MAX, { message: 'Lead time is too long' })
   leadTimeDays?: number;
 }
 
@@ -712,24 +780,28 @@ export class UpdateReorderingRuleDto {
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Min quantity must be a valid number' })
   @Min(0)
+  @Max(RULE_QTY_MAX, { message: 'Min quantity is too large' })
   minQuantity?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Max quantity must be a valid number' })
   @Min(0)
+  @Max(RULE_QTY_MAX, { message: 'Max quantity is too large' })
   maxQuantity?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Multiple quantity must be a valid number' })
   @Min(0.0001)
+  @Max(RULE_QTY_MAX, { message: 'Multiple quantity is too large' })
   multipleQuantity?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(RULE_LEAD_TIME_MAX, { message: 'Lead time is too long' })
   leadTimeDays?: number;
 
   @IsOptional()
@@ -817,6 +889,7 @@ export class CreateScrapOrderDto {
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Quantity must be a valid number (max. 4 decimals)' })
   @Min(0.0001, { message: 'Quantity must be greater than zero' })
+  @Max(99999999999, { message: 'Quantity is too large' })
   quantity: number;
 
   @IsOptional()
@@ -825,10 +898,12 @@ export class CreateScrapOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   reason?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(120)
   origin?: string | null;
 
   @IsOptional()
@@ -839,6 +914,7 @@ export class CreateScrapOrderDto {
 export class ValidateScrapOrderDto {
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   reason?: string | null;
 }
 
@@ -895,6 +971,20 @@ export class QueryOperationTypesDto {
   @IsOptional()
   @IsString()
   search?: string;
+
+  /** Opt-in paging: without `page` or `limit` the whole list is returned, as before */
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
 }
 
 export class CreateOperationTypeConfigDto {

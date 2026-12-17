@@ -156,8 +156,18 @@ function cardDefinitions(warehouses: DashboardWarehouse[], configs?: DashboardOp
   return defs;
 }
 
+/** How many cards the overview has in all, whatever `limit` shows */
+export function operationCardTotal(warehouses: DashboardWarehouse[], configs?: DashboardOperationTypeConfig[], warehouseId?: string): number {
+  return inWarehouse(cardDefinitions(warehouses, configs), warehouseId).length;
+}
+
+/** The cards of one warehouse, and those that serve every warehouse */
+function inWarehouse(defs: CardDefinition[], warehouseId?: string): CardDefinition[] {
+  return warehouseId ? defs.filter((d) => d.warehouseId === warehouseId || d.warehouseId === null) : defs;
+}
+
 /**
- * Builds the kanban cards for the inventory overview.
+ * Builds the kanban cards for the inventory overview. `limit` keeps the first cards only (the claimed-operations rule still looks at all of them).
  * Operations without a warehouse are attributed to the first warehouse.
  */
 export function buildOperationCards(
@@ -165,15 +175,19 @@ export function buildOperationCards(
   openOperations: DashboardOperation[],
   configs?: DashboardOperationTypeConfig[],
   now: Date = new Date(),
+  limit?: number,
+  warehouseId?: string,
 ): OperationTypeCardDto[] {
   const startToday = startOfDay(now);
   const fallbackWarehouseId = warehouses[0]?.id ?? null;
-  const defs = cardDefinitions(warehouses, configs);
+  const allDefs = cardDefinitions(warehouses, configs);
+  const shown = inWarehouse(allDefs, warehouseId);
+  const defs = limit === undefined ? shown : shown.slice(0, limit);
 
   // Track which (type, warehouseId) key has already claimed unlinked legacy operations so multiple
   // OperationTypeConfigs of the same (type, warehouseId) never double-count the same operations.
   const firstCardByBucket = new Map<string, string>();
-  for (const def of defs) {
+  for (const def of allDefs) {
     const key = def.type === 'ADJUSTMENT' ? 'ADJUSTMENT' : `${def.type}|${def.warehouseId ?? ''}`;
     if (!firstCardByBucket.has(key)) firstCardByBucket.set(key, def.id);
   }

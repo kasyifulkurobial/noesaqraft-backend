@@ -719,7 +719,7 @@ model ContactAddress {
   tenantId    String
   contactId   String
   type        ContactAddressType @default(CONTACT)
-  label       String             @default("Kantor Utama")
+  label       String             @default("Head office")
   street      String
   street2     String?
   city        String
@@ -1306,8 +1306,15 @@ model SalesOrder {
 
   @@unique([companyId, documentNumber])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, createdAt(sort: Desc)])
   @@index([tenantId, companyId, invoiceStatus])
   @@index([tenantId, companyId, quotationDate])
+  @@index([documentNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_docnum_trgm_idx")
+  @@index([customerNameSnapshot(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_custname_trgm_idx")
+  @@index([customerEmailSnapshot(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_custemail_trgm_idx")
+  @@index([customerPhoneSnapshot(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_custphone_trgm_idx")
+  @@index([customerReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_custref_trgm_idx")
+  @@index([sourceDocument(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_sales_orders_srcdoc_trgm_idx")
   @@index([customerId])
   @@index([opportunityId])
   @@index([templateId])
@@ -1500,6 +1507,10 @@ model PurchaseOrder {
   @@index([paymentTermId])
   @@index([alternativeGroupId])
   @@index([documentNumber])
+  // List search box (ILIKE '%text%'): one trigram index per searched column
+  @@index([documentNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_number_trgm_idx")
+  @@index([vendorNameSnapshot(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_vendor_name_trgm_idx")
+  @@index([vendorReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_vendor_ref_trgm_idx")
   @@map("mod_purchase_orders")
 }
 

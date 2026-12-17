@@ -15,12 +15,17 @@ import {
   Max,
   IsArray,
   ArrayMaxSize,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 
 /** Largest value the credit limit column (Decimal(15,2)) can hold; a bigger number is a 400, not a database error */
 export const CREDIT_LIMIT_MAX = 9_999_999_999_999.99;
+
+/** A website is a plain address or an http(s) URL: other schemes (javascript:, data:, ftp:, mailto:) and spaces are refused */
+export const WEBSITE_PATTERN = /^(?:https?:\/\/\S+|(?![a-z][a-z0-9+.-]*:(?!\d))\S+|)$/i;
+export const WEBSITE_MESSAGE = 'Website must be a web address (http or https)';
 
 export enum ContactTypeEnum {
   PERSON = 'PERSON',
@@ -128,6 +133,7 @@ export class CreateContactDto {
   @IsOptional()
   @IsString()
   @MaxLength(255)
+  @Matches(WEBSITE_PATTERN, { message: WEBSITE_MESSAGE })
   website?: string;
 
   @IsOptional()

@@ -39,6 +39,9 @@ import { PURCHASE_SORT } from './purchase-sort.js';
 /** Disabling the Purchase app stops its API too, not only its menus. */
 export const PurchaseActiveGuard = ModuleActiveGuard('purchase', 'Purchase');
 const PURCHASE_ORDER_STATUSES: PurchaseOrderStatus[] = Object.values(PurchaseOrderStatus);
+/** Longest search text of the order list (the search is a substring match on three columns, so its cost grows with the text) */
+const PURCHASE_SEARCH_MAX = 100;
+const PURCHASE_ANALYSIS_GROUPS = ['purchase', 'vendor', 'product', 'buyer'];
 
 @Controller('purchase')
 @UseGuards(AuthGuard, PermissionsGuard, PurchaseActiveGuard)
@@ -53,13 +56,17 @@ export class PurchaseController {
     return companyId;
   }
 
+  /**
+   * The same rule as PermissionsGuard on the single-order routes: the exact permission, or the system-admin role. `purchase.manage`
+   * implies nothing here, so a mass action can never do what the same action on one order refuses.
+   */
   private hasPermission(user: TenantContext, code: string): boolean {
-    return user.permissions.includes(code) || user.permissions.includes('purchase.manage') || user.permissions.includes('*');
+    return user.roles.includes('system-admin') || user.permissions.includes(code);
   }
 
   /** Approving (skipping double validation) is its own permission: purchase.manage does not imply it, as on the approve route itself */
   private canApprove(user: TenantContext): boolean {
-    return user.permissions.includes('purchase.approve') || user.permissions.includes('*') || user.roles.includes('system-admin');
+    return this.hasPermission(user, 'purchase.approve');
   }
 
   // -------------------------------------------------------------
@@ -102,6 +109,7 @@ export class PurchaseController {
     if (status && !PURCHASE_ORDER_STATUSES.includes(status as PurchaseOrderStatus)) {
       throw new BadRequestException(`Invalid status "${status}". Use one of: ${PURCHASE_ORDER_STATUSES.join(', ')}`);
     }
+    if (search && search.length > PURCHASE_SEARCH_MAX) throw new BadRequestException(`Search text must be at most ${PURCHASE_SEARCH_MAX} characters`);
     if (startDate && Number.isNaN(Date.parse(startDate))) throw new BadRequestException('Invalid startDate');
     if (endDate && Number.isNaN(Date.parse(endDate))) throw new BadRequestException('Invalid endDate');
     if (sortBy && !Object.prototype.hasOwnProperty.call(PURCHASE_SORT, sortBy)) {
@@ -297,6 +305,11 @@ export class PurchaseController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
+    if (groupBy !== undefined && !PURCHASE_ANALYSIS_GROUPS.includes(groupBy)) {
+      throw new BadRequestException(`Invalid groupBy "${groupBy}". Use one of: ${PURCHASE_ANALYSIS_GROUPS.join(', ')}`);
+    }
+    if (startDate && Number.isNaN(Date.parse(startDate))) throw new BadRequestException('Invalid startDate');
+    if (endDate && Number.isNaN(Date.parse(endDate))) throw new BadRequestException('Invalid endDate');
     return this.purchaseService.getAnalysis(user.tenantId, this.getActiveCompanyId(user), { groupBy, startDate, endDate });
   }
 

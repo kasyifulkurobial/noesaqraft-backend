@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import * as nodemailer from 'nodemailer';
+import type { Transporter } from 'nodemailer';
 import { PrismaService } from '../../core/prisma/prisma.service';
 
 export interface MailActor {
@@ -31,46 +33,127 @@ export interface SendMailResult {
   sentAt: string;
 }
 
+/** What the SMTP settings of the environment give: the server, who the mail is from and where replies go */
+interface SmtpSettings {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string | null;
+  pass: string | null;
+  from: string | { name: string; address: string };
+  replyTo: string | null;
+}
+
+/**
+ * Outbound email over SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM, EMAIL_REPLY_TO; SMTP_SECURE=true forces TLS from the
+ * first byte, which is the default on port 465). A mail is logged SENT only after the server accepted it; a refused or unreachable
+ * server is logged FAILED and the caller gets an error, so a document is never reported as sent when it was not.
+ */
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
+  private transporter: Transporter | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
+  /** The SMTP settings of the environment (read at each send, the connection is reused); null when the server is not configured */
+  private settings(): SmtpSettings | null {
+    const host = process.env.SMTP_HOST?.trim();
+    const port = Number(process.env.SMTP_PORT);
+    if (!host || !Number.isInteger(port) || port <= 0) return null;
+    const user = process.env.SMTP_USER?.trim() || null;
+    const pass = process.env.SMTP_PASS ?? null;
+    const fromEnv = process.env.EMAIL_FROM?.trim() || '';
+    // EMAIL_FROM is an address ("billing@x.com" or "Name <billing@x.com>") or only a display name: then the address is the SMTP login
+    let from: SmtpSettings['from'];
+    if (fromEnv.includes('@')) from = fromEnv;
+    else if (user && user.includes('@')) from = fromEnv ? { name: fromEnv, address: user } : user;
+    else from = fromEnv || 'no-reply@localhost';
+    return {
+      host,
+      port,
+      secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465,
+      user,
+      pass,
+      from,
+      replyTo: process.env.EMAIL_REPLY_TO?.trim() || null,
+    };
+  }
+
+  private transport(settings: SmtpSettings): Transporter {
+    if (!this.transporter) {
+      this.transporter = nodemailer.createTransport({
+        host: settings.host,
+        port: settings.port,
+        secure: settings.secure,
+        ...(settings.user && settings.pass ? { auth: { user: settings.user, pass: settings.pass } } : {}),
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 30_000,
+      });
+    }
+    return this.transporter;
+  }
+
   /**
-   * Dispatches an outbound commercial email with optional PDF attachment.
-   * Records a persistent MailLog entry for auditing and customer communication tracking.
+   * Sends an outbound commercial email with an optional PDF attachment and records a MailLog entry (SENT or FAILED) for auditing and
+   * customer communication tracking. Throws when the mail was not accepted by the SMTP server.
    */
   async sendDocumentEmail(actor: MailActor, options: SendMailOptions): Promise<SendMailResult> {
     const hasAttachment = Boolean(options.attachment && options.attachment.buffer && options.attachment.buffer.length > 0);
     const attachmentName = hasAttachment ? (options.attachment?.filename ?? null) : null;
+    const recipientEmail = options.recipientEmail.trim();
+    const recipientName = options.recipientName?.trim() || null;
+    const subject = options.subject.trim();
 
-    this.logger.log(
-      `[MailService] Dispatching email to <${options.recipientEmail}> regarding ${options.documentType} #${options.documentNumber}. Subject: "${options.subject}". Attachment: ${attachmentName || 'None'}`
-    );
+    const record = (status: 'SENT' | 'FAILED') =>
+      this.prisma.mailLog.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          recipientEmail,
+          recipientName,
+          subject,
+          bodyText: options.bodyText.trim(),
+          documentType: options.documentType,
+          documentId: options.documentId,
+          documentNumber: options.documentNumber,
+          hasAttachment,
+          attachmentName,
+          status,
+          sentAt: new Date(),
+          createdById: actor.userId || null,
+        },
+      });
 
-    // In a live production environment with SMTP config, network socket transport dispatches the message here.
-    // In dev / test / mock mode, we safely record and track the delivery in the database.
+    const settings = this.settings();
+    if (!settings) {
+      await record('FAILED');
+      this.logger.error(`Email to <${recipientEmail}> not sent: SMTP_HOST and SMTP_PORT are not set`);
+      throw new ServiceUnavailableException('Email is not configured on this server. Set the SMTP settings (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS) and try again.');
+    }
 
-    const log = await this.prisma.mailLog.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        recipientEmail: options.recipientEmail.trim(),
-        recipientName: options.recipientName?.trim() || null,
-        subject: options.subject.trim(),
-        bodyText: options.bodyText.trim(),
-        documentType: options.documentType,
-        documentId: options.documentId,
-        documentNumber: options.documentNumber,
-        hasAttachment,
-        attachmentName,
-        status: 'SENT',
-        sentAt: new Date(),
-        createdById: actor.userId || null,
-      },
-    });
+    try {
+      const info = await this.transport(settings).sendMail({
+        from: settings.from,
+        ...(settings.replyTo ? { replyTo: settings.replyTo } : {}),
+        to: recipientName ? { name: recipientName, address: recipientEmail } : recipientEmail,
+        subject,
+        text: options.bodyText.trim(),
+        ...(hasAttachment && options.attachment
+          ? { attachments: [{ filename: options.attachment.filename, content: options.attachment.buffer, contentType: 'application/pdf' }] }
+          : {}),
+      });
+      if (info.rejected?.length) throw new Error(`rejected: ${info.rejected.join(', ')}`);
+    } catch (error) {
+      await record('FAILED');
+      // The server's own words (host names, login hints) go to the log, not to the user
+      this.logger.error(`Email to <${recipientEmail}> (${options.documentType} ${options.documentNumber}) failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw new BadGatewayException('The email could not be sent. Check the recipient address and the SMTP settings, then try again.');
+    }
 
+    const log = await record('SENT');
+    this.logger.log(`Email sent to <${recipientEmail}> regarding ${options.documentType} #${options.documentNumber}`);
     return {
       id: log.id,
       recipientEmail: log.recipientEmail,

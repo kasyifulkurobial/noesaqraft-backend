@@ -2,9 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { readDistribution } from '../../core/analytics/analytic-distribution';
 import { lineUntaxed, taxedDocumentDto, taxedLineDto } from '../../core/taxes/tax-amounts';
 import { PrismaService } from '../../core/prisma/prisma.service.js';
+import { OrderFulfilmentService } from '../../core/events/order-fulfilment.service';
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
 import { Prisma, PurchaseOrderInvoiceStatus, PurchaseOrderReceiptStatus, PurchaseOrderStatus } from '@prisma/client';
 import { resolveOrderBy } from '../../common/sorting';
+import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { PURCHASE_SORT } from './purchase-sort';
 import type {
   PurchaseOrderDetailDto,
@@ -21,7 +23,10 @@ import type {
 
 @Injectable()
 export class PurchaseRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fulfilment: OrderFulfilmentService,
+  ) {}
 
   /**
    * Concurrency-safe atomic sequence generator using CompanyDocumentSequence
@@ -88,85 +93,11 @@ export class PurchaseRepository {
 
     if (!order) return null;
 
-    const lineIds = order.lines.map((l) => l.id);
-    const receivedMap = new Map<string, Prisma.Decimal>();
-    const billedMap = new Map<string, Prisma.Decimal>();
-
-    if (lineIds.length > 0) {
-      const installations = await this.prisma.moduleInstallation.findMany({
-        where: { tenantId, moduleId: { in: ['inventory', 'invoicing'] }, status: 'INSTALLED' },
-        select: { moduleId: true },
-      });
-      const installedSet = new Set(installations.map((i) => i.moduleId));
-
-      const goodsLines = installedSet.has('inventory')
-        ? order.lines.filter((l) => l.product?.productType === 'GOODS' && l.product?.baseUom && l.uom)
-        : [];
-      if (goodsLines.length > 0) {
-        const moveRows = await this.prisma.$queryRaw<
-          Array<{ lineId: string; qty: Prisma.Decimal }>
-        >`
-          SELECT l."purchaseOrderLineId" AS "lineId", SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN -m."baseQuantity" ELSE m."baseQuantity" END) AS qty
-          FROM mod_inventory_movements m
-          JOIN mod_inventory_operation_lines l ON l.id = m."operationLineId"
-          JOIN mod_inventory_operations o ON o.id = m."operationId"
-          WHERE l."purchaseOrderLineId" IN (${Prisma.join(goodsLines.map((g) => g.id))}) 
-            AND (o.type IN ('DELIVERY', 'RECEIPT') OR (o."returnOfId" IS NOT NULL AND EXISTS (SELECT 1 FROM mod_inventory_operations src WHERE src.id = o."returnOfId" AND src.type IN ('DELIVERY', 'RECEIPT'))))
-          GROUP BY l."purchaseOrderLineId"
-        `;
-        for (const r of moveRows) {
-          const line = goodsLines.find((g) => g.id === r.lineId);
-          if (line && line.product?.baseUom && line.uom) {
-            const converted = new Prisma.Decimal(r.qty)
-              .mul(line.product.baseUom.conversionFactor)
-              .div(line.uom.conversionFactor)
-              .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-            receivedMap.set(r.lineId, converted);
-          }
-        }
-      }
-
-      if (installedSet.has('invoicing')) {
-        const billRows = await this.prisma.invoiceLine.findMany({
-          where: {
-            purchaseOrderLineId: { in: lineIds },
-            lineKind: 'PRODUCT',
-            OR: [
-              {
-                invoice: {
-                  documentType: 'VENDOR_BILL',
-                  isDownPayment: false,
-                  status: { in: ['DRAFT', 'POSTED'] },
-                },
-              },
-              {
-                invoice: {
-                  documentType: 'VENDOR_CREDIT_NOTE',
-                  isDownPayment: false,
-                  status: 'POSTED',
-                },
-              },
-            ],
-          },
-          select: {
-            purchaseOrderLineId: true,
-            quantity: true,
-            invoice: { select: { documentType: true } },
-          },
-        });
-        for (const b of billRows) {
-          if (!b.purchaseOrderLineId) continue;
-          const signed =
-            b.invoice.documentType === 'VENDOR_CREDIT_NOTE'
-              ? b.quantity.neg()
-              : b.quantity;
-          billedMap.set(
-            b.purchaseOrderLineId,
-            (billedMap.get(b.purchaseOrderLineId) ?? new Prisma.Decimal(0)).add(signed),
-          );
-        }
-      }
-    }
+    // What was received and billed comes from the modules that own those documents, through the core registry
+    const { received: receivedMap, billed: billedMap } = await this.fulfilment.purchaseQuantities(this.prisma, {
+      tenantId,
+      lineIds: order.lines.map((l) => l.id),
+    });
 
     return {
       id: order.id,
@@ -371,11 +302,11 @@ export class PurchaseRepository {
     if (lines) {
       // Replace existing lines within transaction
       await client.purchaseOrderLine.deleteMany({
-        where: { purchaseOrderId: id },
+        where: { purchaseOrderId: id, tenantId, companyId },
       });
 
       return client.purchaseOrder.update({
-        where: { id },
+        where: { id, tenantId, companyId },
         data: {
           ...data,
           version: { increment: 1 },
@@ -390,7 +321,7 @@ export class PurchaseRepository {
     }
 
     return client.purchaseOrder.update({
-      where: { id },
+      where: { id, tenantId, companyId },
       data: {
         ...data,
         version: { increment: 1 },
@@ -446,7 +377,7 @@ export class PurchaseRepository {
   ): Promise<any> {
     const client = tx || this.prisma;
     return client.purchaseOrder.update({
-      where: { id },
+      where: { id, tenantId, companyId },
       data: {
         status,
         ...extraFields,
@@ -487,83 +418,96 @@ export class PurchaseRepository {
     };
   }
 
-  /** Confirmed purchase analysis (Odoo 19 purchase.report): PPN is excluded from `untaxedTotal`. */
+  /**
+   * Confirmed purchase analysis (Odoo 19 purchase.report): PPN is excluded from `untaxedTotal`. The database adds the orders up
+   * (one row per group comes back, not every order); months are Jakarta months, the same days the date filter uses.
+   */
   async getAnalysis(
     tenantId: string,
     companyId: string,
     query: { groupBy?: PurchaseAnalysisGroupBy; startDate?: string; endDate?: string },
   ): Promise<PurchaseAnalysisDto> {
     const groupBy: PurchaseAnalysisGroupBy = query.groupBy ?? 'purchase';
-    const orderWhere: Prisma.PurchaseOrderWhereInput = { tenantId, companyId, status: 'CONFIRMED' };
-    if (query.startDate || query.endDate) {
-      orderWhere.orderDate = {};
-      if (query.startDate) orderWhere.orderDate.gte = startOfLocalDay(query.startDate);
-      if (query.endDate) orderWhere.orderDate.lte = endOfLocalDay(query.endDate);
+    const bounds: Prisma.Sql[] = [];
+    if (query.startDate) bounds.push(Prisma.sql`AND o."orderDate" >= ${utcTimestamp(startOfLocalDay(query.startDate))}`);
+    if (query.endDate) bounds.push(Prisma.sql`AND o."orderDate" <= ${utcTimestamp(endOfLocalDay(query.endDate))}`);
+    const dateSql = bounds.length ? Prisma.join(bounds, ' ') : Prisma.empty;
+    // untaxed = total - PPN + PPh withholding; on a line the PPN only leaves the total when the price includes it
+    const orderUntaxed = Prisma.sql`(o."totalAmount" - o."taxTotal" + o."withholdingTaxTotal")`;
+    const lineUntaxedSql = Prisma.sql`(CASE WHEN l."taxPriceIncluded" THEN l."totalAmount" - l."taxAmount" ELSE l."totalAmount" END)`;
+
+    type Raw = { id: string; name: string | null; subtitle: string | null; orders: bigint; quantity: Prisma.Decimal | null; untaxed: Prisma.Decimal | null; total: Prisma.Decimal | null };
+    let raw: Raw[];
+    if (groupBy === 'product') {
+      raw = await this.prisma.$queryRaw<Raw[]>`
+        SELECT COALESCE(l."productId", l."productNameSnapshot") AS id,
+               MIN(l."productNameSnapshot") AS name,
+               MIN(l."productSkuSnapshot") AS subtitle,
+               COUNT(DISTINCT o.id) AS orders,
+               SUM(l."quantity") AS quantity,
+               SUM(${lineUntaxedSql}) AS untaxed,
+               SUM(${lineUntaxedSql} + l."taxAmount" - l."withholdingTaxAmount") AS total
+        FROM mod_purchase_order_lines l
+        JOIN mod_purchase_orders o ON o.id = l."purchaseOrderId"
+        WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId} AND o."status" = 'CONFIRMED' ${dateSql}
+        GROUP BY 1
+      `;
+    } else if (groupBy === 'vendor') {
+      raw = await this.prisma.$queryRaw<Raw[]>`
+        SELECT o."vendorId" AS id, MIN(o."vendorNameSnapshot") AS name, MIN(o."vendorEmailSnapshot") AS subtitle,
+               COUNT(*) AS orders, 0 AS quantity, SUM(${orderUntaxed}) AS untaxed, SUM(o."totalAmount") AS total
+        FROM mod_purchase_orders o
+        WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId} AND o."status" = 'CONFIRMED' ${dateSql}
+        GROUP BY 1
+      `;
+    } else if (groupBy === 'buyer') {
+      raw = await this.prisma.$queryRaw<Raw[]>`
+        SELECT COALESCE(o."createdById", 'unassigned') AS id, MIN(u."fullName") AS name, MIN(u."email") AS subtitle,
+               COUNT(*) AS orders, 0 AS quantity, SUM(${orderUntaxed}) AS untaxed, SUM(o."totalAmount") AS total
+        FROM mod_purchase_orders o
+        LEFT JOIN core_users u ON u.id = o."createdById"
+        WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId} AND o."status" = 'CONFIRMED' ${dateSql}
+        GROUP BY 1
+      `;
+    } else {
+      raw = await this.prisma.$queryRaw<Raw[]>`
+        SELECT to_char(o."orderDate" + interval '7 hours', 'YYYY-MM') AS id, NULL::text AS name, NULL::text AS subtitle,
+               COUNT(*) AS orders, 0 AS quantity, SUM(${orderUntaxed}) AS untaxed, SUM(o."totalAmount") AS total
+        FROM mod_purchase_orders o
+        WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId} AND o."status" = 'CONFIRMED' ${dateSql}
+        GROUP BY 1
+      `;
     }
 
-    type Acc = { id: string; name: string; subtitle: string; orders: Set<string>; quantity: number; untaxed: number; total: number };
-    const map = new Map<string, Acc>();
-    const bump = (key: string, name: string, subtitle: string, orderId: string, qty: number, untaxed: number, total: number) => {
-      const cur = map.get(key) ?? { id: key, name, subtitle, orders: new Set<string>(), quantity: 0, untaxed: 0, total: 0 };
-      cur.orders.add(orderId);
-      cur.quantity += qty;
-      cur.untaxed += untaxed;
-      cur.total += total;
-      map.set(key, cur);
-    };
-    const untaxedOf = (o: { totalAmount: Prisma.Decimal; taxTotal: Prisma.Decimal; withholdingTaxTotal: Prisma.Decimal }) =>
-      Number(o.totalAmount) - Number(o.taxTotal) + Number(o.withholdingTaxTotal);
+    const [totalsRow] = await this.prisma.$queryRaw<Array<{ orders: bigint; untaxed: Prisma.Decimal | null; total: Prisma.Decimal | null }>>`
+      SELECT COUNT(*) AS orders, SUM(${orderUntaxed}) AS untaxed, SUM(o."totalAmount") AS total
+      FROM mod_purchase_orders o
+      WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId} AND o."status" = 'CONFIRMED' ${dateSql}
+    `;
+    const money = (v: Prisma.Decimal | null | undefined) => Number(new Prisma.Decimal(v ?? 0).toFixed(2));
 
-    const orders = await this.prisma.purchaseOrder.findMany({
-      where: orderWhere,
-      include: {
-        createdBy: { select: { id: true, fullName: true, email: true } },
-        lines: groupBy === 'product',
-      },
-      orderBy: { orderDate: 'asc' },
+    const rows: PurchaseAnalysisRowDto[] = raw.map((r) => {
+      const orderCount = Number(r.orders);
+      const untaxed = money(r.untaxed);
+      return {
+        id: r.id,
+        name: r.name ?? (groupBy === 'buyer' ? 'Unassigned' : r.id),
+        subtitle: r.subtitle ?? '-',
+        orderCount,
+        quantity: Number(new Prisma.Decimal(r.quantity ?? 0).toFixed(4)),
+        untaxedTotal: untaxed,
+        total: money(r.total),
+        avgOrderValue: orderCount > 0 ? untaxed / orderCount : 0,
+      };
     });
-
-    let orderCount = 0;
-    let untaxedTotal = 0;
-    let total = 0;
-    for (const o of orders) {
-      const untaxed = untaxedOf(o);
-      orderCount += 1;
-      untaxedTotal += untaxed;
-      total += Number(o.totalAmount);
-      if (groupBy === 'product') {
-        for (const l of o.lines ?? []) {
-          const key = l.productId ?? l.productNameSnapshot;
-          const lineUntaxedVal = Number(lineUntaxed(l));
-          const lineNetTotal = lineUntaxedVal + Number(l.taxAmount) - Number(l.withholdingTaxAmount);
-          bump(key, l.productNameSnapshot, l.productSkuSnapshot ?? '-', o.id, Number(l.quantity), lineUntaxedVal, lineNetTotal);
-        }
-      } else if (groupBy === 'vendor') {
-        bump(o.vendorId, o.vendorNameSnapshot, o.vendorEmailSnapshot ?? '-', o.id, 0, untaxed, Number(o.totalAmount));
-      } else if (groupBy === 'buyer') {
-        bump(o.createdById ?? 'unassigned', o.createdBy?.fullName ?? 'Unassigned', o.createdBy?.email ?? '-', o.id, 0, untaxed, Number(o.totalAmount));
-      } else {
-        const month = o.orderDate.toISOString().slice(0, 7);
-        bump(month, month, '-', o.id, 0, untaxed, Number(o.totalAmount));
-      }
-    }
-
-    const rows: PurchaseAnalysisRowDto[] = Array.from(map.values()).map((a) => ({
-      id: a.id,
-      name: a.name,
-      subtitle: a.subtitle,
-      orderCount: a.orders.size,
-      quantity: a.quantity,
-      untaxedTotal: a.untaxed,
-      total: a.total,
-      avgOrderValue: a.orders.size > 0 ? a.untaxed / a.orders.size : 0,
-    }));
     if (groupBy === 'purchase') rows.sort((x, y) => x.id.localeCompare(y.id));
-    else rows.sort((x, y) => y.untaxedTotal - x.untaxedTotal);
+    else rows.sort((x, y) => y.untaxedTotal - x.untaxedTotal || x.id.localeCompare(y.id));
 
+    const orderCount = Number(totalsRow?.orders ?? 0);
+    const untaxedTotal = money(totalsRow?.untaxed);
     return {
       groupBy,
-      totals: { orderCount, untaxedTotal, total, avgOrderValue: orderCount > 0 ? untaxedTotal / orderCount : 0 },
+      totals: { orderCount, untaxedTotal, total: money(totalsRow?.total), avgOrderValue: orderCount > 0 ? untaxedTotal / orderCount : 0 },
       rows,
     };
   }
@@ -770,14 +714,14 @@ export class PurchaseRepository {
     data: Prisma.VendorProductPriceUncheckedUpdateInput,
   ): Promise<any> {
     return this.prisma.vendorProductPrice.update({
-      where: { id },
+      where: { id, tenantId, companyId },
       data,
     });
   }
 
   async deleteVendorPrice(tenantId: string, companyId: string, id: string): Promise<any> {
     return this.prisma.vendorProductPrice.delete({
-      where: { id },
+      where: { id, tenantId, companyId },
     });
   }
 
@@ -797,35 +741,40 @@ export class PurchaseRepository {
         status: { not: 'CANCELLED' },
       },
       include: {
-        lines: true,
+        lines: { include: { uom: { select: { conversionFactor: true } } } },
       },
     });
 
     const items: PriceComparisonItemDto[] = [];
 
-    // Group items by productId to compute lowest untaxed unit price (Odoo get_tender_best_lines)
-    const minUnitPriceByProduct: Record<string, number> = {};
-    const untaxedUnitOf = (line: (typeof orders)[number]['lines'][number]) => {
+    // The lowest untaxed price per product (Odoo get_tender_best_lines). Quotes are only comparable in one currency and per one
+    // unit: a price per box is brought to the base unit, and quotes in another currency are compared among themselves.
+    type Line = (typeof orders)[number]['lines'][number];
+    const untaxedUnitOf = (line: Line) => {
       const qty = Number(line.quantity);
       const untaxed = Number(lineUntaxed(line));
       return qty > 0 ? untaxed / qty : untaxed;
     };
+    const untaxedPerBaseUnit = (line: Line) => {
+      const baseQty = Number(line.quantity) * Number(line.uom.conversionFactor);
+      return baseQty > 0 ? Number(lineUntaxed(line)) / baseQty : Number(lineUntaxed(line));
+    };
+    const comparableKey = (ord: { currencyCode: string }, line: Line) => `${line.productId || line.productNameSnapshot}|${ord.currencyCode}`;
 
+    const minPriceByKey: Record<string, number> = {};
     for (const ord of orders) {
       for (const line of ord.lines) {
-        const prodKey = line.productId || line.productNameSnapshot;
-        const unitVal = untaxedUnitOf(line);
-        if (minUnitPriceByProduct[prodKey] === undefined || unitVal < minUnitPriceByProduct[prodKey]!) {
-          minUnitPriceByProduct[prodKey] = unitVal;
-        }
+        const key = comparableKey(ord, line);
+        const value = untaxedPerBaseUnit(line);
+        if (minPriceByKey[key] === undefined || value < minPriceByKey[key]!) minPriceByKey[key] = value;
       }
     }
 
     for (const ord of orders) {
       for (const line of ord.lines) {
-        const prodKey = line.productId || line.productNameSnapshot;
+        const key = comparableKey(ord, line);
         const unitVal = untaxedUnitOf(line);
-        const isLowest = minUnitPriceByProduct[prodKey] !== undefined && unitVal <= minUnitPriceByProduct[prodKey]! + 0.0001;
+        const isLowest = minPriceByKey[key] !== undefined && untaxedPerBaseUnit(line) <= minPriceByKey[key]! + 0.0001;
 
         items.push({
           rfqId: ord.id,

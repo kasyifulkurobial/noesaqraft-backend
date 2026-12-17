@@ -28,6 +28,12 @@ export class OrderCancelGuardService implements OnModuleInit {
       }
     });
 
+    // A purchase order with a vendor bill (whatever its status) cannot be deleted: Invoicing owns those documents
+    this.hooks.register('purchase-order.before-delete', async (tx, ctx) => {
+      const bills = await tx.invoice.count({ where: { tenantId: ctx.tenantId, companyId: ctx.companyId, purchaseOrderId: ctx.documentId } });
+      if (bills > 0) throw new BadRequestException('This purchase document has linked receipts or vendor bills and cannot be deleted.');
+    });
+
     // Editing the lines of a confirmed order: nothing goes below what was delivered, received or invoiced already, a line that
     // already moved or was billed stays, and the product, unit or price of an invoiced line is not rewritten
     this.hooks.register('order.before-lines-update', async (tx, ctx) => {

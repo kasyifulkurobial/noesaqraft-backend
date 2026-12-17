@@ -60,6 +60,12 @@ export const salesManifest: ModuleManifest = {
       description: 'View sales performance summaries and analytics',
       category: 'Sales',
     },
+    {
+      code: 'sales.credit.override',
+      name: 'Override Customer Credit Limit',
+      description: 'Confirm a sales order that takes the customer over their credit limit',
+      category: 'Sales',
+    },
   ],
     navigation: [
     {

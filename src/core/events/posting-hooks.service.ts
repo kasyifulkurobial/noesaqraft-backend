@@ -32,6 +32,22 @@ export interface OrderLinesUpdateContext {
   changes: OrderLineChange[];
 }
 
+/** A sales order about to be confirmed: Invoicing checks the credit limit of its customer */
+export interface SalesOrderConfirmContext {
+  tenantId: string;
+  companyId: string;
+  /** The order */
+  documentId: string;
+  customerId: string;
+  /** Total of the order, tax included (decimal string) */
+  orderAmount: string;
+  userId?: string | null;
+  /** The user may confirm over the credit limit and chose to */
+  overrideCreditLimit: boolean;
+  /** Filled by the hook when the limit was exceeded and the override let the order through (the caller audits it) */
+  creditOverride?: { creditLimit: string; exposure: string };
+}
+
 /** A product whose unit, tracking or type is about to change: modules that hold documents of it may refuse. */
 export interface ProductStructureChangeContext {
   tenantId: string;
@@ -103,10 +119,21 @@ export interface PostingHookMap {
    */
   'purchase-order.before-cancel': DocumentPostingContext;
   /**
+   * Inside the transaction that deletes a purchase order (documentId = the order). Inventory and Invoicing refuse while a receipt or
+   * a vendor bill is linked to it.
+   */
+  'purchase-order.before-delete': DocumentPostingContext;
+  /**
    * Inside the transaction that cancels a sales order (documentId = the order), after it was marked cancelled.
    * Invoicing cancels the draft invoices of the order (Odoo sale `_action_cancel`).
    */
   'sales-order.before-cancel': DocumentPostingContext;
+  /**
+   * Inside the transaction that confirms a sales order, after it was marked confirmed. Invoicing refuses (400) when the open
+   * receivable of the customer, their orders still to invoice and this order together exceed their credit limit, unless the user
+   * holds sales.credit.override and asked for it.
+   */
+  'sales-order.before-confirm': SalesOrderConfirmContext;
   /**
    * Inside the transaction that edits the lines of a CONFIRMED sales or purchase order. Invoicing refuses what would go below what
    * was already delivered, received or invoiced (Odoo: the ordered quantity cannot be decreased below what is delivered/invoiced).

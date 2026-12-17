@@ -33,11 +33,15 @@ import { PdfService } from '../../common/pdf/pdf.service.js';
 import { MailService } from '../../common/mail/mail.service.js';
 import { CompanyProfileService } from '../../core/companies/company-profile.service.js';
 import { DomainEventsService } from '../../core/events/domain-events.service';
-import { OrderLineChange, PostingHooksService } from '../../core/events/posting-hooks.service';
+import { OrderLineChange, PostingHooksService, SalesOrderConfirmContext } from '../../core/events/posting-hooks.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { TaxesService } from '../../core/taxes/taxes.service';
 import { documentTotals, taxFieldsOf, taxedLine } from '../../core/taxes/tax-amounts';
 import { taxRowsFor } from '../../common/pdf/pdf.service.js';
+import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
+
+/** largest amount a Decimal(15,2) column holds */
+const AMOUNT_LIMIT = new Prisma.Decimal('9999999999999.99');
 
 /** margin percent columns are Decimal(5,2): a sale far below cost (e.g. 10 against a cost of 500) must not overflow them */
 const MARGIN_PERCENT_LIMIT = new Prisma.Decimal('999.99');
@@ -767,14 +771,18 @@ export class SalesService {
       );
     }
 
-    await this.prisma.salesOrder.update({
-      where: { id },
+    // Conditional on the state that was checked: a confirm or cancel in between is never overwritten
+    const marked = await this.prisma.salesOrder.updateMany({
+      where: { id, tenantId, companyId, status: 'DRAFT', version: existing.version },
       data: {
         status: 'SENT',
         updatedById: userId,
         version: { increment: 1 },
       },
     });
+    if (marked.count === 0) {
+      throw new ConflictException('This document was changed by another user. Reload and try again');
+    }
 
     await this.auditService.log({
       tenantId,
@@ -794,6 +802,7 @@ export class SalesService {
     companyId: string,
     userId: string,
     id: string,
+    overrideCreditLimit = false,
   ): Promise<SalesOrderDetailDto> {
     await this.assertModuleActive(tenantId);
 
@@ -871,31 +880,62 @@ export class SalesService {
       }
     }
 
-    // Atomic update with optimistic concurrency control
-    const updated = await this.prisma.salesOrder.updateMany({
-      where: {
-        id,
-        tenantId,
-        companyId,
-        version: existing.version,
-      },
-      data: {
-        status: 'CONFIRMED',
-        confirmedAt: new Date(),
-        invoiceStatus: initialInvoiceStatus,
-        subscriptionState: subscriptionStateUpdate,
-        subscriptionStartDate: subscriptionStartDateUpdate,
-        nextInvoiceDate: nextInvoiceDateUpdate,
-        recurringMonthly: recurringMonthlyUpdate,
-        updatedById: userId,
-        version: { increment: 1 },
-      },
+    // Atomic update with optimistic concurrency control; the credit limit of the customer is checked in the same transaction, so an
+    // order over the limit is refused (and stays a quotation) rather than confirmed and then undone
+    const creditCheck: SalesOrderConfirmContext = {
+      tenantId,
+      companyId,
+      documentId: id,
+      customerId: existing.customerId,
+      orderAmount: existing.totalAmount.toString(),
+      userId,
+      overrideCreditLimit,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.salesOrder.updateMany({
+        where: {
+          id,
+          tenantId,
+          companyId,
+          status: existing.status,
+          version: existing.version,
+        },
+        data: {
+          status: 'CONFIRMED',
+          confirmedAt: new Date(),
+          invoiceStatus: initialInvoiceStatus,
+          subscriptionState: subscriptionStateUpdate,
+          subscriptionStartDate: subscriptionStartDateUpdate,
+          nextInvoiceDate: nextInvoiceDateUpdate,
+          recurringMonthly: recurringMonthlyUpdate,
+          updatedById: userId,
+          version: { increment: 1 },
+        },
+      });
+
+      if (updated.count === 0) {
+        throw new ConflictException(
+          'This document was changed by another user. Reload and try again',
+        );
+      }
+      await this.hooks.run('sales-order.before-confirm', tx, creditCheck);
     });
 
-    if (updated.count === 0) {
-      throw new ConflictException(
-        'This document was changed by another user. Reload and try again',
-      );
+    if (creditCheck.creditOverride) {
+      await this.auditService.log({
+        tenantId,
+        companyId,
+        userId,
+        action: 'sales.order.credit_limit_overridden',
+        entity: 'SalesOrder',
+        entityId: id,
+        payload: {
+          documentNumber: existing.documentNumber,
+          customerId: existing.customerId,
+          creditLimit: creditCheck.creditOverride.creditLimit,
+          exposure: creditCheck.creditOverride.exposure,
+        },
+      });
     }
 
     await this.auditService.log({
@@ -1020,6 +1060,24 @@ export class SalesService {
       }
     }
 
+    // The products and units of every line are read once, not once per line (a 500-line order was ~1000 queries)
+    const productIds = [...new Set(lines.filter((l) => (l.lineType || 'PRODUCT') === 'PRODUCT' && l.productId).map((l) => l.productId as string))];
+    const productById = new Map(
+      (productIds.length > 0
+        ? await this.prisma.product.findMany({ where: { id: { in: productIds }, tenantId, companyId, isActive: true }, include: { baseUom: true } })
+        : []
+      ).map((p) => [p.id, p]),
+    );
+    const uomIds = new Set<string>();
+    for (const l of lines) {
+      if ((l.lineType || 'PRODUCT') !== 'PRODUCT') continue;
+      if (l.uomId) uomIds.add(l.uomId);
+      else if (l.productId && productById.get(l.productId)) uomIds.add(productById.get(l.productId)!.baseUomId);
+    }
+    const uomById = new Map(
+      (uomIds.size > 0 ? await this.prisma.uom.findMany({ where: { id: { in: [...uomIds] }, tenantId, isActive: true } }) : []).map((u) => [u.id, u]),
+    );
+
     const computedLines = [];
 
     for (const [lineIndex, line] of lines.entries()) {
@@ -1060,7 +1118,7 @@ export class SalesService {
         continue;
       }
 
-      let productName = line.productNameSnapshot || 'Item Layanan Kustom';
+      let productName = line.productNameSnapshot || 'Custom service item';
       let productSku: string | null = null;
       let uomName = 'Unit';
       let resolvedUomId = line.uomId || null;
@@ -1079,17 +1137,7 @@ export class SalesService {
       // 1. Validate Product if specified
       let fetchedProduct: any = null;
       if (line.productId) {
-        const product = await this.prisma.product.findFirst({
-          where: {
-            id: line.productId,
-            tenantId,
-            companyId,
-            isActive: true,
-          },
-          include: {
-            baseUom: true,
-          },
-        });
+        const product = productById.get(line.productId);
         fetchedProduct = product;
         if (!product) {
           throw new BadRequestException(
@@ -1106,9 +1154,7 @@ export class SalesService {
         resolvedUomId = line.uomId || product.baseUomId;
 
         // Validate UoM Category compatibility before pricelist tier check (tiers are in product base UoM)
-        const selectedUom = await this.prisma.uom.findFirst({
-          where: { id: resolvedUomId, tenantId, isActive: true },
-        });
+        const selectedUom = uomById.get(resolvedUomId as string);
         if (!selectedUom) {
           throw new BadRequestException('The unit of measure is invalid or inactive');
         }
@@ -1161,13 +1207,11 @@ export class SalesService {
         if (!resolvedUomId) {
           throw new BadRequestException('The unit of measure is required for product lines');
         }
-        const selectedUom = await this.prisma.uom.findFirst({
-          where: { id: resolvedUomId, tenantId, isActive: true },
-        });
+        const selectedUom = uomById.get(resolvedUomId);
         if (!selectedUom) {
           throw new BadRequestException('Invalid unit of measure');
         }
-        productName = line.productNameSnapshot || line.description || 'Layanan Non-Master';
+        productName = line.productNameSnapshot || line.description || 'Non-catalog service';
         uomName = selectedUom.name;
         if (resolvedPrice === null) {
           resolvedPrice = new Prisma.Decimal(0);
@@ -1238,6 +1282,15 @@ export class SalesService {
       (l) => !l.isOptional && l.lineType !== 'SECTION' && l.lineType !== 'NOTE',
     );
     const totals = documentTotals(billableLines);
+    // Amount columns are Decimal(15,2): a line or a document above that is refused here instead of failing in the database (500)
+    for (const l of computedLines) {
+      if (new Prisma.Decimal(l.subtotal).abs().gt(AMOUNT_LIMIT) || new Prisma.Decimal(l.totalAmount).abs().gt(AMOUNT_LIMIT) || new Prisma.Decimal(l.margin).abs().gt(AMOUNT_LIMIT)) {
+        throw new BadRequestException('The amount of a line is too large: reduce the quantity or the unit price');
+      }
+    }
+    if ([totals.subtotal, totals.discountTotal, totals.taxTotal, totals.totalAmount].some((v) => new Prisma.Decimal(v).abs().gt(AMOUNT_LIMIT))) {
+      throw new BadRequestException('The total of the document is too large: reduce the quantities or the unit prices');
+    }
     const totalMargin = billableLines.reduce((acc, l) => acc.add(l.margin), new Prisma.Decimal(0));
     const totalUntaxed = totals.subtotal;
     const totalMarginPercent = clampMarginPercent(
@@ -1352,8 +1405,8 @@ export class SalesService {
     if (existing.isLocked) {
       return this.findById(tenantId, companyId, id);
     }
-    await this.prisma.salesOrder.update({
-      where: { id },
+    const locked = await this.prisma.salesOrder.updateMany({
+      where: { id, tenantId, companyId, status: 'CONFIRMED', isLocked: false },
       data: {
         isLocked: true,
         lockedAt: new Date(),
@@ -1362,6 +1415,9 @@ export class SalesService {
         version: { increment: 1 },
       },
     });
+    if (locked.count === 0) {
+      throw new ConflictException('This document was changed by another user. Reload and try again');
+    }
     await this.auditService.log({
       tenantId,
       companyId,
@@ -1390,8 +1446,8 @@ export class SalesService {
     if (!existing.isLocked) {
       return this.findById(tenantId, companyId, id);
     }
-    await this.prisma.salesOrder.update({
-      where: { id },
+    const unlocked = await this.prisma.salesOrder.updateMany({
+      where: { id, tenantId, companyId, isLocked: true },
       data: {
         isLocked: false,
         lockedAt: null,
@@ -1400,6 +1456,9 @@ export class SalesService {
         version: { increment: 1 },
       },
     });
+    if (unlocked.count === 0) {
+      throw new ConflictException('This document was changed by another user. Reload and try again');
+    }
     await this.auditService.log({
       tenantId,
       companyId,
@@ -1548,9 +1607,10 @@ export class SalesService {
     );
 
     // Advance DRAFT quotation to SENT
+    // Conditional on DRAFT: the PDF and the mail took time, and an order confirmed meanwhile must not go back to SENT
     if (order.status === 'DRAFT') {
-      await this.prisma.salesOrder.update({
-        where: { id },
+      await this.prisma.salesOrder.updateMany({
+        where: { id, tenantId, companyId, status: 'DRAFT' },
         data: {
           status: 'SENT',
           updatedById: userId,
@@ -1633,6 +1693,9 @@ export class SalesService {
     },
   ) {
     await this.assertModuleActive(tenantId);
+    if (query.startDate && query.endDate && startOfLocalDay(query.startDate) > endOfLocalDay(query.endDate)) {
+      throw new BadRequestException('The start date cannot be after the end date');
+    }
     return this.salesRepository.getReportingBreakdown(tenantId, companyId, query);
   }
 

@@ -1,0 +1,150 @@
+# Audit Purchase — temuan, perbaikan, dan alur akhir
+
+Dokumen ini merangkum audit modul **Purchase**: pemeriksaan ulang klaim laporan antigravity ("P0 & P1 selesai diperbaiki, E2E + Visual QA PASS"), temuan baru, perbaikannya, dan alur yang berlaku sesudahnya. Formatnya mengikuti [audit-contacts-sales.md](audit-contacts-sales.md).
+
+- **Cara audit:** membaca kode (controller, service, repository, DTO, schema, modul lintas-modul yang menjawab hook Purchase, view web), menjalankan seluruh suite e2e Purchase yang ada, lalu membuktikan kecurigaan dengan skrip terhadap `nusa_erp_test` **sebelum** memperbaiki. Perbaikan baru dikerjakan atas perintah.
+- **Skill:** hanya `/nusa-repo-context` yang dijalankan sebagai skill. Daftar lain (authz, IDOR, business logic, race, SQLi, XSS, CORS/CSRF, validasi, Postgres, a11y) dipakai sebagai checklist.
+- **Legenda status:** ✅ diperbaiki dan diuji · ⚙️ sesuai Odoo 19 (bukan bug) · ⏳ sengaja tidak diubah (dengan alasan) · ➖ di luar cakupan.
+- Semua tes dijalankan ke `nusa_erp_test`. Database dev `nusa_erp` tidak di-reset; ia hanya menerima tiga indeks aditif (lihat §5).
+- **Yang tidak dilakukan:** Visual QA antigravity tidak diulang secara menyeluruh. Satu-satunya pengecekan browser adalah keyboard dan fokus kartu Kanban (P6-e).
+
+---
+
+## 1. Ringkasan
+
+| Kelompok | Temuan | ✅ | ⚙️ | ⏳ |
+| :-- | --: | --: | --: | --: |
+| Otorisasi | 1 | 1 | 0 | 0 |
+| Validasi input / 500 | 8 | 8 | 0 | 0 |
+| Race condition | 1 | 1 | 0 | 0 |
+| Laporan analisis | 3 | 3 | 0 | 0 |
+| Validasi data master | 5 | 4 | 1 | 0 |
+| Arsitektur, performa, a11y | 7 | 6 | 0 | 1 |
+
+Hasil pemeriksaan yang **aman** (diuji, tidak perlu perubahan): isolasi company/tenant (user JKT01 mendapat 404 untuk order dan harga HQ, tidak bisa memakai vendor, produk, atau gudang company lain), kode pajak salah scope/nonaktif/milik company lain, ID baris milik order lain pada edit order terkonfirmasi, origin asing (403 CORS), SQL injection (`search`, `sortBy`), XSS (tidak ada `v-html`; PDF memakai pdfkit, bukan HTML), race confirm/cancel/update, penomoran dokumen paralel, optimistic lock `version`, kunci order (`isLocked`), ambang double validation termasuk edit order terkonfirmasi.
+
+---
+
+## 2. Klaim laporan antigravity vs hasil
+
+| Klaim | Hasil |
+| :-- | :-- |
+| E2E PASS | **Benar.** 54/54 test di 6 suite Purchase lulus sebelum perbaikan apa pun. |
+| P0: status/`invoiceStatus` setelah confirm, PPh tampil di UI, URL PDF, DELETE order, metadata paginasi | **Benar** (kode dan probe). |
+| P1: lock/unlock, reset-to-draft, duplicate, `paymentTermId`, optimistic lock, `_add_supplier_to_product`, opsi `cancelAlternatives` | **Benar.** |
+| P1: ambang double validation | **Benar.** |
+| P1: SQL lintas modul di `PurchaseRepository.findById` | **Belum diperbaiki** saat audit; sekarang selesai (P6-b). |
+| P1: permission mismatch | **Sebagian.** Rute tunggal konsisten, tapi jalur bulk bolong (P1). |
+| P1: validation gaps | **Sebagian.** Banyak sudah 400, tetapi masih ada 500 (P2). |
+
+---
+
+## 3. Temuan dan perbaikan
+
+### P1 — Bulk action melewati permission ✅ (tinggi)
+- **Bukti:** role dengan `purchase.read` + `purchase.manage` saja mendapat 403 pada `confirm`/`cancel`/`send` tunggal, tetapi `POST orders-bulk/{send|confirm|cancel}` memberi 201 dan order benar-benar berubah.
+- **Penyebab:** `hasPermission()` di controller menganggap `purchase.manage` dan `*` setara dengan `update`/`confirm`/`cancel`, padahal `PermissionsGuard` pada rute tunggal memakai permission persis. Role bawaan aman; yang terkena role kustom.
+- **Perbaikan:** `hasPermission()` memakai aturan yang sama dengan guard: permission persis atau role `system-admin`. `canApprove` memakai aturan yang sama. Permission `*` tidak lagi diterima (tidak dipakai di tempat lain).
+
+### P2 — Input yang menghasilkan 500 ✅
+Semuanya dibuktikan sebelum diperbaiki.
+
+| Input | Perbaikan |
+| :-- | :-- |
+| `quantity`/`minQuantity` 1e12, `unitPrice`/harga vendor 1e14, `leadTimeDays` 3e9, `doubleValidationAmount` 1e20 | `@Max` pada DTO (kuantitas 999.999.999, harga dan ambang 9.999.999.999.999, lead time 9999, `sequence` 1.000.000) |
+| `quantity × price` melebihi `Decimal(15,2)` meski tiap angka lolos | Service menolak dengan 400 "too large" untuk jumlah per baris dan total dokumen (`totalsOf`, `assertFitsMoney`) di buat, edit, edit order terkonfirmasi, dan alternatif |
+| `vendorReference` > 100, `currencyCode` > 10 karakter (kolom `VarChar`) | `@MaxLength(100)`; `currencyCode` 3-10 huruf |
+| Teks tanpa batas | notes dan syarat 20.000, deskripsi baris 10.000, alasan cancel (tunggal dan bulk) 255 sesuai counter di UI |
+| `PUT pricelists/:id` dengan `unitPrice: null` dst. | `@ValidateIf(value !== undefined)` pada field wajib; `validFrom`/`validTo` tetap boleh `null` |
+| `reports/analysis?startDate=abc`, `groupBy` tidak dikenal | Validasi di controller (400) |
+| Body > ±100 KB dan JSON rusak mengembalikan 500 | Filter global ([http-exception.filter.ts](../src/common/filters/http-exception.filter.ts)) memetakan error 4xx body-parser: 413 dan 400. **Berlaku untuk semua modul**, termasuk Sales. |
+
+Web: `maxlength` pada vendor reference (100) dan alasan cancel (255).
+
+### P3 — Race pembuatan alternatif RFQ ✅
+- **Bukti:** 3 request alternatif paralel dari RFQ yang belum punya grup menghasilkan 3 `alternativeGroupId` berbeda; perbandingan harga hanya menampilkan sebagian dokumen.
+- **Penyebab:** backfill grup ke RFQ sumber memakai `update` tanpa syarat, sehingga tiap request menulis UUID-nya sendiri.
+- **Perbaikan:** `updateMany` dengan syarat `alternativeGroupId IS NULL` (dibatasi tenant dan company), lalu grup yang berlaku dibaca ulang. Request pertama mengklaim grup, yang lain bergabung.
+- ⚙️ Alternatif ganda ke vendor yang sama tidak diblokir, karena wizard Odoo membolehkannya.
+
+### P4 — Laporan analisis ✅
+- **Bucket bulan:** memakai `toISOString()` (UTC) sementara filter tanggal memakai hari Jakarta. Order 1 Jan 2037 03:00 WIB, difilter Januari, muncul di baris `2036-12`. Sekarang bulan Jakarta (`orderDate + interval '7 hours'`).
+- **Skala:** semua order CONFIRMED dimuat ke memori. Sekarang satu query SQL per `groupBy` (satu baris per grup), tanggal di-bind dengan `utcTimestamp()`.
+- **Presisi:** penjumlahan uang tidak lagi memakai float JavaScript; `Decimal` di database.
+- **Paritas:** 12 hasil analisis (4 `groupBy` × 3 rentang, ±870 order) direkam sebelum dan sesudah. Rentang Jan-Nov 2026 identik; satu-satunya selisih angka adalah satu order yang ditambahkan suite lain di antara dua rekaman. Urutan baris bernilai sama kini ditentukan oleh id.
+
+### P5 — Validasi data master ✅
+| Aturan | Status |
+| :-- | :-- |
+| `validFrom` > `validTo` → 400 (juga pada edit, dinilai atas nilai akhir) | ✅ |
+| Harga identik (vendor, produk, UoM, `minQuantity`, mata uang, periode) → 409; tier/periode/mata uang lain boleh; menyimpan di atas diri sendiri bukan duplikat | ✅ |
+| Kode mata uang harus ISO 4217 (`Intl.supportedValuesOf('currency')`), disimpan kapital. Sebelumnya harga `idr` tidak pernah ditemukan untuk order IDR | ✅ |
+| Tanggal order, estimasi tiba, dan masa berlaku harus tahun 2000-2100 | ✅ |
+| Estimasi tiba sebelum tanggal order tetap diterima | ⚙️ Odoo tidak membatasinya |
+
+Catatan: harga satu-pcs bisa sudah ada karena dibuat otomatis saat konfirmasi PO (`addSupplierToProducts`). Membuatnya manual lagi memberi 409; pengguna diminta mengedit harga yang ada.
+
+### P6 — Arsitektur, performa, a11y
+| Butir | Status |
+| :-- | :-- |
+| a. Pencarian daftar: tiga indeks trigram (`documentNumber`, `vendorNameSnapshot`, `vendorReference`) dan batas 100 karakter (400 bila lebih) | ✅ |
+| b. SQL lintas modul: raw SQL ke `mod_inventory_*` di `findById` dan `prisma.stockOperation`/`prisma.invoice` di `deleteOrder`. Kini lewat registry inti `OrderFulfilmentService` (Invoicing mendaftarkan jumlah diterima dan ditagih) dan hook baru `purchase-order.before-delete` (dijawab Inventory dan Invoicing, dalam transaksi yang sama dengan penghapusan) | ✅ |
+| c. Metode repository tanpa tenant/company (`update`, `updateStatus`, `updateVendorPrice`, `deleteVendorPrice`, hapus baris, update baris) | ✅ kini `{ id, tenantId, companyId }` |
+| d. Perbandingan harga membandingkan harga per satuan baris dan lintas mata uang | ✅ harga dibawa ke satuan dasar dan hanya dibandingkan dalam mata uang yang sama |
+| e. Kartu Kanban daftar order hanya `div` dengan klik | ✅ diuji di Chrome. Perbaikan pertama (menambah `role="button"` + `tabindex` di dalam kartu) **salah**: `KanbanBoard` sudah membungkus tiap kartu dengan `listitem` yang bisa difokus dan terbuka dengan Enter/Spasi, sehingga tiap kartu punya dua tab stop (20 kartu = 40 Tab). Atribut tambahan itu dicabut; keyboard kini sepenuhnya dari wrapper bersama. Hasil: 20 kartu = 20 tab stop, Tab pindah ke kartu berikutnya, cincin fokus terlihat (outline 2 px), Enter, Spasi, dan klik membuka detail order |
+| e2. `KanbanBoard` memakai `role="list"` pada `div` yang membungkus `section` kolom, dan `listitem` ada di dalam `section`, jadi struktur ARIA list > listitem tidak langsung | ✅ diperbaiki atas perintah di komponen bersama `KanbanBoard.vue` (dipakai 9 view). `role="list"` dicabut dari pembungkus luar. Tiap kolom adalah `section` berlabel, dan `div.cards` menjadi `list` hanya bila kolom punya kartu; teks "Empty" tidak lagi berada di dalam list. Diuji di Chrome pada Purchase Orders, Sales Orders, Quotations, dan Customer Invoices: `listitem` selalu anak langsung `list`, tidak ada anak list selain `listitem`, kolom kosong tanpa list, tab stop tetap satu per kartu, Enter membuka detail. Halaman Activities, CRM Forecast, Garment, Project, dan Subscriptions memakai komponen yang sama tetapi tidak dibuka di browser |
+| f. Draft hasil reset dari CANCELLED tidak bisa dihapus bila punya receipt CANCELLED | ⏳ relasi `Restrict`, dokumen milik Inventory; Purchase tidak menghapusnya. Jalurnya: batalkan lagi |
+| g. `findById` dipanggil berulang (bulk, confirm) | ⏳ tidak dioptimalkan; jumlah query hampir sama setelah pembacaan pindah ke registry |
+
+Cancel PO yang barangnya sudah diterima diperiksa terhadap Odoo 19 (`purchase_stock.button_cancel`): receipt DONE dibiarkan dengan catatan, jadi perilaku Nusa ⚙️ sesuai, bukan bug.
+
+---
+
+## 4. Alur setelah perbaikan
+
+### 4.1 Aksi massal dari daftar order
+`send` memerlukan `purchase.update`, `confirm` memerlukan `purchase.confirm`, `cancel` memerlukan `purchase.cancel` (alasan wajib, 3-255 karakter), `approve` memerlukan `purchase.approve`. `purchase.manage` tidak menggantikan satu pun. Maksimal 100 order per permintaan; tiap order diproses sendiri dan hasilnya dilaporkan per order.
+
+### 4.2 Alternatif RFQ dan perbandingan harga
+Alternatif dibuat dari RFQ terbuka (Draft, RFQ_SENT, To approve). RFQ sumber mendapat grup sekali; alternatif yang dibuat bersamaan bergabung ke grup yang sama. Perbandingan hanya memuat dokumen tidak-CANCELLED di grup itu. "Harga terendah" dihitung per produk dan per mata uang, setelah harga dibawa ke satuan dasar.
+
+### 4.3 Harga vendor
+Harga baru: kode mata uang ISO (dikapitalkan), periode tidak terbalik, tidak identik dengan harga yang ada. Konfirmasi PO menambahkan harga satu-pcs untuk vendor yang belum punya harga produk itu (maksimal 10 harga aktif per produk).
+
+### 4.4 Menghapus order
+Hanya Draft atau Cancelled. Inventory menolak bila ada receipt (status apa pun) dan Invoicing menolak bila ada vendor bill (status apa pun), keduanya di dalam transaksi penghapusan.
+
+### 4.5 Laporan analisis
+Order CONFIRMED saja; PPN dikeluarkan dari `untaxedTotal` (order: `total − PPN + PPh`; baris: PPN hanya dikeluarkan bila termasuk di harga). Bulan = bulan Jakarta. Pengelompokan: purchase (bulanan), vendor, product, buyer.
+
+---
+
+## 5. Konfigurasi dan perubahan skema
+
+- **Skema (aditif, `prisma db push`):** tiga indeks GIN pada `mod_purchase_orders`: `mod_purchase_orders_number_trgm_idx`, `mod_purchase_orders_vendor_name_trgm_idx`, `mod_purchase_orders_vendor_ref_trgm_idx`. Sudah di `nusa_erp_test` dan `nusa_erp`.
+- **Tidak ada permission atau env baru.**
+- **Hook baru:** `purchase-order.before-delete` (daftar di `PostingHookMap`). **Registry baru:** `OrderFulfilmentService` di `core/events`, diekspor oleh `DomainEventsModule`.
+
+---
+
+## 6. Cara menjalankan tes
+
+Seperti suite lain: API terhadap `nusa_erp_test` (`DATABASE_URL` harus berisi `_test`), lalu satu suite per perintah:
+
+```bash
+API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test node --test apps/api/test/<suite>.e2e.mjs
+```
+
+| Suite | Isi |
+| :-- | :-- |
+| `purchase-authz-validation` (7) | P1 dan P2: bulk dengan role `manage`-only ditolak, role dengan permission persis tetap jalan, 12 kasus input berlebih, harga vendor dan `null`, settings, filter analisis, 413 dan 400 |
+| `purchase-alternatives-analysis` (5) | P3 dan P4: alternatif paralel satu grup, batas bulan Jakarta, angka vendor/produk/buyer dengan PPN di dalam harga, rentang kosong |
+| `purchase-master-data-search` (8) | P5 dan P6: masa berlaku, duplikat, mata uang, tanggal, pencarian dan indeks, hapus lewat hook, jumlah diterima dan ditagih lewat registry, perbandingan harga per satuan dan mata uang |
+| `purchase`, `purchase-audit-fixes`, `purchase-approval-bulk-analysis`, `purchase-policy-partner-bank-credit`, `purchase-status`, `sales-purchase-fixes`, `confirmed-order-edit` | Suite yang sudah ada; semua lulus setelah perbaikan |
+
+Suite lintas modul yang dijalankan ulang karena refaktor `OrderQuantitiesService` dan hook baru: `invoicing`, `invoicing-accounting-fixes`, `invoicing-accounting-audit-fixes`, `accounting`, `inventory`, `inventory-return`, `inventory-reordering` (semua lulus).
+
+**Catatan jujur:**
+- `manufacturing` test 24 gagal ("no price yet": harga 12000 sudah ada sebelum test membuat harganya). Harga itu dibuat otomatis saat konfirmasi PO di subtest sebelumnya lewat `addSupplierToProducts`, kode yang tidak diubah audit ini. Suite itu tidak dijalankan pada kode sebelum perubahan; kesimpulan ini dari timestamp data, bukan perbandingan langsung.
+- Tiga test lama (`purchase`, Z11 di `purchase-approval-bulk-analysis`, dan test baru `purchase-authz-validation`) disesuaikan agar tidak bentrok dengan aturan duplikat: dua yang pertama menghapus harga identik sebelum membuat, yang ketiga memakai tier sendiri.
+- Beberapa suite lama meninggalkan data (mis. order 900.000 dan harga vendor identik) di `nusa_erp_test`; itu kebiasaan test lama, bukan dari perubahan ini.

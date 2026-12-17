@@ -5,7 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, StockLocationType, StockOperationType } from '@prisma/client';
-import type { OperationTypeConfigDto } from '@nusa-erp/core-manifest';
+import type { OperationTypeConfigDto, PaginatedResult } from '@nusa-erp/core-manifest';
+import { pageOf, pagingOf } from './list-paging';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { WarehousesService } from './warehouses.service';
@@ -142,7 +143,7 @@ export class OperationTypesService {
     tenantId: string,
     companyId: string,
     q: QueryOperationTypesDto = {},
-  ): Promise<OperationTypeConfigDto[]> {
+  ): Promise<OperationTypeConfigDto[] | PaginatedResult<OperationTypeConfigDto>> {
     await this.ensureDefaults(tenantId, companyId);
     const searchFilter = q.search?.trim()
       ? {
@@ -153,23 +154,27 @@ export class OperationTypesService {
         }
       : {};
 
-    const rows = await this.prisma.operationTypeConfig.findMany({
-      where: {
-        tenantId,
-        companyId,
-        ...(q.warehouseId
-          ? {
-              OR: [{ warehouseId: q.warehouseId }, { warehouseId: null }],
-            }
-          : {}),
-        ...(q.type ? { type: q.type } : {}),
-        ...(q.includeInactive ? {} : { isActive: true }),
-        ...searchFilter,
-      },
+    const where: Prisma.OperationTypeConfigWhereInput = {
+      tenantId,
+      companyId,
+      ...(q.warehouseId
+        ? {
+            OR: [{ warehouseId: q.warehouseId }, { warehouseId: null }],
+          }
+        : {}),
+      ...(q.type ? { type: q.type } : {}),
+      ...(q.includeInactive ? {} : { isActive: true }),
+      ...searchFilter,
+    };
+    const paging = pagingOf(q);
+    const [rows, total] = await Promise.all([this.prisma.operationTypeConfig.findMany({
+      where,
       include: configInclude,
-      orderBy: [{ sequence: 'asc' }, { sequencePrefix: 'asc' }],
-    });
-    return rows.map((r) => this.toDto(r));
+      orderBy: [{ sequence: 'asc' }, { sequencePrefix: 'asc' }, { id: 'asc' }],
+      ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
+    }), paging ? this.prisma.operationTypeConfig.count({ where }) : Promise.resolve(0)]);
+    const items = rows.map((r) => this.toDto(r));
+    return paging ? pageOf(items, total, paging) : items;
   }
 
   async get(tenantId: string, companyId: string, id: string): Promise<OperationTypeConfigDto> {

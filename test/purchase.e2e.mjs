@@ -341,7 +341,8 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('10. Manage Vendor Product Prices (Pricelists)', async () => {
-    // 10.1 Create vendor price rule
+    // 10.1 Create vendor price rule (an identical price, left by an earlier run or added when an order was confirmed, would be a 409)
+    await prisma.vendorProductPrice.deleteMany({ where: { vendorId: vendorContactId, productId: purchasableProductId, uomId: baseUomId, minQuantity: 10, currencyCode: 'IDR', validFrom: null, validTo: null } });
     const createRes = await fetch(`${BASE_URL}/purchase/pricelists`, {
       method: 'POST',
       headers: adminHeaders,

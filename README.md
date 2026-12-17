@@ -156,6 +156,11 @@ Akun ini hanya untuk development. Jangan dipakai di produksi.
 | `CRM_ASSIGNMENT_INTERVAL_MINUTES` | `360` | Jadwal penugasan lead (0 = mati) |
 | `INVENTORY_RESERVATION_INTERVAL_MINUTES` | `60` | Jadwal reservasi stok berdasarkan tanggal (0 = mati) |
 | `LOGIN_RATE_LIMIT` | `30` | Batas login per menit (naikkan untuk uji otomatis) |
+| `SMTP_HOST` / `SMTP_PORT` | — | Server SMTP untuk email dokumen (Quotation, Invoice, follow-up). Tanpa keduanya, pengiriman gagal dengan 503 (dicatat `FAILED`) |
+| `SMTP_USER` / `SMTP_PASS` | — | Login SMTP (kosongkan untuk server tanpa autentikasi). Rahasia: jangan di-commit |
+| `SMTP_SECURE` | otomatis | `true` = TLS langsung; default `true` hanya untuk port 465 (587 memakai STARTTLS) |
+| `EMAIL_FROM` | `SMTP_USER` | Alamat pengirim. Jika hanya nama tampilan (mis. `Nusa ERP`), dipakai sebagai nama dengan alamat `SMTP_USER` (Gmail menolak alamat lain) |
+| `EMAIL_REPLY_TO` | — | Alamat balasan (opsional) |
 | `LICENSE_DEV_KEYS_DIR` | — | Dev/test saja: folder kunci publik lisensi berawalan `dev-` |
 
 File `.env` tidak boleh di-commit (sudah ada di `.gitignore`).
@@ -195,6 +200,13 @@ API_URL=http://127.0.0.1:4100/api/v1 node --test test/accounting.e2e.mjs
 ```
 
 Database `nusa_erp_test` boleh direset (`prisma db push --force-reset`) lalu dibangun ulang dengan `test/_baseline.mjs`. Panduan lengkap ada di [`docs/phase-10-inventory-plan.md`](docs/phase-10-inventory-plan.md) bagian 9.
+
+**Email saat tes.** Pengiriman email sekarang sungguhan lewat SMTP, jadi suite yang memanggil `send-email` (sales, follow-up, dll.) harus diarahkan ke server SMTP uji agar tidak mengirim surat nyata:
+
+```bash
+node test/_smtp-sink.mjs &                      # menampung email di 127.0.0.1:2525 (penerima reject@… ditolak 550)
+SMTP_HOST=127.0.0.1 SMTP_PORT=2525 SMTP_USER= SMTP_PASS= EMAIL_FROM=tests@nusa.test PORT=4100 pnpm start
+```
 
 `test/web-api-methods.unit.mjs` memeriksa secara statis bahwa setiap pemanggilan `apiClient` di frontend memakai HTTP method yang sesuai dengan route backend. Tes ini membaca sumber frontend dari `../web/src` (folder bersebelahan), atau dari path di variabel `WEB_SRC`. Jika tidak ditemukan, tes dilewati.
 

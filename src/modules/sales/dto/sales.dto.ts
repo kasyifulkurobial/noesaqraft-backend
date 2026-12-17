@@ -15,10 +15,21 @@ import {
   IsUUID,
   IsBoolean,
   ArrayMaxSize,
+  MaxLength,
+  IsEmail,
+  Matches,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { SalesOrderStatus } from '@prisma/client';
 import { SALES_SORT } from '../sales-sort';
+
+/** Largest values the Decimal(15,2) / Decimal(15,4) / Int columns hold: a bigger one is a 400, not a database error */
+export const SALES_AMOUNT_MAX = 9_999_999_999_999.99;
+export const SALES_QUANTITY_MAX = 99_999_999_999;
+export const SALES_SEQUENCE_MAX = 2_000_000_000;
+/** free text (notes, terms, addresses, descriptions) and the search box */
+export const SALES_TEXT_MAX = 10_000;
+export const SALES_SEARCH_MAX = 100;
 
 export class CreateSalesOrderLineDto {
   /** The line of the order this one edits (a confirmed order is edited line by line, so its documents keep pointing at the lines) */
@@ -28,6 +39,8 @@ export class CreateSalesOrderLineDto {
 
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(SALES_SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
@@ -44,14 +57,18 @@ export class CreateSalesOrderLineDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(255, { message: 'Text is too long' })
   productNameSnapshot?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   description?: string | null;
 
   @IsOptional()
   @IsNumber({}, { message: 'Quantity must be a number' })
+  @Min(0, { message: 'Quantity cannot be negative' })
+  @Max(SALES_QUANTITY_MAX, { message: 'Quantity is too large' })
   @Type(() => Number)
   quantity?: number;
 
@@ -62,12 +79,14 @@ export class CreateSalesOrderLineDto {
   @IsOptional()
   @IsNumber({}, { message: 'Unit price must be a number' })
   @Min(0, { message: 'Unit price cannot be negative' })
+  @Max(SALES_AMOUNT_MAX, { message: 'Unit price is too large' })
   @Type(() => Number)
   unitPrice?: number;
 
   @IsOptional()
   @IsNumber({}, { message: 'Cost price must be a number' })
   @Min(0, { message: 'Cost price cannot be negative' })
+  @Max(SALES_AMOUNT_MAX, { message: 'Cost price is too large' })
   @Type(() => Number)
   costPrice?: number;
 
@@ -112,14 +131,17 @@ export class CreateSalesOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Text is too long' })
   customerReference?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   invoiceAddressSnapshot?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   deliveryAddressSnapshot?: string | null;
 
   @IsOptional()
@@ -140,6 +162,7 @@ export class CreateSalesOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Text is too long' })
   sourceDocument?: string | null;
 
   @IsOptional()
@@ -169,15 +192,17 @@ export class CreateSalesOrderDto {
   expirationDate?: string | null;
 
   @IsOptional()
-  @IsString()
+  @Matches(/^[A-Z]{3}$/, { message: 'Currency must be a 3-letter code such as IDR' })
   currencyCode?: string = 'IDR';
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   termsAndConditions?: string | null;
 
   @IsOptional()
@@ -225,14 +250,17 @@ export class UpdateSalesOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Text is too long' })
   customerReference?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   invoiceAddressSnapshot?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   deliveryAddressSnapshot?: string | null;
 
   @IsOptional()
@@ -253,6 +281,7 @@ export class UpdateSalesOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Text is too long' })
   sourceDocument?: string | null;
 
   @IsOptional()
@@ -282,15 +311,17 @@ export class UpdateSalesOrderDto {
   expirationDate?: string | null;
 
   @IsOptional()
-  @IsString()
+  @Matches(/^[A-Z]{3}$/, { message: 'Currency must be a 3-letter code such as IDR' })
   currencyCode?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   termsAndConditions?: string | null;
 
   @IsOptional()
@@ -312,6 +343,7 @@ export class UpdateSalesOrderDto {
 export class CancelSalesOrderDto {
   @IsNotEmpty({ message: 'Cancellation reason is required' })
   @IsString({ message: 'Cancellation reason must be text' })
+  @MaxLength(1000, { message: 'Cancellation reason is too long' })
   reason: string;
 }
 
@@ -344,6 +376,7 @@ export class QuerySalesOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_SEARCH_MAX, { message: 'Search text is too long' })
   search?: string;
 
   @IsOptional()
@@ -383,6 +416,8 @@ export class QuerySalesOrderDto {
 export class CreateQuotationTemplateLineDto {
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(SALES_SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
@@ -395,10 +430,13 @@ export class CreateQuotationTemplateLineDto {
 
   @IsNotEmpty({ message: 'Line description/name is required' })
   @IsString()
+  @MaxLength(255, { message: 'Name is too long' })
   name: string;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(SALES_QUANTITY_MAX)
   @Type(() => Number)
   quantity?: number;
 
@@ -408,11 +446,15 @@ export class CreateQuotationTemplateLineDto {
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(SALES_AMOUNT_MAX)
   @Type(() => Number)
   unitPrice?: number | null;
 
   @IsOptional()
   @IsNumber()
+  @Min(0)
+  @Max(100)
   @Type(() => Number)
   discountPercent?: number;
 
@@ -424,6 +466,7 @@ export class CreateQuotationTemplateLineDto {
 export class CreateQuotationTemplateDto {
   @IsNotEmpty({ message: 'Template name is required' })
   @IsString()
+  @MaxLength(150, { message: 'Name is too long' })
   name: string;
 
   @IsOptional()
@@ -433,10 +476,12 @@ export class CreateQuotationTemplateDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   termsAndConditions?: string | null;
 
   @IsOptional()
@@ -445,6 +490,8 @@ export class CreateQuotationTemplateDto {
 
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(SALES_SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
@@ -458,6 +505,7 @@ export class CreateQuotationTemplateDto {
 export class UpdateQuotationTemplateDto {
   @IsOptional()
   @IsString()
+  @MaxLength(150, { message: 'Name is too long' })
   name?: string;
 
   @IsOptional()
@@ -467,10 +515,12 @@ export class UpdateQuotationTemplateDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Text is too long' })
   termsAndConditions?: string | null;
 
   @IsOptional()
@@ -479,6 +529,8 @@ export class UpdateQuotationTemplateDto {
 
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(SALES_SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
@@ -491,19 +543,24 @@ export class UpdateQuotationTemplateDto {
 
 export class SendOrderEmailDto {
   @IsNotEmpty({ message: 'Recipient email is required' })
-  @IsString()
+  @IsEmail({}, { message: 'Recipient email is not a valid email address' })
+  @MaxLength(255, { message: 'Recipient email is too long' })
   recipientEmail: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(255, { message: 'Recipient name is too long' })
   recipientName?: string;
 
   @IsNotEmpty({ message: 'Subject is required' })
   @IsString()
+  @MaxLength(255, { message: 'Subject is too long' })
+  @Matches(/^[^\r\n]*$/, { message: 'Subject must be a single line' })
   subject: string;
 
   @IsNotEmpty({ message: 'Email body is required' })
   @IsString()
+  @MaxLength(SALES_TEXT_MAX, { message: 'Email body is too long' })
   bodyText: string;
 
   @IsOptional()
@@ -512,3 +569,46 @@ export class SendOrderEmailDto {
 }
 
 
+
+/** Query of the Sales customers list: the search is bounded like every other search box */
+export class QuerySalesCustomersDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(SALES_SEARCH_MAX, { message: 'Search text is too long' })
+  search?: string;
+
+  @IsOptional()
+  @IsIn(['true', 'false'], { message: 'hasOrdersOnly must be true or false' })
+  hasOrdersOnly?: string;
+
+  /** Paging is lenient on purpose (the controller clamps it): a bad page or an oversized limit is corrected, not refused */
+  @IsOptional()
+  @IsString()
+  page?: string;
+
+  @IsOptional()
+  @IsString()
+  limit?: string;
+}
+
+/** Query of the sales breakdown report: the grouping is one of the four, the dates are real dates (a bad one was a 500) */
+export class QueryReportingBreakdownDto {
+  @IsOptional()
+  @IsIn(['sales', 'salesperson', 'product', 'customer'], { message: 'groupBy must be sales, salesperson, product or customer' })
+  groupBy?: 'sales' | 'salesperson' | 'product' | 'customer';
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid start date' })
+  startDate?: string;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid end date' })
+  endDate?: string;
+}
+
+export class ConfirmSalesOrderDto {
+  /** Confirm although the order takes the customer over their credit limit: needs the permission sales.credit.override */
+  @IsOptional()
+  @IsBoolean({ message: 'overrideCreditLimit must be true or false' })
+  overrideCreditLimit?: boolean;
+}

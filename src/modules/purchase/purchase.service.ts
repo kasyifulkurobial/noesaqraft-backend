@@ -35,6 +35,24 @@ import type {
   PurchaseBulkActionResultDto,
 } from '@nusa-erp/core-manifest';
 import { randomUUID } from 'node:crypto';
+import { assertValidityRange, currencyOf, documentDateOf } from './purchase-input';
+
+/** Money columns are Decimal(15,2): the largest amount they hold, plus one cent */
+const MONEY_LIMIT = new Prisma.Decimal('10000000000000');
+
+function assertFitsMoney(values: Array<Prisma.Decimal.Value | null | undefined>, what: string): void {
+  if (values.some((v) => new Prisma.Decimal(v ?? 0).abs().gte(MONEY_LIMIT))) {
+    throw new BadRequestException(`The ${what} is too large. Reduce the quantity or the unit price`);
+  }
+}
+
+/** Document totals from the shared calculator, refused (400) when they no longer fit the amount columns instead of failing in the database */
+function totalsOf(lines: Parameters<typeof documentTotals>[0]) {
+  const totals = documentTotals(lines);
+  assertFitsMoney([totals.subtotal, totals.discountTotal, totals.taxTotal, totals.withholdingTaxTotal, totals.totalAmount], 'order total');
+  return totals;
+}
+
 
 @Injectable()
 export class PurchaseService {
@@ -102,7 +120,7 @@ export class PurchaseService {
       payload.lines,
     );
 
-    const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = documentTotals(validatedLines);
+    const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(validatedLines);
 
     await assertOwned(this.prisma, { tenantId, companyId }, { warehouse: [payload.warehouseId] });
     if (payload.paymentTermId) {
@@ -131,13 +149,13 @@ export class PurchaseService {
           vendorId: vendor.id,
           vendorReference: payload.vendorReference?.trim() || null,
           status: 'DRAFT',
-          orderDate: payload.orderDate ? new Date(payload.orderDate) : new Date(),
+          orderDate: payload.orderDate ? documentDateOf(payload.orderDate, 'order date') : new Date(),
           expectedArrivalDate: payload.expectedArrivalDate
-            ? new Date(payload.expectedArrivalDate)
+            ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date')
             : null,
           warehouseId: payload.warehouseId || null,
           paymentTermId: payload.paymentTermId || null,
-          currencyCode: (payload.currencyCode || 'IDR').toUpperCase(),
+          currencyCode: currencyOf(payload.currencyCode),
           vendorNameSnapshot: vendor.name,
           vendorAddressSnapshot,
           vendorPhoneSnapshot: vendor.phone || vendor.mobile || null,
@@ -273,7 +291,7 @@ export class PurchaseService {
         payload.lines,
       );
 
-      ({ subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = documentTotals(validatedLines));
+      ({ subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(validatedLines));
 
       lineCreates = validatedLines.map((l, idx) => ({
         tenantId,
@@ -316,16 +334,16 @@ export class PurchaseService {
           payload.vendorReference !== undefined
             ? payload.vendorReference?.trim() || null
             : undefined,
-        orderDate: payload.orderDate ? new Date(payload.orderDate) : undefined,
+        orderDate: payload.orderDate ? documentDateOf(payload.orderDate, 'order date') : undefined,
         expectedArrivalDate:
           payload.expectedArrivalDate !== undefined
             ? payload.expectedArrivalDate
-              ? new Date(payload.expectedArrivalDate)
+              ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date')
               : null
             : undefined,
         warehouseId: payload.warehouseId !== undefined ? payload.warehouseId || null : undefined,
         paymentTermId: payload.paymentTermId !== undefined ? payload.paymentTermId || null : undefined,
-        currencyCode: payload.currencyCode !== undefined ? payload.currencyCode.toUpperCase() : undefined,
+        currencyCode: payload.currencyCode !== undefined ? currencyOf(payload.currencyCode) : undefined,
         notes: payload.notes !== undefined ? payload.notes?.trim() || null : undefined,
         termsAndConditions:
           payload.termsAndConditions !== undefined
@@ -369,7 +387,7 @@ export class PurchaseService {
       ['vendor', payload.vendorId, existing.vendorId],
       ['warehouse', payload.warehouseId, existing.warehouseId ?? null],
       ['payment term', payload.paymentTermId, existing.paymentTermId ?? null],
-      ['currency', payload.currencyCode?.toUpperCase(), existing.currencyCode],
+      ['currency', payload.currencyCode ? currencyOf(payload.currencyCode) : undefined, existing.currencyCode],
     ];
     for (const [label, given, current] of fixed) {
       if (given !== undefined && given !== null && given !== current) {
@@ -424,9 +442,9 @@ export class PurchaseService {
       if (changes.length > 0) {
         await this.hooks.run('order.before-lines-update', tx, { tenantId, companyId, kind: 'purchase', documentId: id, userId, changes });
       }
-      let totals: ReturnType<typeof documentTotals> | null = null;
+      let totals: ReturnType<typeof totalsOf> | null = null;
       if (validated) {
-        totals = documentTotals(validated);
+        totals = totalsOf(validated);
         if (settingsForRaise && new Prisma.Decimal(totals.totalAmount).gt(existing.totalAmount)) {
           // The approval threshold applies when the order is confirmed: raising a confirmed order to or above it would skip it
           const settings = settingsForRaise;
@@ -456,18 +474,18 @@ export class PurchaseService {
             analyticDistribution: distributionJson(l.analyticDistribution ?? null),
             ...taxFieldsOf(l),
           };
-          if (lineId) await tx.purchaseOrderLine.update({ where: { id: lineId }, data });
+          if (lineId) await tx.purchaseOrderLine.update({ where: { id: lineId, purchaseOrderId: id, tenantId }, data });
           else createdLineIds.push((await tx.purchaseOrderLine.create({ data: { ...data, tenantId, companyId, purchaseOrderId: id } })).id);
         }
       }
       await tx.purchaseOrder.update({
-        where: { id },
+        where: { id, tenantId, companyId },
         data: {
           ...(totals
             ? { subtotal: totals.subtotal, discountTotal: totals.discountTotal, taxTotal: totals.taxTotal, withholdingTaxTotal: totals.withholdingTaxTotal, totalAmount: totals.totalAmount }
             : {}),
           vendorReference: payload.vendorReference !== undefined ? payload.vendorReference?.trim() || null : undefined,
-          expectedArrivalDate: payload.expectedArrivalDate !== undefined ? (payload.expectedArrivalDate ? new Date(payload.expectedArrivalDate) : null) : undefined,
+          expectedArrivalDate: payload.expectedArrivalDate !== undefined ? (payload.expectedArrivalDate ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date') : null) : undefined,
           notes: payload.notes !== undefined ? payload.notes?.trim() || null : undefined,
           termsAndConditions: payload.termsAndConditions !== undefined ? payload.termsAndConditions?.trim() || null : undefined,
           updatedById: userId,
@@ -756,17 +774,14 @@ export class PurchaseService {
     if (existing.status !== 'DRAFT' && existing.status !== 'CANCELLED') {
       throw new BadRequestException('In order to delete a purchase order, you must cancel it first.');
     }
-    const [opsCount, billCount] = await Promise.all([
-      this.prisma.stockOperation.count({ where: { purchaseOrderId: id, tenantId, companyId } }),
-      this.prisma.invoice.count({ where: { purchaseOrderId: id, tenantId, companyId } }),
-    ]);
-    if (opsCount > 0 || billCount > 0) {
-      throw new BadRequestException('This purchase document has linked receipts or vendor bills and cannot be deleted.');
-    }
-    const deleted = await this.prisma.purchaseOrder.deleteMany({
-      where: { id, tenantId, companyId, status: { in: ['DRAFT', 'CANCELLED'] } },
+    // Receipts and vendor bills belong to Inventory and Invoicing: their hooks refuse inside the same transaction as the delete
+    await this.prisma.$transaction(async (tx) => {
+      await this.hooks.run('purchase-order.before-delete', tx, { tenantId, companyId, documentId: id, userId });
+      const deleted = await tx.purchaseOrder.deleteMany({
+        where: { id, tenantId, companyId, status: { in: ['DRAFT', 'CANCELLED'] } },
+      });
+      this.assertMoved(deleted.count > 0);
     });
-    this.assertMoved(deleted.count > 0);
     await this.trace(tenantId, companyId, userId, 'purchase.order.deleted', 'PurchaseOrder', id, { documentNumber: existing.documentNumber, status: existing.status });
     return { success: true, message: `Document ${existing.documentNumber} deleted` };
   }
@@ -945,16 +960,23 @@ export class PurchaseService {
       throw new BadRequestException(`Unit "${uom.name}" is not compatible with the unit category of product "${product.name}"`);
     }
 
+    const currencyCode = currencyOf(payload.currencyCode);
+    const validFrom = payload.validFrom ? documentDateOf(payload.validFrom, 'valid-from date') : null;
+    const validTo = payload.validTo ? documentDateOf(payload.validTo, 'valid-to date') : null;
+    assertValidityRange(validFrom, validTo);
+    const minQuantity = new Prisma.Decimal(payload.minQuantity ?? 1);
+    await this.assertNoIdenticalPrice(tenantId, companyId, { vendorId: payload.vendorId, productId: payload.productId, uomId: payload.uomId, minQuantity, currencyCode, validFrom, validTo });
+
     const created = await this.purchaseRepository.createVendorPrice(tenantId, companyId, {
       vendorId: payload.vendorId,
       productId: payload.productId,
-      minQuantity: new Prisma.Decimal(payload.minQuantity ?? 1),
+      minQuantity,
       uomId: payload.uomId,
-      currencyCode: payload.currencyCode || 'IDR',
+      currencyCode,
       unitPrice: new Prisma.Decimal(payload.unitPrice),
       leadTimeDays: payload.leadTimeDays ?? 1,
-      validFrom: payload.validFrom ? new Date(payload.validFrom) : null,
-      validTo: payload.validTo ? new Date(payload.validTo) : null,
+      validFrom,
+      validTo,
       isActive: payload.isActive !== undefined ? payload.isActive : true,
     });
     await this.trace(tenantId, companyId, userId, 'purchase.vendor_price.created', 'VendorProductPrice', (created as { id?: string })?.id ?? null, {
@@ -962,7 +984,7 @@ export class PurchaseService {
       productId: payload.productId,
       unitPrice: String(payload.unitPrice),
       minQuantity: String(payload.minQuantity ?? 1),
-      currencyCode: payload.currencyCode || 'IDR',
+      currencyCode,
     });
     return created;
   }
@@ -991,14 +1013,29 @@ export class PurchaseService {
       }
     }
 
+    const currencyCode = payload.currencyCode !== undefined ? currencyOf(payload.currencyCode) : undefined;
+    const validFrom = payload.validFrom !== undefined ? (payload.validFrom ? documentDateOf(payload.validFrom, 'valid-from date') : null) : undefined;
+    const validTo = payload.validTo !== undefined ? (payload.validTo ? documentDateOf(payload.validTo, 'valid-to date') : null) : undefined;
+    // The range is judged on the values the price will have after the edit
+    const finalFrom = validFrom !== undefined ? validFrom : existing.validFrom;
+    const finalTo = validTo !== undefined ? validTo : existing.validTo;
+    assertValidityRange(finalFrom, finalTo);
+    const minQuantity = payload.minQuantity !== undefined ? new Prisma.Decimal(payload.minQuantity) : undefined;
+    await this.assertNoIdenticalPrice(
+      tenantId,
+      companyId,
+      { vendorId: existing.vendorId, productId: existing.productId, uomId: payload.uomId ?? existing.uomId, minQuantity: minQuantity ?? existing.minQuantity, currencyCode: currencyCode ?? existing.currencyCode, validFrom: finalFrom, validTo: finalTo },
+      id,
+    );
+
     const updatedPrice = await this.purchaseRepository.updateVendorPrice(tenantId, companyId, id, {
-      minQuantity: payload.minQuantity !== undefined ? new Prisma.Decimal(payload.minQuantity) : undefined,
+      minQuantity,
       uomId: payload.uomId,
-      currencyCode: payload.currencyCode,
+      currencyCode,
       unitPrice: payload.unitPrice !== undefined ? new Prisma.Decimal(payload.unitPrice) : undefined,
       leadTimeDays: payload.leadTimeDays,
-      validFrom: payload.validFrom !== undefined ? (payload.validFrom ? new Date(payload.validFrom) : null) : undefined,
-      validTo: payload.validTo !== undefined ? (payload.validTo ? new Date(payload.validTo) : null) : undefined,
+      validFrom,
+      validTo,
       isActive: payload.isActive,
     });
     await this.trace(tenantId, companyId, userId, 'purchase.vendor_price.updated', 'VendorProductPrice', id, {
@@ -1007,6 +1044,20 @@ export class PurchaseService {
       ...changesOf(existing as unknown as Record<string, unknown>, payload as unknown as Record<string, unknown>, ['unitPrice', 'minQuantity', 'uomId', 'currencyCode', 'leadTimeDays', 'validFrom', 'validTo', 'isActive']),
     });
     return updatedPrice;
+  }
+
+  /** Two prices of the same vendor, product, unit, tier, currency and period are one price entered twice (a different period or tier is a different price) */
+  private async assertNoIdenticalPrice(
+    tenantId: string,
+    companyId: string,
+    key: { vendorId: string; productId: string; uomId: string; minQuantity: Prisma.Decimal; currencyCode: string; validFrom: Date | null; validTo: Date | null },
+    excludeId?: string,
+  ): Promise<void> {
+    const same = await this.prisma.vendorProductPrice.findFirst({
+      where: { tenantId, companyId, ...key, ...(excludeId ? { id: { not: excludeId } } : {}) },
+      select: { id: true },
+    });
+    if (same) throw new ConflictException('This vendor already has a price for this product, unit, minimum quantity, currency and period');
   }
 
   async deleteVendorPrice(tenantId: string, companyId: string, userId: string, id: string): Promise<any> {
@@ -1072,12 +1123,18 @@ export class PurchaseService {
     // Determine or generate shared alternativeGroupId
     let groupId = source.alternativeGroupId;
     if (!groupId) {
-      groupId = randomUUID();
-      // Backfill group ID to source document
-      await this.prisma.purchaseOrder.update({
-        where: { id: source.id },
-        data: { alternativeGroupId: groupId },
+      // Give the source its group only if it still has none: of several alternatives made at once the first claims the group and
+      // the others join it, instead of each writing its own and leaving the alternatives spread over different groups
+      await this.prisma.purchaseOrder.updateMany({
+        where: { id: source.id, tenantId, companyId, alternativeGroupId: null },
+        data: { alternativeGroupId: randomUUID() },
       });
+      const claimed = await this.prisma.purchaseOrder.findFirst({
+        where: { id: source.id, tenantId, companyId },
+        select: { alternativeGroupId: true },
+      });
+      groupId = claimed?.alternativeGroupId ?? null;
+      if (!groupId) throw new ConflictException('This document was changed by another user. Reload and try again');
     }
 
     const primaryAddress = vendor.addresses[0];
@@ -1155,7 +1212,7 @@ export class PurchaseService {
       }),
     );
 
-    const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = documentTotals(linesToClone);
+    const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(linesToClone);
 
     // Create alternative draft RFQ
     const createdId = await this.prisma.$transaction(async (tx) => {
@@ -1410,6 +1467,8 @@ export class PurchaseService {
         l.taxCodeId ? taxCodes.get(l.taxCodeId)! : null,
         l.withholdingTaxCodeId ? withholdingCodes.get(l.withholdingTaxCodeId)! : null,
       );
+
+      assertFitsMoney([amounts.subtotal, amounts.discountAmount, amounts.totalAmount, amounts.taxAmount, amounts.withholdingTaxAmount], `amount of line ${lineIndex + 1}`);
 
       return {
         ...amounts,

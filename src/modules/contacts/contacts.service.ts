@@ -69,12 +69,13 @@ export class ContactsService {
     companyId: string,
     parentContactId: string,
     currentContactId?: string,
+    db?: Prisma.TransactionClient,
   ): Promise<void> {
     if (currentContactId && parentContactId === currentContactId) {
       throw new BadRequestException('A contact cannot be its own parent.');
     }
 
-    const parent = await this.contactsRepo.findParentCandidate(tenantId, companyId, parentContactId);
+    const parent = await this.contactsRepo.findParentCandidate(tenantId, companyId, parentContactId, db);
     if (!parent) {
       throw new BadRequestException(
         'The parent contact was not found in this company.',
@@ -98,7 +99,7 @@ export class ContactsService {
         if (visited.has(ancestorId)) break;
         visited.add(ancestorId);
 
-        const ancestor = await this.contactsRepo.findAncestor(ancestorId);
+        const ancestor = await this.contactsRepo.findAncestor(ancestorId, db);
         ancestorId = ancestor?.parentContactId || null;
       }
     }
@@ -328,9 +329,8 @@ export class ContactsService {
       throw new NotFoundException(`Contact "${id}" was not found in the active company.`);
     }
 
-    if (dto.parentContactId !== undefined && dto.parentContactId !== null && dto.parentContactId !== existing.parentContactId) {
-      await this.validateParentContact(tenantId, companyId, dto.parentContactId, id);
-    }
+    // The parent (archived, cycle) is checked inside the write transaction, under a per-company lock, so two concurrent changes cannot form a cycle
+    const parentChanged = dto.parentContactId !== undefined && dto.parentContactId !== null && dto.parentContactId !== existing.parentContactId;
 
     await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds });
 
@@ -345,10 +345,23 @@ export class ContactsService {
         })
       : undefined;
 
-    // A credit limit belongs to a customer: a contact that is not one (any more) has none
-    if (!(dto.isCustomer ?? existing.isCustomer) && (dto.creditLimit !== undefined || existing.creditLimit.gt(0))) dto.creditLimit = 0;
+    // The audit lists what the request carried; a credit limit reset below is a consequence, not something the user sent
+    const updatedFields = providedFields(dto);
 
-    await this.contactsRepo.updateWithAddress(tenantId, companyId, id, userId, dto, tax);
+    // A credit limit belongs to a customer: a contact that is not one (any more) has none
+    const effective: UpdateContactDto = { ...dto };
+    const clearsLimit = !(dto.isCustomer ?? existing.isCustomer) && (dto.creditLimit !== undefined || existing.creditLimit.gt(0));
+    if (clearsLimit) effective.creditLimit = 0;
+
+    await this.contactsRepo.updateWithAddress(
+      tenantId,
+      companyId,
+      id,
+      userId,
+      effective,
+      tax,
+      parentChanged ? (tx) => this.validateParentContact(tenantId, companyId, dto.parentContactId as string, id, tx) : undefined,
+    );
 
     await this.audit.log({
       tenantId,
@@ -357,7 +370,7 @@ export class ContactsService {
       action: 'CONTACT_UPDATED',
       entity: 'Contact',
       entityId: id,
-      payload: { updatedFields: providedFields(dto) },
+      payload: { updatedFields, ...(clearsLimit ? { creditLimitCleared: true } : {}) },
     });
 
     return this.findOne(tenantId, companyId, id, financial);
@@ -374,7 +387,7 @@ export class ContactsService {
       throw new NotFoundException(`Contact "${id}" was not found in the active company.`);
     }
 
-    await this.contactsRepo.setActiveState(id, false, userId);
+    await this.contactsRepo.setActiveState(tenantId, companyId, id, false, userId);
 
     await this.audit.log({
       tenantId,
@@ -404,7 +417,7 @@ export class ContactsService {
       throw new NotFoundException(`Contact "${id}" was not found in the active company.`);
     }
 
-    await this.contactsRepo.setActiveState(id, true, userId);
+    await this.contactsRepo.setActiveState(tenantId, companyId, id, true, userId);
 
     await this.audit.log({
       tenantId,

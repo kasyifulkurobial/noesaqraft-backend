@@ -12,7 +12,7 @@ import { jakartaDay } from '../../common/date-range';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { WarehousesService } from './warehouses.service';
-import { InventoryValuationService } from './inventory-valuation.service';
+import { InventoryValuationService, assertStockValueFits } from './inventory-valuation.service';
 import { ZERO, toBaseQuantity, formatQuantity, OWNED_LOCATION_TYPES } from './inventory.constants';
 import {
   CreateScrapOrderDto,
@@ -214,6 +214,7 @@ export class ScrapService {
     });
     const unitCost = latestValuation?.unitCost ?? product.purchasePrice ?? ZERO;
     const totalCost = unitCost.mul(scrapQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    assertStockValueFits(totalCost, product.name);
 
     const scrapId = await this.prisma.$transaction(async (tx) => {
       const scrapNumber = await this.generateScrapNumber(tx, tenantId, companyId);

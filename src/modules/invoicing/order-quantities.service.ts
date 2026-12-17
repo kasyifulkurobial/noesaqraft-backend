@@ -1,8 +1,9 @@
 import { readDistribution } from '../../core/analytics/analytic-distribution';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { Invoice, InvoiceLine, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { InvoicingRepository } from './invoicing.repository';
+import { OrderFulfilmentService, PurchaseLineQuantities } from '../../core/events/order-fulfilment.service';
 import { ZERO, formatIdr } from './invoicing.constants';
 import { TaxSnapshot, documentTotals, snapshotOfLine } from '../../core/taxes/tax-amounts';
 
@@ -31,6 +32,18 @@ export interface OrderLineInfo {
   analyticDistribution: Record<string, number> | null;
 }
 
+const LINE_INCLUDE = {
+  product: {
+    select: {
+      productType: true,
+      purchasePolicy: true,
+      salesInvoicePolicy: true,
+      baseUom: { select: { conversionFactor: true } },
+    },
+  },
+  uom: { select: { conversionFactor: true } },
+} as const;
+
 const ACTIVE = ['DRAFT', 'POSTED'] as const;
 const POSTED = ['POSTED'] as const;
 
@@ -40,29 +53,37 @@ const POSTED = ['POSTED'] as const;
  * (refreshSalesInvoiceStatus), which only these rules can know.
  */
 @Injectable()
-export class OrderQuantitiesService {
+export class OrderQuantitiesService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: InvoicingRepository,
+    private readonly fulfilment: OrderFulfilmentService,
   ) {}
 
-  async orderLines(db: Db, kind: OrderKind, orderId: string): Promise<OrderLineInfo[]> {
-    const include = {
-      product: {
-        select: {
-          productType: true,
-          purchasePolicy: true,
-          salesInvoicePolicy: true,
-          baseUom: { select: { conversionFactor: true } },
-        },
-      },
-      uom: { select: { conversionFactor: true } },
-    } as const;
-    const lines = kind === 'sales'
-      ? await db.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false }, include, orderBy: { sequence: 'asc' } })
-      : await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: orderId }, include, orderBy: { sequence: 'asc' } });
-    const productLines = lines.filter((l: any) => l.uomId && l.uom);
-    return productLines.map((l: any) => ({
+  onModuleInit(): void {
+    // Purchase shows what was received and billed per line through the core registry; it never reads these tables itself
+    this.fulfilment.registerPurchaseQuantities((db, q) => this.purchaseLineQuantities(db, q.tenantId, q.lineIds));
+  }
+
+  /** Received (completed Inventory receipts and returns) and billed (vendor bills and credit notes) quantity of purchase order lines */
+  async purchaseLineQuantities(db: Db, tenantId: string, lineIds: string[]): Promise<PurchaseLineQuantities> {
+    const installations = await db.moduleInstallation.findMany({
+      where: { tenantId, moduleId: { in: ['inventory', 'invoicing'] }, status: 'INSTALLED' },
+      select: { moduleId: true },
+    });
+    const installed = new Set(installations.map((i) => i.moduleId));
+    let received = new Map<string, Prisma.Decimal>();
+    let billed = new Map<string, Prisma.Decimal>();
+    if (installed.has('inventory')) {
+      const lines = await db.purchaseOrderLine.findMany({ where: { id: { in: lineIds }, tenantId }, include: LINE_INCLUDE });
+      received = await this.shippedQuantities(db, 'purchase', lines.filter((l) => l.uomId && l.uom).map((l) => this.infoOfLine(l)));
+    }
+    if (installed.has('invoicing')) billed = await this.invoicedQuantities(db, 'purchase', lineIds, ['DRAFT', 'POSTED']);
+    return { received, billed };
+  }
+
+  private infoOfLine(l: any): OrderLineInfo {
+    return {
       id: l.id,
       productId: l.productId,
       productName: l.productNameSnapshot,
@@ -80,7 +101,15 @@ export class OrderQuantitiesService {
       baseFactor: l.product?.baseUom.conversionFactor ?? null,
       tax: snapshotOfLine(l),
       analyticDistribution: readDistribution(l.analyticDistribution),
-    }));
+    };
+  }
+
+  async orderLines(db: Db, kind: OrderKind, orderId: string): Promise<OrderLineInfo[]> {
+    const include = LINE_INCLUDE;
+    const lines = kind === 'sales'
+      ? await db.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false }, include, orderBy: { sequence: 'asc' } })
+      : await db.purchaseOrderLine.findMany({ where: { purchaseOrderId: orderId }, include, orderBy: { sequence: 'asc' } });
+    return lines.filter((l: any) => l.uomId && l.uom).map((l: any) => this.infoOfLine(l));
   }
 
   /**

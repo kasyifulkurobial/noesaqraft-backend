@@ -158,7 +158,8 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
 
   // 3. Initial Overview Structure Test
   await t.test('GET /inventory/overview returns operationCards array with expected card metadata', async () => {
-    const res = await api('GET', '/inventory/overview', { token });
+    // One warehouse's cards: the overview shows 60 cards at most, and the shared test database has far more operation types
+    const res = await api('GET', `/inventory/overview?warehouseId=${warehouse.id}`, { token });
     ok(res, 'Fetch inventory overview');
 
     assert.ok(Array.isArray(res.data.operationCards), 'operationCards must be an array');
@@ -296,7 +297,8 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
 
   // 5. Verify Overview Counts Reflect Operations
   await t.test('GET /inventory/overview metrics accurately aggregate Waiting, Late, Ready, Backorders', async () => {
-    const res = await api('GET', '/inventory/overview', { token });
+    // One warehouse's cards: the overview shows 60 cards at most, and the shared test database has far more operation types
+    const res = await api('GET', `/inventory/overview?warehouseId=${warehouse.id}`, { token });
     ok(res, 'Fetch overview');
 
     const receiptCard = res.data.operationCards.find(

@@ -10,6 +10,7 @@ import {
   Body,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
   Res,
   ParseUUIDPipe,
 } from '@nestjs/common';
@@ -22,6 +23,9 @@ import {
   CancelSalesOrderDto,
   QuerySalesOrderDto,
   SendOrderEmailDto,
+  QuerySalesCustomersDto,
+  QueryReportingBreakdownDto,
+  ConfirmSalesOrderDto,
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -85,17 +89,14 @@ export class SalesController {
   @RequirePermissions('sales.read')
   async findSalesCustomers(
     @CurrentUser() user: TenantContext,
-    @Query('search') search?: string,
-    @Query('hasOrdersOnly') hasOrdersOnly?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
+    @Query() query: QuerySalesCustomersDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.salesService.findSalesCustomers(user.tenantId, companyId, {
-      search,
-      hasOrdersOnly: hasOrdersOnly === 'false' ? false : true,
-      page: Math.max(1, parseInt(page ?? '1', 10) || 1),
-      limit: Math.min(100, Math.max(1, parseInt(limit ?? '20', 10) || 20)),
+      search: query.search,
+      hasOrdersOnly: query.hasOrdersOnly === 'false' ? false : true,
+      page: Math.max(1, parseInt(query.page ?? '1', 10) || 1),
+      limit: Math.min(100, Math.max(1, parseInt(query.limit ?? '20', 10) || 20)),
     });
   }
 
@@ -148,16 +149,10 @@ export class SalesController {
   @RequirePermissions('sales.reports.read')
   async getReportingBreakdown(
     @CurrentUser() user: TenantContext,
-    @Query('groupBy') groupBy?: 'sales' | 'salesperson' | 'product' | 'customer',
-    @Query('startDate') startDate?: string,
-    @Query('endDate') endDate?: string,
+    @Query() query: QueryReportingBreakdownDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.salesService.getReportingBreakdown(user.tenantId, companyId, {
-      groupBy,
-      startDate,
-      endDate,
-    });
+    return this.salesService.getReportingBreakdown(user.tenantId, companyId, query);
   }
 
   @Get('orders/to-invoice')
@@ -235,13 +230,19 @@ export class SalesController {
   async confirmOrder(
     @CurrentUser() user: TenantContext,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto?: ConfirmSalesOrderDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
+    // Confirming over the credit limit is its own permission (a system administrator holds every one, as in PermissionsGuard)
+    if (dto?.overrideCreditLimit && !user.roles?.includes('system-admin') && !user.permissions.includes('sales.credit.override')) {
+      throw new ForbiddenException('Confirming over the customer credit limit needs the permission sales.credit.override.');
+    }
     return this.salesService.confirmOrder(
       user.tenantId,
       companyId,
       user.userId,
       id,
+      Boolean(dto?.overrideCreditLimit),
     );
   }
 
@@ -310,7 +311,11 @@ export class SalesController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    const canCancel = user.permissions.includes('sales.cancel') || user.permissions.includes('sales.manage') || user.permissions.includes('*');
+    // The same rule as PermissionsGuard: a system administrator may do everything, anyone else needs the permission itself
+    const canCancel =
+      Boolean(user.roles?.includes('system-admin')) ||
+      user.permissions.includes('sales.cancel') ||
+      user.permissions.includes('sales.manage');
     return this.salesService.setToQuotation(user.tenantId, companyId, user.userId, id, canCancel);
   }
 

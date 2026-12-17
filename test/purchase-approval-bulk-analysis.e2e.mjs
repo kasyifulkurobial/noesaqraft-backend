@@ -303,6 +303,8 @@ test('Phase 18.7 — Purchase approval, mass actions and analysis', async (t) =>
     void settingsBefore;
 
     // a vendor price: created, changed (old and new), deleted
+    // the tier of one piece may exist already (added when an order of this vendor was confirmed): an identical price is a 409
+    await prisma.vendorProductPrice.deleteMany({ where: { vendorId, productId, uomId, minQuantity: 1, currencyCode: 'IDR', validFrom: null, validTo: null } });
     const created = await api(adminHeaders, 'POST', '/purchase/pricelists', { vendorId, productId, uomId, unitPrice: 1234, minQuantity: 1 });
     assert.ok(created.status === 200 || created.status === 201, `price create: ${created.status} ${await created.clone().text()}`);
     const price = await created.json();

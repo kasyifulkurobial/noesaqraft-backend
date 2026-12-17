@@ -6,6 +6,7 @@ import { resolveOrderBy } from '../../common/sorting';
 import { SALES_SORT } from './sales-sort';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
+import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import {
   SalesOrderListItemDto,
   SalesOrderDetailDto,
@@ -613,142 +614,157 @@ export class SalesRepository {
       if (query.startDate) baseWhere.quotationDate.gte = startOfLocalDay(query.startDate);
       if (query.endDate) baseWhere.quotationDate.lte = endOfLocalDay(query.endDate);
     }
+    const ZERO = new Prisma.Decimal(0);
+    /** revenue = the untaxed amount, summed as Decimal and handed over as a number with two decimals */
+    const untaxed = (total: Prisma.Decimal | null | undefined, tax: Prisma.Decimal | null | undefined) =>
+      Number((total ?? ZERO).sub(tax ?? ZERO).toFixed(2));
 
     if (groupBy === 'salesperson') {
-      const orders = await this.prisma.salesOrder.findMany({
+      // The database adds the orders up: one row per salesperson comes back, not every order
+      const groups = await this.prisma.salesOrder.groupBy({
+        by: ['salespersonId'],
         where: { ...baseWhere, status: 'CONFIRMED' },
-        include: {
-          salesperson: { select: { id: true, fullName: true, email: true } },
-        },
+        _count: { _all: true },
+        _sum: { totalAmount: true, taxTotal: true },
       });
+      const ids = groups.map((g) => g.salespersonId).filter((v): v is string => Boolean(v));
+      const users = ids.length > 0 ? await this.prisma.user.findMany({ where: { id: { in: ids }, tenantId }, select: { id: true, fullName: true, email: true } }) : [];
+      const userById = new Map(users.map((u) => [u.id, u]));
 
-      const map = new Map<string, { id: string; name: string; email: string; orderCount: number; totalRevenue: number }>();
-      for (const o of orders) {
-        const key = o.salespersonId || 'unassigned';
-        const name = o.salesperson?.fullName || 'Unassigned';
-        const email = o.salesperson?.email || '-';
-        const current = map.get(key) || { id: key, name, email, orderCount: 0, totalRevenue: 0 };
-        current.orderCount += 1;
-        current.totalRevenue += Number(o.totalAmount || 0) - Number(o.taxTotal || 0);
-        map.set(key, current);
-      }
-
-      const rows = Array.from(map.values())
-        .map((item) => ({
-          ...item,
-          avgDealSize: item.orderCount > 0 ? item.totalRevenue / item.orderCount : 0,
-        }))
+      const rows = groups
+        .map((g) => {
+          const user = g.salespersonId ? userById.get(g.salespersonId) : undefined;
+          const totalRevenue = untaxed(g._sum.totalAmount, g._sum.taxTotal);
+          return {
+            id: g.salespersonId || 'unassigned',
+            name: user?.fullName || 'Unassigned',
+            email: user?.email || '-',
+            orderCount: g._count._all,
+            totalRevenue,
+            avgDealSize: g._count._all > 0 ? totalRevenue / g._count._all : 0,
+          };
+        })
         .sort((a, b) => b.totalRevenue - a.totalRevenue);
 
       return { groupBy, rows };
     }
 
     if (groupBy === 'product') {
-      const lines = await this.prisma.salesOrderLine.findMany({
-        where: {
-          salesOrder: {
-            ...baseWhere,
-            status: 'CONFIRMED',
-          },
-          lineType: 'PRODUCT',
-          isOptional: false,
-        },
-      });
+      // The database adds the lines up: one row per product comes back, not every order line
+      const dateSql = this.quotationDateSql(baseWhere);
+      const rowsRaw = await this.prisma.$queryRaw<
+        { id: string; name: string; sku: string | null; uom: string | null; unitsSold: Prisma.Decimal; revenue: Prisma.Decimal; ordersCount: bigint }[]
+      >`
+        SELECT COALESCE(l."productId", l."productNameSnapshot", 'unknown') AS id,
+               MIN(l."productNameSnapshot") AS name,
+               MIN(l."productSkuSnapshot") AS sku,
+               MIN(l."uomNameSnapshot") AS uom,
+               SUM(l."quantity") AS "unitsSold",
+               SUM(l."totalAmount" - l."taxAmount") AS revenue,
+               COUNT(DISTINCT l."salesOrderId") AS "ordersCount"
+        FROM mod_sales_order_lines l
+        JOIN mod_sales_orders o ON o.id = l."salesOrderId"
+        WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId}
+          AND o."status" = 'CONFIRMED'
+          AND l."lineType" = 'PRODUCT' AND l."isOptional" = false
+          ${dateSql}
+        GROUP BY 1
+        ORDER BY revenue DESC, id ASC
+      `;
+      const rows = rowsRaw.map((r) => ({
+        id: r.id,
+        name: r.name || 'Unknown',
+        sku: r.sku || '-',
+        uom: r.uom || 'pcs',
+        unitsSold: Number(new Prisma.Decimal(r.unitsSold ?? 0).toFixed(4)),
+        totalRevenue: Number(new Prisma.Decimal(r.revenue ?? 0).toFixed(2)),
+        ordersCount: Number(r.ordersCount),
+      }));
+      return { groupBy, rows };
+    }
 
-      const map = new Map<string, { id: string; name: string; sku: string; uom: string; unitsSold: number; totalRevenue: number; orderIds: Set<string> }>();
-      for (const l of lines) {
-        const key = l.productId || l.productNameSnapshot || 'unknown';
-        const name = l.productNameSnapshot || 'Unknown';
-        const sku = l.productSkuSnapshot || '-';
-        const uom = l.uomNameSnapshot || 'pcs';
-        const current = map.get(key) || { id: key, name, sku, uom, unitsSold: 0, totalRevenue: 0, orderIds: new Set<string>() };
-        current.unitsSold += Number(l.quantity || 0);
-        current.totalRevenue += Number(l.totalAmount || 0) - Number(l.taxAmount || 0);
-        current.orderIds.add(l.salesOrderId);
-        map.set(key, current);
+    if (groupBy === 'customer') {
+      // One row per customer and status comes back from the database (the orders themselves are not read)
+      const groups = await this.prisma.salesOrder.groupBy({
+        by: ['customerId', 'status'],
+        where: baseWhere,
+        _count: { _all: true },
+        _sum: { totalAmount: true, taxTotal: true },
+        _max: { quotationDate: true },
+      });
+      const ids = [...new Set(groups.map((g) => g.customerId))];
+      const contacts = ids.length > 0 ? await this.prisma.contact.findMany({ where: { id: { in: ids }, tenantId, companyId }, select: { id: true, name: true, email: true, phone: true } }) : [];
+      const contactById = new Map(contacts.map((ct) => [ct.id, ct]));
+
+      const map = new Map<string, { id: string; name: string; email: string; phone: string; quotationCount: number; orderCount: number; revenue: Prisma.Decimal; lastOrderDate: Date | null }>();
+      for (const g of groups) {
+        const contact = contactById.get(g.customerId);
+        const current = map.get(g.customerId) || {
+          id: g.customerId,
+          name: contact?.name || 'Unknown',
+          email: contact?.email || '-',
+          phone: contact?.phone || '-',
+          quotationCount: 0,
+          orderCount: 0,
+          revenue: ZERO,
+          lastOrderDate: null,
+        };
+        if (g.status === 'DRAFT' || g.status === 'SENT') current.quotationCount += g._count._all;
+        if (g.status === 'CONFIRMED') {
+          current.orderCount += g._count._all;
+          current.revenue = current.revenue.add((g._sum.totalAmount ?? ZERO).sub(g._sum.taxTotal ?? ZERO));
+        }
+        const last = g._max.quotationDate;
+        if (last && (!current.lastOrderDate || last > current.lastOrderDate)) current.lastOrderDate = last;
+        map.set(g.customerId, current);
       }
 
       const rows = Array.from(map.values())
         .map((item) => ({
           id: item.id,
           name: item.name,
-          sku: item.sku,
-          uom: item.uom,
-          unitsSold: item.unitsSold,
-          totalRevenue: item.totalRevenue,
-          ordersCount: item.orderIds.size,
+          email: item.email,
+          phone: item.phone,
+          quotationCount: item.quotationCount,
+          orderCount: item.orderCount,
+          totalRevenue: Number(item.revenue.toFixed(2)),
+          lastOrderDate: item.lastOrderDate ? item.lastOrderDate.toISOString() : null,
         }))
         .sort((a, b) => b.totalRevenue - a.totalRevenue);
-
       return { groupBy, rows };
     }
 
-    if (groupBy === 'customer') {
-      const orders = await this.prisma.salesOrder.findMany({
-        where: baseWhere,
-        include: {
-          customer: { select: { id: true, name: true, email: true, phone: true } },
-        },
-        orderBy: { quotationDate: 'desc' },
-      });
-
-      const map = new Map<string, { id: string; name: string; email: string; phone: string; quotationCount: number; orderCount: number; totalRevenue: number; lastOrderDate: string | null }>();
-      for (const o of orders) {
-        const key = o.customerId;
-        const name = o.customer?.name || o.customerNameSnapshot;
-        const email = o.customer?.email || '-';
-        const phone = o.customer?.phone || '-';
-        const isConfirmed = o.status === 'CONFIRMED';
-        const isQuotation = o.status === 'DRAFT' || o.status === 'SENT';
-
-        const current = map.get(key) || {
-          id: key,
-          name,
-          email,
-          phone,
-          quotationCount: 0,
-          orderCount: 0,
-          totalRevenue: 0,
-          lastOrderDate: null,
-        };
-
-        if (isQuotation) current.quotationCount += 1;
-        if (isConfirmed) {
-          current.orderCount += 1;
-          current.totalRevenue += Number(o.totalAmount || 0) - Number(o.taxTotal || 0);
-        }
-        if (!current.lastOrderDate) {
-          current.lastOrderDate = (o.quotationDate || o.createdAt).toISOString();
-        }
-        map.set(key, current);
-      }
-
-      const rows = Array.from(map.values()).sort((a, b) => b.totalRevenue - a.totalRevenue);
-      return { groupBy, rows };
-    }
-
-    // Default: 'sales' monthly trend
-    const allOrders = await this.prisma.salesOrder.findMany({
-      where: baseWhere,
-      orderBy: { quotationDate: 'asc' },
-    });
-
-    const monthMap = new Map<string, { month: string; quotationCount: number; orderCount: number; revenue: number }>();
-    for (const o of allOrders) {
-      const d = new Date(o.quotationDate || o.createdAt);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const current = monthMap.get(key) || { month: key, quotationCount: 0, orderCount: 0, revenue: 0 };
-      if (o.status === 'DRAFT' || o.status === 'SENT') {
-        current.quotationCount += 1;
-      } else if (o.status === 'CONFIRMED') {
-        current.orderCount += 1;
-        current.revenue += Number(o.totalAmount || 0) - Number(o.taxTotal || 0);
-      }
-      monthMap.set(key, current);
-    }
-
-    const rows = Array.from(monthMap.values());
+    // Default: 'sales' monthly trend, one row per month straight from the database.
+    // The month is the calendar month in the server's time zone (as the report always showed it).
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const rowsRaw = await this.prisma.$queryRaw<{ month: string; quotationCount: bigint; orderCount: bigint; revenue: Prisma.Decimal }[]>`
+      SELECT to_char(timezone(${tz}, timezone('UTC', o."quotationDate")), 'YYYY-MM') AS month,
+             COUNT(*) FILTER (WHERE o."status" IN ('DRAFT', 'SENT')) AS "quotationCount",
+             COUNT(*) FILTER (WHERE o."status" = 'CONFIRMED') AS "orderCount",
+             COALESCE(SUM(o."totalAmount" - o."taxTotal") FILTER (WHERE o."status" = 'CONFIRMED'), 0) AS revenue
+      FROM mod_sales_orders o
+      WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId}
+        ${this.quotationDateSql(baseWhere)}
+      GROUP BY 1
+      ORDER BY 1 ASC
+    `;
+    const rows = rowsRaw.map((m) => ({
+      month: m.month,
+      quotationCount: Number(m.quotationCount),
+      orderCount: Number(m.orderCount),
+      revenue: Number(new Prisma.Decimal(m.revenue ?? 0).toFixed(2)),
+    }));
     return { groupBy: 'sales', rows };
+  }
+
+  /** The quotation-date bounds of a report as raw SQL (empty when the report has no date range) */
+  private quotationDateSql(where: Prisma.SalesOrderWhereInput): Prisma.Sql {
+    const range = where.quotationDate as { gte?: Date; lte?: Date } | undefined;
+    if (!range) return Prisma.empty;
+    const parts: Prisma.Sql[] = [];
+    if (range.gte) parts.push(Prisma.sql`AND o."quotationDate" >= ${utcTimestamp(range.gte)}`);
+    if (range.lte) parts.push(Prisma.sql`AND o."quotationDate" <= ${utcTimestamp(range.lte)}`);
+    return parts.length ? Prisma.join(parts, ' ') : Prisma.empty;
   }
 
   async findLoyaltyPrograms(

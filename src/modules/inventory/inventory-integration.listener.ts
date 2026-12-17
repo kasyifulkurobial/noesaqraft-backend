@@ -1,4 +1,4 @@
-import { HttpException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { DomainEventsService, OrderLifecycleEvent, OrderOperationEvent } from '../../core/events/domain-events.service';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
@@ -26,6 +26,12 @@ export class InventoryIntegrationListener implements OnModuleInit {
     this.events.on('sales.order.cancelled', (e) => this.onCancelled('sales', e));
     this.events.on('purchase.order.cancelled', (e) => this.onCancelled('purchase', e));
     this.events.on('order.lines-updated', (e) => this.onLinesUpdated(e));
+
+    // A purchase order with a receipt (even a cancelled one) cannot be deleted: Inventory owns those documents
+    this.hooks.register('purchase-order.before-delete', async (tx, ctx) => {
+      const receipts = await tx.stockOperation.count({ where: { tenantId: ctx.tenantId, companyId: ctx.companyId, purchaseOrderId: ctx.documentId } });
+      if (receipts > 0) throw new BadRequestException('This purchase document has linked receipts or vendor bills and cannot be deleted.');
+    });
 
     // A line removed from a confirmed order leaves the open stock documents with it, and the cancelled ones forget it: the lines
     // of the order are deleted right after this hook and stock lines point at them (the foreign key restricts). A line that

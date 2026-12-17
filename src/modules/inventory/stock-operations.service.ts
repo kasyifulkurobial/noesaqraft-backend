@@ -15,6 +15,7 @@ import type {
   ValidateStockOperationResult,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { documentDateOf } from '../../common/document-date';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import { DomainEventsService } from '../../core/events/domain-events.service';
 import { AuditService } from '../../core/audit/audit.service';
@@ -293,7 +294,7 @@ export class StockOperationsService {
           ...locations,
           partnerId,
           adjustmentReason: dto.type === 'ADJUSTMENT' ? dto.adjustmentReason : null,
-          scheduledDate: dto.scheduledDate ? new Date(dto.scheduledDate) : new Date(),
+          scheduledDate: dto.scheduledDate ? documentDateOf(dto.scheduledDate, 'scheduled date') : new Date(),
           notes: dto.notes?.trim() || null,
           createdById: actor.userId,
           lines: { create: lines },
@@ -343,7 +344,7 @@ export class StockOperationsService {
           reservationRequestedAt: null,
           ...(locations ?? {}),
           partnerId,
-          scheduledDate: dto.scheduledDate ? new Date(dto.scheduledDate) : undefined,
+          scheduledDate: dto.scheduledDate ? documentDateOf(dto.scheduledDate, 'scheduled date') : undefined,
           adjustmentReason: existing.type === 'ADJUSTMENT' ? dto.adjustmentReason : undefined,
           notes: dto.notes !== undefined ? dto.notes?.trim() || null : undefined,
           version: { increment: 1 },
@@ -2531,6 +2532,17 @@ export class StockOperationsService {
         );
       }
 
+      // Goods come back in the lot they left in: a free lot number would put stock into a lot that was never delivered or received
+      const wantedLot = req.lotNumber?.trim();
+      const ownLot = sourceLine.lotNumberSnapshot?.trim() || null;
+      if (wantedLot && wantedLot !== ownLot) {
+        throw new BadRequestException(
+          ownLot
+            ? `"${sourceLine.product.name}" must be returned in its original lot "${ownLot}"`
+            : `"${sourceLine.product.name}" was not moved in a lot, so it cannot be returned in lot "${wantedLot}"`,
+        );
+      }
+
       returnLinesData.push({
         tenantId,
         companyId,
@@ -2539,8 +2551,8 @@ export class StockOperationsService {
         uomId: sourceLine.uomId,
         plannedQuantity: returnQty,
         doneQuantity: returnQty,
-        lotId: req.lotNumber ? undefined : sourceLine.lotId,
-        lotNumberSnapshot: req.lotNumber ? req.lotNumber.trim() : sourceLine.lotNumberSnapshot,
+        lotId: sourceLine.lotId,
+        lotNumberSnapshot: sourceLine.lotNumberSnapshot,
         returnOfLineId: sourceLine.id,
         salesOrderLineId: sourceLine.salesOrderLineId,
         purchaseOrderLineId: sourceLine.purchaseOrderLineId,

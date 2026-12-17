@@ -16,7 +16,10 @@ import { StockLedgerRepository } from './stock-ledger.repository';
 import { StockOperationsRepository } from './stock-operations.repository';
 import { InventoryValuationService } from './inventory-valuation.service';
 import { QueryMovementsDto, QueryStockDto, QueryValuationDto, QueryValuationLayersDto, QueryMovesAnalysisDto } from './dto/inventory.dto';
-import { buildOperationCards } from './operation-dashboard';
+import { buildOperationCards, operationCardTotal } from './operation-dashboard';
+
+/** Cards the overview shows unless the caller asks for more */
+const DEFAULT_OVERVIEW_CARDS = 60;
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
 
 @Injectable()
@@ -28,7 +31,7 @@ export class InventoryReportsService {
     private readonly valuation: InventoryValuationService,
   ) {}
 
-  async overview(tenantId: string, companyId: string): Promise<InventoryOverviewDto> {
+  async overview(tenantId: string, companyId: string, cardLimit = DEFAULT_OVERVIEW_CARDS, warehouseId?: string): Promise<InventoryOverviewDto> {
     const [warehouseCount, stockedProductCount, warehouses, openOperations, recentMovements, configs] =
       await Promise.all([
         this.prisma.warehouse.count({ where: { tenantId, companyId, isActive: true } }),
@@ -93,7 +96,8 @@ export class InventoryReportsService {
       pendingTransfers: countByType('INTERNAL_TRANSFER'),
       pendingAdjustments: countByType('ADJUSTMENT'),
       recentMovements,
-      operationCards: buildOperationCards(warehouses, openOperations, mappedConfigs),
+      operationCards: buildOperationCards(warehouses, openOperations, mappedConfigs, new Date(), cardLimit, warehouseId),
+      operationCardsTotal: operationCardTotal(warehouses, mappedConfigs, warehouseId),
     };
   }
 

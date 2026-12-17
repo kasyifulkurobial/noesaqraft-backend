@@ -14,8 +14,18 @@ import {
   IsObject,
   ArrayMinSize,
   ArrayMaxSize,
+  MaxLength,
+  Matches,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+
+/** Column and amount limits (Decimal(15,4) quantities, Decimal(15,2) prices, VarChar(10) currency, VarChar(100) reference) */
+const CURRENCY_PATTERN = /^[A-Za-z]{3,10}$/;
+const CURRENCY_MESSAGE = 'The currency code must be 3 to 10 letters';
+const MAX_QUANTITY = 999_999_999;
+const MAX_PRICE = 9_999_999_999_999;
+const MAX_LEAD_TIME_DAYS = 9999;
 
 export class CreatePurchaseOrderLineDto {
   /** The line of the order this one edits (a confirmed order is edited line by line, so its documents keep pointing at the lines) */
@@ -25,6 +35,8 @@ export class CreatePurchaseOrderLineDto {
 
   @IsOptional()
   @IsInt()
+  @Min(0)
+  @Max(1_000_000)
   sequence?: number;
 
   @IsOptional()
@@ -33,11 +45,13 @@ export class CreatePurchaseOrderLineDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(10_000, { message: 'The line description is too long (10,000 characters at most)' })
   description?: string | null;
 
   @IsNotEmpty({ message: 'Quantity is required' })
   @IsNumber({}, { message: 'Quantity must be a number' })
   @Min(0.0001, { message: 'Quantity must be at least 0.0001' })
+  @Max(MAX_QUANTITY, { message: 'Quantity is too large' })
   @Type(() => Number)
   quantity: number;
 
@@ -48,6 +62,7 @@ export class CreatePurchaseOrderLineDto {
   @IsNotEmpty({ message: 'Unit price is required' })
   @IsNumber({}, { message: 'Unit price must be a number' })
   @Min(0, { message: 'Unit price cannot be negative' })
+  @Max(MAX_PRICE, { message: 'Unit price is too large' })
   @Type(() => Number)
   unitPrice: number;
 
@@ -61,6 +76,7 @@ export class CreatePurchaseOrderLineDto {
   @IsOptional()
   @IsInt({ message: 'Lead time must be a whole number of days' })
   @Min(0, { message: 'Lead time must be at least 0 days' })
+  @Max(MAX_LEAD_TIME_DAYS, { message: 'Lead time is too long' })
   @Type(() => Number)
   leadTimeDays?: number = 1;
 
@@ -87,6 +103,7 @@ export class CreatePurchaseOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'The vendor reference is too long (100 characters at most)' })
   vendorReference?: string | null;
 
   @IsOptional()
@@ -107,18 +124,22 @@ export class CreatePurchaseOrderDto {
 
   @IsOptional()
   @IsString()
+  @Matches(CURRENCY_PATTERN, { message: CURRENCY_MESSAGE })
   currencyCode?: string = 'IDR';
 
   @IsOptional()
   @IsString()
+  @MaxLength(20_000, { message: 'The notes are too long (20,000 characters at most)' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(20_000, { message: 'The terms and conditions are too long (20,000 characters at most)' })
   termsAndConditions?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   alternativeGroupId?: string;
 
   @IsArray({ message: 'Order lines must be an array' })
@@ -142,6 +163,7 @@ export class UpdatePurchaseOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'The vendor reference is too long (100 characters at most)' })
   vendorReference?: string | null;
 
   @IsOptional()
@@ -162,14 +184,17 @@ export class UpdatePurchaseOrderDto {
 
   @IsOptional()
   @IsString()
+  @Matches(CURRENCY_PATTERN, { message: CURRENCY_MESSAGE })
   currencyCode?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(20_000, { message: 'The notes are too long (20,000 characters at most)' })
   notes?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(20_000, { message: 'The terms and conditions are too long (20,000 characters at most)' })
   termsAndConditions?: string | null;
 
   @IsOptional()
@@ -195,6 +220,7 @@ export class ConfirmPurchaseOrderDto {
 export class CancelPurchaseOrderDto {
   @IsNotEmpty({ message: 'A cancellation reason is required' })
   @IsString()
+  @MaxLength(255, { message: 'The cancellation reason is too long (255 characters at most)' })
   reason: string;
 }
 
@@ -209,6 +235,7 @@ export class CreateAlternativeRfqDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(20_000, { message: 'The notes are too long (20,000 characters at most)' })
   notes?: string;
 }
 
@@ -224,6 +251,7 @@ export class CreateVendorProductPriceDto {
   @IsOptional()
   @IsNumber({}, { message: 'Minimum quantity must be a number' })
   @Min(0.0001, { message: 'Quantity must be at least 0.0001' })
+  @Max(MAX_QUANTITY, { message: 'Quantity is too large' })
   @Type(() => Number)
   minQuantity?: number = 1.0;
 
@@ -233,17 +261,20 @@ export class CreateVendorProductPriceDto {
 
   @IsOptional()
   @IsString()
+  @Matches(CURRENCY_PATTERN, { message: CURRENCY_MESSAGE })
   currencyCode?: string = 'IDR';
 
   @IsNotEmpty({ message: 'The vendor price is required' })
   @IsNumber({}, { message: 'The vendor price must be a number' })
   @Min(0, { message: 'The vendor price cannot be negative' })
+  @Max(MAX_PRICE, { message: 'The vendor price is too large' })
   @Type(() => Number)
   unitPrice: number;
 
   @IsOptional()
   @IsInt({ message: 'Lead time must be a whole number of days' })
   @Min(0, { message: 'Lead time must be at least 0 days' })
+  @Max(MAX_LEAD_TIME_DAYS, { message: 'Lead time is too long' })
   @Type(() => Number)
   leadTimeDays?: number = 1;
 
@@ -261,29 +292,33 @@ export class CreateVendorProductPriceDto {
 }
 
 export class UpdateVendorProductPriceDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber({}, { message: 'Minimum quantity must be a number' })
   @Min(0.0001, { message: 'Quantity must be at least 0.0001' })
+  @Max(MAX_QUANTITY, { message: 'Quantity is too large' })
   @Type(() => Number)
   minQuantity?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsUUID('all', { message: 'Invalid unit of measure ID' })
   uomId?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
+  @Matches(CURRENCY_PATTERN, { message: CURRENCY_MESSAGE })
   currencyCode?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber({}, { message: 'The vendor price must be a number' })
   @Min(0, { message: 'The vendor price cannot be negative' })
+  @Max(MAX_PRICE, { message: 'The vendor price is too large' })
   @Type(() => Number)
   unitPrice?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt({ message: 'Lead time must be a whole number of days' })
   @Min(0, { message: 'Lead time must be at least 0 days' })
+  @Max(MAX_LEAD_TIME_DAYS, { message: 'Lead time is too long' })
   @Type(() => Number)
   leadTimeDays?: number;
 
@@ -295,7 +330,7 @@ export class UpdateVendorProductPriceDto {
   @IsDateString({}, { message: 'Invalid valid-to date' })
   validTo?: string | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 }
@@ -307,6 +342,7 @@ export class PurchaseSettingsDto {
   @Type(() => Number)
   @IsNumber({}, { message: 'The approval amount must be a number' })
   @Min(0, { message: 'The approval amount cannot be negative' })
+  @Max(MAX_PRICE, { message: 'The approval amount is too large' })
   doubleValidationAmount: number;
 
   @IsOptional()
@@ -323,5 +359,6 @@ export class PurchaseBulkActionDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(255, { message: 'The reason is too long (255 characters at most)' })
   reason?: string;
 }

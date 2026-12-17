@@ -22,9 +22,11 @@ import {
   QueryMovementsDto,
   QueryMovesAnalysisDto,
   QueryOperationsDto,
+  QueryOverviewDto,
   QueryStockDto,
   QueryValuationDto,
   QueryValuationLayersDto,
+  QueryWarehousesDto,
   UpdateStockLocationDto,
   UpdateStockOperationDto,
   UpdateWarehouseDto,
@@ -51,9 +53,9 @@ export class InventoryController {
 
   @Get('overview')
   @RequirePermissions('inventory.read')
-  overview(@CurrentUser() user: AuthenticatedRequestUser) {
+  overview(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryOverviewDto) {
     const a = toActor(user);
-    return this.reports.overview(a.tenantId, a.companyId);
+    return this.reports.overview(a.tenantId, a.companyId, q.limit, q.warehouseId);
   }
 
   @Get('stock')
@@ -115,9 +117,9 @@ export class InventoryController {
 
   @Get('warehouses')
   @RequirePermissions('inventory.read')
-  listWarehouses(@CurrentUser() user: AuthenticatedRequestUser, @Query('includeInactive') includeInactive?: string) {
+  listWarehouses(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryWarehousesDto) {
     const a = toActor(user);
-    return this.warehouses.listWarehouses(a.tenantId, a.companyId, includeInactive === 'true');
+    return this.warehouses.listWarehouses(a.tenantId, a.companyId, q);
   }
 
   @Get('warehouses/:id')

@@ -103,8 +103,8 @@ export class ContactsRepository {
     });
   }
 
-  async findParentCandidate(tenantId: string, companyId: string, id: string) {
-    return this.prisma.contact.findFirst({
+  async findParentCandidate(tenantId: string, companyId: string, id: string, db: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return db.contact.findFirst({
       where: {
         id,
         tenantId,
@@ -118,8 +118,8 @@ export class ContactsRepository {
     });
   }
 
-  async findAncestor(id: string) {
-    return this.prisma.contact.findUnique({
+  async findAncestor(id: string, db: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return db.contact.findUnique({
       where: { id },
       select: { parentContactId: true },
     });
@@ -167,7 +167,8 @@ export class ContactsRepository {
             province: (dto.address.province ?? '').trim(),
             postalCode: (dto.address.postalCode ?? '').trim(),
             countryCode: dto.address.countryCode || 'ID',
-            isPrimary: dto.address.isPrimary ?? true,
+            // The main address is the primary one; further addresses go in extraAddresses
+            isPrimary: true,
           },
         });
       }
@@ -220,8 +221,15 @@ export class ContactsRepository {
     userId: string,
     dto: UpdateContactDto,
     tax?: TaxIdentity,
+    /** Runs first inside the transaction, after the parent-change lock (the cycle check lives here) */
+    guard?: (tx: Prisma.TransactionClient) => Promise<void>,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      if (guard) {
+        // Parent changes of one company are serialised: two updates (A under B, B under A) can no longer both pass the cycle check
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`contact-parent:${tenantId}:${companyId}`}))`;
+        await guard(tx);
+      }
       const updateData: Prisma.ContactUpdateInput = {
         updatedById: userId,
       };
@@ -240,11 +248,14 @@ export class ContactsRepository {
       if (tax) Object.assign(updateData, tax);
 
       const updated = await tx.contact.update({
-        where: { id },
+        where: { id, tenantId, companyId },
         data: updateData,
       });
 
-      if (dto.address) {
+      // An explicit null clears the main address (an empty address box in the form)
+      if (dto.address === null) {
+        await tx.contactAddress.deleteMany({ where: { tenantId, contactId: id, isPrimary: true } });
+      } else if (dto.address) {
         const existingPrimary = await tx.contactAddress.findFirst({
           where: { contactId: id, isPrimary: true },
         });
@@ -281,28 +292,43 @@ export class ContactsRepository {
       }
 
       if (dto.extraAddresses !== undefined) {
-        await tx.contactAddress.deleteMany({ where: { contactId: id, isPrimary: false } });
-        if (dto.extraAddresses.length > 0) {
-          await tx.contactAddress.createMany({ data: dto.extraAddresses.map((a) => ({
-                tenantId,
-                contactId: id,
-                type: a.type ?? 'CONTACT',
-                label: a.label || 'Address',
-                street: a.street.trim(),
-                street2: a.street2?.trim() || null,
-                city: a.city.trim(),
-                province: (a.province ?? '').trim(),
-                postalCode: (a.postalCode ?? '').trim(),
-                countryCode: a.countryCode || 'ID',
-                isPrimary: false,
-              })) });
+        // An address that is still listed keeps its row (id and creation date); removed ones go, new ones are added
+        const wanted = dto.extraAddresses.map((a) => ({
+          type: a.type ?? 'CONTACT',
+          label: a.label || 'Address',
+          street: a.street.trim(),
+          street2: a.street2?.trim() || null,
+          city: a.city.trim(),
+          province: (a.province ?? '').trim(),
+          postalCode: (a.postalCode ?? '').trim(),
+          countryCode: a.countryCode || 'ID',
+        }));
+        const keyOf = (a: { type: string; label: string; street: string; street2: string | null; city: string; province: string; postalCode: string; countryCode: string }) =>
+          [a.type, a.label, a.street, a.street2 ?? '', a.city, a.province, a.postalCode, a.countryCode].join('\u0001').toLowerCase();
+        const currentExtra = await tx.contactAddress.findMany({ where: { tenantId, contactId: id, isPrimary: false }, orderBy: { createdAt: 'asc' } });
+        const available = new Map<string, string[]>();
+        for (const c of currentExtra) {
+          const k = keyOf(c);
+          available.set(k, [...(available.get(k) ?? []), c.id]);
         }
+        const toCreate: typeof wanted = [];
+        for (const w of wanted) {
+          const ids = available.get(keyOf(w));
+          if (ids?.length) ids.shift();
+          else toCreate.push(w);
+        }
+        const stale = [...available.values()].flat();
+        if (stale.length) await tx.contactAddress.deleteMany({ where: { tenantId, contactId: id, isPrimary: false, id: { in: stale } } });
+        if (toCreate.length) await tx.contactAddress.createMany({ data: toCreate.map((a) => ({ tenantId, contactId: id, ...a, isPrimary: false })) });
       }
       if (dto.tagIds !== undefined) {
-        await tx.contactTag.deleteMany({ where: { contactId: id } });
-        if (dto.tagIds.length > 0) {
-          await tx.contactTag.createMany({ data: Array.from(new Set(dto.tagIds)).map((tagId) => ({ contactId: id, tagId })) });
-        }
+        const wantedTags = new Set(dto.tagIds);
+        const currentTags = await tx.contactTag.findMany({ where: { contactId: id }, select: { tagId: true } });
+        const have = new Set(currentTags.map((t) => t.tagId));
+        const gone = [...have].filter((t) => !wantedTags.has(t));
+        const added = [...wantedTags].filter((t) => !have.has(t));
+        if (gone.length) await tx.contactTag.deleteMany({ where: { contactId: id, tagId: { in: gone } } });
+        if (added.length) await tx.contactTag.createMany({ data: added.map((tagId) => ({ contactId: id, tagId })) });
       }
 
       if (dto.bankAccounts !== undefined) {
@@ -333,13 +359,12 @@ export class ContactsRepository {
     });
   }
 
-  async setActiveState(id: string, isActive: boolean, userId: string) {
-    return this.prisma.contact.update({
-      where: { id },
-      data: {
-        isActive,
-        updatedById: userId,
-      },
+  /** Scoped to the active company as well, so the write cannot reach another company even if a caller forgets to check first */
+  async setActiveState(tenantId: string, companyId: string, id: string, isActive: boolean, userId: string) {
+    const { count } = await this.prisma.contact.updateMany({
+      where: { id, tenantId, companyId },
+      data: { isActive, updatedById: userId },
     });
+    return count;
   }
 }

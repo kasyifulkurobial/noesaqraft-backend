@@ -14,11 +14,14 @@ import {
   Max,
   IsArray,
   ArrayMaxSize,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 import {
   CREDIT_LIMIT_MAX,
+  WEBSITE_MESSAGE,
+  WEBSITE_PATTERN,
   ContactTypeEnum,
   CreateContactAddressDto,
   CreateContactBankAccountDto,
@@ -52,6 +55,7 @@ export class UpdateContactDto {
   @IsOptional()
   @IsString()
   @MaxLength(255)
+  @Matches(WEBSITE_PATTERN, { message: WEBSITE_MESSAGE })
   website?: string;
 
   @IsOptional()
@@ -71,10 +75,11 @@ export class UpdateContactDto {
   @MaxLength(2000)
   notes?: string;
 
+  /** null clears the main address */
   @IsOptional()
   @ValidateNested()
   @Type(() => CreateContactAddressDto)
-  address?: CreateContactAddressDto;
+  address?: CreateContactAddressDto | null;
 
   /** Further addresses (invoice, delivery, other); they replace the ones the contact had besides its main address */
   @IsOptional()

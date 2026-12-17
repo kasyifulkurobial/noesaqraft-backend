@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsEnum, IsInt, IsNumber, IsOptional, IsBoolean, Max, Min, IsUUID } from 'class-validator';
+import { IsString, IsNotEmpty, IsEnum, IsInt, IsNumber, IsOptional, IsBoolean, Max, Min, IsUUID, MaxLength, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export enum BillingPeriodUnitDto {
@@ -18,6 +18,7 @@ export enum SubscriptionStateDto {
 export class CreateSubscriptionPlanDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(120, { message: 'Name is too long' })
   name!: string;
 
   @IsNumber()
@@ -49,6 +50,7 @@ export class CreateSubscriptionPlanDto {
 export class UpdateSubscriptionPlanDto {
   @IsString()
   @IsOptional()
+  @MaxLength(120, { message: 'Name is too long' })
   name?: string;
 
   @IsNumber()
@@ -80,6 +82,7 @@ export class UpdateSubscriptionPlanDto {
 export class CreateSubscriptionCloseReasonDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(150, { message: 'Name is too long' })
   name!: string;
 
   @IsNumber()
@@ -95,6 +98,7 @@ export class CreateSubscriptionCloseReasonDto {
 export class UpdateSubscriptionCloseReasonDto {
   @IsString()
   @IsOptional()
+  @MaxLength(150, { message: 'Name is too long' })
   name?: string;
 
   @IsNumber()
@@ -123,6 +127,7 @@ export class QuerySubscriptionsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Search text is too long' })
   search?: string;
 
   @IsOptional()
@@ -149,6 +154,7 @@ export class CloseSubscriptionDto {
 
   @IsString()
   @IsOptional()
+  @MaxLength(10000, { message: 'Text is too long' })
   closeReasonDetail?: string;
 }
 
@@ -157,11 +163,11 @@ export class UpdateSubscriptionSettingsDto {
   @IsOptional()
   planId?: string;
 
-  @IsString()
+  @IsDateString({}, { message: 'Invalid next invoice date' })
   @IsOptional()
   nextInvoiceDate?: string;
 
-  @IsString()
+  @IsDateString({}, { message: 'Invalid end date' })
   @IsOptional()
   subscriptionEndDate?: string;
 }

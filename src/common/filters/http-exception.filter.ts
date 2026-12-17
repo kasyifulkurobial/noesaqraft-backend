@@ -21,6 +21,13 @@ export interface StandardApiError {
   correlationId?: string;
 }
 
+/** An http-errors style error (express/body-parser) that is not a Nest HttpException: a numeric 4xx `status` and a string `type` */
+function isClientHttpError(e: unknown): e is { status: number; type: string } {
+  if (typeof e !== 'object' || e === null) return false;
+  const { status, type } = e as { status?: unknown; type?: unknown };
+  return typeof status === 'number' && status >= 400 && status < 500 && typeof type === 'string';
+}
+
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpExceptionFilter.name);
@@ -51,6 +58,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           errorMessage = obj.message[0] || 'Input validation failed';
         }
       }
+    } else if (isClientHttpError(exception)) {
+      // Errors the body parser raises (body too large, malformed JSON) carry their own 4xx status: they are the caller's mistake, not a 500
+      status = exception.status;
+      errorCode = this.mapStatusToErrorCode(status);
+      errorMessage = status === HttpStatus.PAYLOAD_TOO_LARGE ? 'The request body is too large' : status === HttpStatus.BAD_REQUEST ? 'The request body is not valid' : 'The request could not be processed';
     } else if (exception instanceof Error) {
       this.logger.error(
         `[Unhandled Error] ${exception.message}`,
@@ -94,6 +106,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
         return 'NOT_FOUND';
       case HttpStatus.CONFLICT:
         return 'CONFLICT';
+      case HttpStatus.PAYLOAD_TOO_LARGE:
+        return 'PAYLOAD_TOO_LARGE';
       case HttpStatus.UNPROCESSABLE_ENTITY:
         return 'UNPROCESSABLE_ENTITY';
       case HttpStatus.TOO_MANY_REQUESTS:

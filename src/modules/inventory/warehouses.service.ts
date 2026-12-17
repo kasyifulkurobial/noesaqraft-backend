@@ -5,7 +5,8 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { Prisma, StockLocation, StockLocationType, StockOperationType } from '@prisma/client';
-import type { StockLocationDto, WarehouseDto } from '@nusa-erp/core-manifest';
+import type { PaginatedResult, StockLocationDto, WarehouseDto } from '@nusa-erp/core-manifest';
+import { pageOf, pagingOf } from './list-paging';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
@@ -14,6 +15,7 @@ import {
   CreateStockLocationDto,
   CreateWarehouseDto,
   QueryLocationsDto,
+  QueryWarehousesDto,
   UpdateStockLocationDto,
   UpdateWarehouseDto,
 } from './dto/inventory.dto';
@@ -47,9 +49,17 @@ export class WarehousesService {
   // WAREHOUSES
   // -------------------------------------------------------------
 
-  async listWarehouses(tenantId: string, companyId: string, includeInactive = false): Promise<WarehouseDto[]> {
-    const rows = await this.prisma.warehouse.findMany({
-      where: { tenantId, companyId, ...(includeInactive ? {} : { isActive: true }) },
+  async listWarehouses(tenantId: string, companyId: string, q: QueryWarehousesDto = {}): Promise<WarehouseDto[] | PaginatedResult<WarehouseDto>> {
+    const term = q.search?.trim();
+    const where: Prisma.WarehouseWhereInput = {
+      tenantId,
+      companyId,
+      ...(q.includeInactive ? {} : { isActive: true }),
+      ...(term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { code: { contains: term, mode: 'insensitive' } }] } : {}),
+    };
+    const paging = pagingOf(q);
+    const [rows, total] = await Promise.all([this.prisma.warehouse.findMany({
+      where,
       include: {
         stockLocation: { select: { code: true } },
         inputLocation: { select: { code: true } },
@@ -59,8 +69,10 @@ export class WarehousesService {
         _count: { select: { locations: true } },
       },
       orderBy: { code: 'asc' },
-    });
-    return rows.map((w) => this.toWarehouseDto(w));
+      ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
+    }), paging ? this.prisma.warehouse.count({ where }) : Promise.resolve(0)]);
+    const items = rows.map((w) => this.toWarehouseDto(w));
+    return paging ? pageOf(items, total, paging) : items;
   }
 
   async getWarehouse(tenantId: string, companyId: string, id: string): Promise<WarehouseDto> {
@@ -180,23 +192,28 @@ export class WarehousesService {
   // LOCATIONS
   // -------------------------------------------------------------
 
-  async listLocations(tenantId: string, companyId: string, q: QueryLocationsDto): Promise<StockLocationDto[]> {
+  async listLocations(tenantId: string, companyId: string, q: QueryLocationsDto): Promise<StockLocationDto[] | PaginatedResult<StockLocationDto>> {
     await this.ensureVirtualLocations(this.prisma, tenantId, companyId);
-    const rows = await this.prisma.stockLocation.findMany({
-      where: {
-        tenantId,
-        companyId,
-        ...(q.includeInactive ? {} : { isActive: true }),
-        ...(q.type ? { type: q.type } : {}),
-        ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}),
-        ...(q.search
-          ? { OR: [{ name: { contains: q.search, mode: 'insensitive' } }, { code: { contains: q.search, mode: 'insensitive' } }] }
-          : {}),
-      },
+    const where: Prisma.StockLocationWhereInput = {
+      tenantId,
+      companyId,
+      ...(q.includeInactive ? {} : { isActive: true }),
+      ...(q.type ? { type: q.type } : {}),
+      ...(q.system === undefined ? {} : { isSystem: q.system }),
+      ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}),
+      ...(q.search
+        ? { OR: [{ name: { contains: q.search, mode: 'insensitive' } }, { code: { contains: q.search, mode: 'insensitive' } }] }
+        : {}),
+    };
+    const paging = pagingOf(q);
+    const [rows, total] = await Promise.all([this.prisma.stockLocation.findMany({
+      where,
       include: locationInclude,
       orderBy: [{ isSystem: 'asc' }, { code: 'asc' }],
-    });
-    return rows.map((l) => this.toLocationDto(l));
+      ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
+    }), paging ? this.prisma.stockLocation.count({ where }) : Promise.resolve(0)]);
+    const items = rows.map((l) => this.toLocationDto(l));
+    return paging ? pageOf(items, total, paging) : items;
   }
 
   async getLocation(tenantId: string, companyId: string, id: string): Promise<StockLocationDto> {

@@ -14,6 +14,7 @@ import { InvoicingPdfService } from './invoicing-pdf.service';
 import { EfakturService } from './efaktur.service';
 import { WithholdingService } from './withholding.service';
 import { OrderCancelGuardService } from './order-cancel-guard.service';
+import { CreditLimitGuardService } from './credit-limit-guard.service';
 import { OrderStatusListener } from './order-status.listener';
 
 // PrismaModule and AuditModule are global
@@ -33,6 +34,7 @@ import { OrderStatusListener } from './order-status.listener';
     EfakturService,
     WithholdingService,
     OrderCancelGuardService,
+    CreditLimitGuardService,
     OrderStatusListener,
     PdfService,
   ],

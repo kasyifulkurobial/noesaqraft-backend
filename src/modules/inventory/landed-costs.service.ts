@@ -10,10 +10,12 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { jakartaDay } from '../../common/date-range';
+import { documentDateOf } from '../../common/document-date';
 import { AuditService } from '../../core/audit/audit.service';
 import { ZERO, isControlRole, lineUntaxed } from '../invoicing/invoicing.constants';
 import { LedgerService, PostingLine } from '../invoicing/ledger.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
+import { assertStockValueFits } from './inventory-valuation.service';
 import type { InventoryActor } from './stock-operations.service';
 import type { CreateLandedCostDto, LandedCostLineDto as LineInput, QueryEligibleOperationsDto, QueryLandedCostsDto, UpdateLandedCostDto } from './dto/landed-costs.dto';
 
@@ -431,6 +433,18 @@ export class LandedCostsService {
   // ---------------------------------------------------------------
 
   async validate(actor: InventoryActor, id: string, version: number): Promise<LandedCostDetailDto> {
+    try {
+      await this.validateInTx(actor, id, version);
+    } catch (err) {
+      // Two validations of one cost collide in the Serializable transaction (Prisma P2034): the loser is a stale write, like a version mismatch
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034') throw new ConflictException(CONCURRENCY);
+      throw err;
+    }
+    await this.log(actor, 'inventory.landed-cost.posted', id, {});
+    return this.get(actor, id);
+  }
+
+  private async validateInTx(actor: InventoryActor, id: string, version: number): Promise<void> {
     await this.prisma.$transaction(
       async (tx) => {
         const head = await tx.landedCost.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, include: { operations: true } });
@@ -462,6 +476,7 @@ export class LandedCostsService {
         for (const [layerId, added] of perLayer) {
           const layer = layers.get(layerId)!;
           const newTotal = layer.totalValue.add(added);
+          assertStockValueFits(newTotal, 'the landed product');
           const newUnit = layer.quantity.gt(0) ? newTotal.div(layer.quantity).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP) : layer.unitCost;
           await tx.stockValuationLayer.update({ where: { id: layerId }, data: { totalValue: newTotal, unitCost: newUnit, landedCostAmount: layer.landedCostAmount.add(added) } });
           await tx.stockMovement.update({ where: { id: layer.movementId }, data: { unitCost: newUnit, totalValue: newTotal } });
@@ -502,8 +517,6 @@ export class LandedCostsService {
       },
       { isolationLevel: 'Serializable', timeout: 30_000 },
     );
-    await this.log(actor, 'inventory.landed-cost.posted', id, {});
-    return this.get(actor, id);
   }
 
   /** Every cost line must be fully spread, and the spread must equal the total (Odoo `_check_sum`). */
@@ -678,7 +691,7 @@ export class LandedCostsService {
   }
 
   private dateOf(value?: string): Date {
-    return new Date((value ?? new Date().toISOString()).slice(0, 10));
+    return documentDateOf((value ?? new Date().toISOString()).slice(0, 10), 'landed cost date');
   }
 
   private async nextNumber(tx: Prisma.TransactionClient, actor: InventoryActor): Promise<string> {

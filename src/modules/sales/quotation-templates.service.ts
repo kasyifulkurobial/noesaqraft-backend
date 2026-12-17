@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type {
@@ -121,6 +121,23 @@ export class QuotationTemplatesService {
     if (found !== wanted.length) throw new BadRequestException('The selected unit of measure was not found');
   }
 
+  /** A template name is unique per company: say so (409) instead of letting the unique index fail as a 500 */
+  private async assertNameFree(actor: SalesActor, name: string, exceptId?: string) {
+    const clash = await this.prisma.quotationTemplate.findFirst({
+      where: { tenantId: actor.tenantId, companyId: actor.companyId, name: name.trim(), ...(exceptId ? { id: { not: exceptId } } : {}) },
+      select: { id: true },
+    });
+    if (clash) throw new ConflictException(`A quotation template named "${name.trim()}" already exists`);
+  }
+
+  /** Two saves of the same name at once both pass the check: the unique index of the loser is the same 409 */
+  private rethrowDuplicateName(error: unknown): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      throw new ConflictException('A quotation template with this name already exists');
+    }
+    throw error;
+  }
+
   async create(actor: SalesActor, dto: CreateQuotationTemplateInput): Promise<QuotationTemplateDto> {
     if (!dto.name || !dto.name.trim()) {
       throw new BadRequestException('Template name is required');
@@ -143,7 +160,9 @@ export class QuotationTemplatesService {
       isOptional: Boolean(l.isOptional),
     }));
 
-    const created = await this.prisma.quotationTemplate.create({
+    await this.assertNameFree(actor, dto.name);
+    const created = await this.prisma
+      .quotationTemplate.create({
       data: {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
@@ -157,13 +176,18 @@ export class QuotationTemplatesService {
           create: linesData,
         },
       },
-    });
+    })
+      .catch((e) => this.rethrowDuplicateName(e));
 
     return this.getById(actor, created.id);
   }
 
   async update(actor: SalesActor, id: string, dto: UpdateQuotationTemplateInput): Promise<QuotationTemplateDto> {
     await this.getById(actor, id);
+    if (dto.name !== undefined) {
+      if (!dto.name.trim()) throw new BadRequestException('Template name is required');
+      await this.assertNameFree(actor, dto.name, id);
+    }
     if (dto.lines !== undefined) {
       await assertOwnedProducts(this.prisma, actor, dto.lines.map((l) => l.productId));
       await this.assertUoms(actor, dto.lines.map((l) => l.uomId));
@@ -210,7 +234,7 @@ export class QuotationTemplatesService {
           });
         }
       }
-    });
+    }).catch((e) => this.rethrowDuplicateName(e));
 
     return this.getById(actor, id);
   }

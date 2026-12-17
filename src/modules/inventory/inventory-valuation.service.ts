@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, StockLocationType } from '@prisma/client';
 import type {
   PaginatedResult,
@@ -12,6 +12,16 @@ import { LedgerService, PostingLine } from '../invoicing/ledger.service';
 import { OWNED_LOCATION_TYPES } from './inventory.constants';
 import { QueryValuationDto, QueryValuationLayersDto } from './dto/inventory.dto';
 import type { InventoryActor } from './stock-operations.service';
+
+/** Stock value columns are Decimal(15,2): the largest value they hold, plus one cent */
+const STOCK_VALUE_LIMIT = new Prisma.Decimal('10000000000000');
+
+/** Refuses (400) a movement or layer value that no longer fits its column, instead of failing in the database (500) */
+export function assertStockValueFits(value: Prisma.Decimal.Value, productName: string): void {
+  if (new Prisma.Decimal(value).abs().gte(STOCK_VALUE_LIMIT)) {
+    throw new BadRequestException(`The stock value of "${productName}" is too large. Reduce the quantity or the unit cost`);
+  }
+}
 
 const isOwned = (type: StockLocationType): boolean => OWNED_LOCATION_TYPES.includes(type);
 
@@ -268,6 +278,7 @@ export class InventoryValuationService {
         }
       }
 
+      assertStockValueFits(absValue, m.product.name);
       const signedQty = direction === 'IN' ? baseQty : baseQty.neg();
       const signedValue = direction === 'IN' ? absValue : absValue.neg();
 

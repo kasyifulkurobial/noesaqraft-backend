@@ -274,6 +274,12 @@ export class BootstrapService implements OnApplicationBootstrap {
         description: 'Melihat ringkasan kinerja dan analitik penjualan',
       },
       {
+        code: CORE_PERMISSIONS.SALES_CREDIT_OVERRIDE,
+        name: 'Lewati Batas Kredit Pelanggan',
+        category: 'Penjualan',
+        description: 'Mengonfirmasi pesanan penjualan yang membuat pelanggan melewati batas kreditnya',
+      },
+      {
         code: CORE_PERMISSIONS.PURCHASE_READ,
         name: 'Lihat Pengadaan',
         category: 'Pengadaan',
@@ -390,6 +396,7 @@ export class BootstrapService implements OnApplicationBootstrap {
           CORE_PERMISSIONS.SALES_CANCEL,
           CORE_PERMISSIONS.SALES_MANAGE,
           CORE_PERMISSIONS.SALES_REPORTS_READ,
+          CORE_PERMISSIONS.SALES_CREDIT_OVERRIDE,
           CORE_PERMISSIONS.PURCHASE_READ,
           CORE_PERMISSIONS.PURCHASE_CREATE,
           CORE_PERMISSIONS.PURCHASE_UPDATE,
