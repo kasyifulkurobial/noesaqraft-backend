@@ -11,6 +11,7 @@ import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import { CreateProductCategoryDto, UpdateProductCategoryDto } from './dto/category.dto';
 import { ProductCategoryDto } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
+import { isUniqueViolation } from './unique-conflict';
 
 @Injectable()
 export class ProductCategoriesService {
@@ -206,21 +207,28 @@ export class ProductCategoriesService {
       await this.validateParentCategory(tenantId, companyId, dto.parentId);
     }
 
-    const created = await this.prisma.productCategory.create({
-      data: {
-        tenantId,
-        companyId,
-        name: dto.name,
-        code: dto.code || null,
-        parentId: dto.parentId || null,
-        costingMethod: dto.costingMethod || 'AVCO',
-        valuationMode: dto.valuationMode || 'AUTOMATED',
-        isActive: true,
-      },
-      include: {
-        parent: { select: { id: true, name: true } },
-      },
-    });
+    let created: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } } } }>;
+    try {
+      created = await this.prisma.productCategory.create({
+        data: {
+          tenantId,
+          companyId,
+          name: dto.name,
+          code: dto.code || null,
+          parentId: dto.parentId || null,
+          costingMethod: dto.costingMethod || 'AVCO',
+          valuationMode: dto.valuationMode || 'AUTOMATED',
+          isActive: true,
+        },
+        include: {
+          parent: { select: { id: true, name: true } },
+        },
+      });
+    } catch (err) {
+      // a concurrent request created the same name between the check above and the insert
+      if (isUniqueViolation(err)) throw new BadRequestException(`A category named "${dto.name}" already exists in this company.`);
+      throw err;
+    }
 
     await this.audit.log({
       tenantId,
@@ -291,23 +299,29 @@ export class ProductCategoriesService {
     // A new costing method changes what the stock of the category is worth: Inventory re-bases it in the same transaction
     const methodChanged = dto.costingMethod !== undefined && dto.costingMethod !== existing.costingMethod;
     const modeChanged = dto.valuationMode !== undefined && dto.valuationMode !== existing.valuationMode;
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.productCategory.update({
-        where: { id },
-        data: updateData,
-        include: {
-          parent: { select: { id: true, name: true } },
-          _count: { select: { products: true } },
-        },
-      });
-      if (modeChanged) {
-        await this.hooks.run('product-category.valuation-mode-changed', tx, { tenantId, companyId, categoryId: id, userId, previousValuationMode: existing.valuationMode });
-      }
-      if (methodChanged) {
-        await this.hooks.run('product-category.cost-method-changed', tx, { tenantId, companyId, categoryId: id, userId, previousCostingMethod: existing.costingMethod });
-      }
-      return row;
-    }, { timeout: 60000, maxWait: 10000 });
+    let updated: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } }; _count: { select: { products: true } } } }>;
+    try {
+      updated = await this.prisma.$transaction(async (tx) => {
+        const row = await tx.productCategory.update({
+          where: { id },
+          data: updateData,
+          include: {
+            parent: { select: { id: true, name: true } },
+            _count: { select: { products: true } },
+          },
+        });
+        if (modeChanged) {
+          await this.hooks.run('product-category.valuation-mode-changed', tx, { tenantId, companyId, categoryId: id, userId, previousValuationMode: existing.valuationMode });
+        }
+        if (methodChanged) {
+          await this.hooks.run('product-category.cost-method-changed', tx, { tenantId, companyId, categoryId: id, userId, previousCostingMethod: existing.costingMethod });
+        }
+        return row;
+      }, { timeout: 60000, maxWait: 10000 });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new BadRequestException(`A category named "${dto.name}" already exists.`);
+      throw err;
+    }
 
     await this.audit.log({
       tenantId,

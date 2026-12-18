@@ -981,6 +981,11 @@ model Product {
   @@index([tenantId, companyId, categoryId])
   @@index([name])
   @@index([barcode])
+  // The product search is a case-insensitive contains on these four columns
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_name_trgm_idx")
+  @@index([internalReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_ref_trgm_idx")
+  @@index([barcode(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_barcode_trgm_idx")
+  @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_desc_trgm_idx")
   @@map("mod_products")
 }
 

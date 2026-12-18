@@ -1,10 +1,12 @@
-import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsUUID, IsIn, ValidateIf } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsUUID, IsIn, MaxLength, ValidateIf } from 'class-validator';
+import { UOM_NAME_MAX, UOM_SYMBOL_MAX } from '../product-limits';
 import { CORETAX_UNIT_CODES } from '@nusa-erp/core-manifest';
 import { Transform } from 'class-transformer';
 
 export class CreateUomCategoryDto {
   @IsString()
   @IsNotEmpty({ message: 'UoM category name is required' })
+  @MaxLength(UOM_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name: string;
 }
@@ -17,11 +19,13 @@ export class CreateUomDto {
 
   @IsString()
   @IsNotEmpty({ message: 'Unit name is required' })
+  @MaxLength(UOM_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name: string;
 
   @IsString()
   @IsNotEmpty({ message: 'Unit symbol is required (e.g. pcs, kg, m)' })
+  @MaxLength(UOM_SYMBOL_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   symbol: string;
 
@@ -46,12 +50,14 @@ export class UpdateUomDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Unit name cannot be empty' })
+  @MaxLength(UOM_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name?: string;
 
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Unit symbol cannot be empty' })
+  @MaxLength(UOM_SYMBOL_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   symbol?: string;
 

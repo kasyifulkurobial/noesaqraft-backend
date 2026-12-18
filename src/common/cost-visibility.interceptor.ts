@@ -13,6 +13,11 @@ export interface CostVisibilityOptions {
   keys?: string[];
   /** Permissions that also see the costs, beyond inventory.reports.read and inventory.manage (the managers of the data itself) */
   visibleTo?: string[];
+  /**
+   * Own rule of who sees the costs, in place of the inventory rule and of the default inventory keys (only `keys` are nulled).
+   * For the data of another module whose costs follow another rule, e.g. the product cost of the Products app.
+   */
+  seeIf?: (user: AuthenticatedRequestUser | undefined) => boolean;
 }
 
 /** Controller or handler: which extra keys are cost data there and who else may see them */
@@ -47,8 +52,8 @@ export class CostVisibilityInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const user = context.switchToHttp().getRequest().user as AuthenticatedRequestUser | undefined;
     const options = this.reflector.getAllAndOverride<CostVisibilityOptions | undefined>(COST_VISIBILITY, [context.getHandler(), context.getClass()]) ?? {};
-    if (canSeeInventoryCosts(user, options.visibleTo)) return next.handle();
-    const keys = new Set([...DEFAULT_COST_KEYS, ...(options.keys ?? [])]);
+    if (options.seeIf ? options.seeIf(user) : canSeeInventoryCosts(user, options.visibleTo)) return next.handle();
+    const keys = new Set([...(options.seeIf ? [] : DEFAULT_COST_KEYS), ...(options.keys ?? [])]);
     return next.handle().pipe(map((data) => maskCosts(data, keys)));
   }
 }

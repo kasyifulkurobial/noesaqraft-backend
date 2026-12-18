@@ -9,6 +9,7 @@ import {
   UseGuards,
   BadRequestException,
   ParseUUIDPipe,
+  UseInterceptors,
 } from '@nestjs/common';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { ProductPackagingsService } from './product-packagings.service';
@@ -18,14 +19,18 @@ import {
 } from './dto/product-packaging.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
-import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
+import { ProductsActiveGuard } from './products-active.guard';
+import { CostVisibilityInterceptor } from '../../common/cost-visibility.interceptor';
+import { ProductCostVisibility } from './product-cost-access';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 
-export const ProductPackagingsActiveGuard = ModuleActiveGuard('products', 'Products');
+export const ProductPackagingsActiveGuard = ProductsActiveGuard;
 
 @Controller('products')
 @UseGuards(AuthGuard, PermissionsGuard, ProductPackagingsActiveGuard)
+@UseInterceptors(CostVisibilityInterceptor)
+@ProductCostVisibility()
 export class ProductPackagingsController {
   constructor(private readonly packagingService: ProductPackagingsService) {}
 

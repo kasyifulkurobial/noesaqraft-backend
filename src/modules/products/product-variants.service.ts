@@ -10,6 +10,7 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
+import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import type { ModuleActor } from '../../core/modules/module-active.guard';
 import { ProductsService } from './products.service';
 import {
@@ -64,6 +65,7 @@ export class ProductVariantsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly products: ProductsService,
+    private readonly hooks: PostingHooksService,
   ) {}
 
   // -------------------------------------------------------------
@@ -342,8 +344,17 @@ export class ProductVariantsService {
         await tx.productTemplate.update({ where: { id }, data });
         // Odoo 19 product_template.py:532-533 — archiving a template cascades archive to its active variants
         if (dto.isActive === false && existing.isActive) {
-          await tx.product.updateMany({
+          const active = await tx.product.findMany({
             where: { tenantId: actor.tenantId, companyId: actor.companyId, templateId: id, isActive: true },
+            select: { id: true },
+          });
+          // each variant is archived as `ProductsService.archive` does it: the guards of the other modules run first (Inventory
+          // deactivates the reordering rules of an archived product)
+          for (const variant of active) {
+            await this.hooks.run('product.before-archive', tx, { tenantId: actor.tenantId, companyId: actor.companyId, productId: variant.id });
+          }
+          await tx.product.updateMany({
+            where: { id: { in: active.map((v) => v.id) } },
             data: { isActive: false, updatedById: actor.userId },
           });
         }

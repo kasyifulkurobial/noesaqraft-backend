@@ -1,6 +1,9 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
+import { ProductsActiveGuard } from './products-active.guard';
+import { CostVisibilityInterceptor } from '../../common/cost-visibility.interceptor';
+import { ProductCostVisibility } from './product-cost-access';
 import { CurrentUser, type AuthenticatedRequestUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 import { moduleActor } from '../../core/modules/module-active.guard';
@@ -19,7 +22,9 @@ const uuid = new ParseUUIDPipe();
 
 /** Own prefix (like `product-categories`) so it never collides with `products/:id`. */
 @Controller('product-variants')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, ProductsActiveGuard)
+@UseInterceptors(CostVisibilityInterceptor)
+@ProductCostVisibility()
 export class ProductVariantsController {
   constructor(private readonly variants: ProductVariantsService) {}
 
@@ -95,6 +100,11 @@ export class ProductVariantsController {
   @Patch('templates/:id')
   @RequirePermissions('products.update')
   updateTemplate(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateTemplateDto) {
+    // Archiving and restoring a product is `products.archive` (its own routes); the template flag that archives all its variants is no
+    // weaker. The rule of PermissionsGuard: the exact permission, or the system-admin role.
+    if (dto.isActive !== undefined && !(user.roles?.includes('system-admin') || user.permissions?.includes('products.archive'))) {
+      throw new ForbiddenException('Access denied: you lack the permission [products.archive]');
+    }
     return this.variants.updateTemplate(moduleActor(user), id, dto);
   }
 

@@ -17,11 +17,12 @@ import { UomService } from './uom.service';
 import { CreateUomCategoryDto, CreateUomDto, UpdateUomDto, ConvertUomDto } from './dto/uom.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
+import { ProductsActiveGuard } from './products-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 
 @Controller('uom')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, ProductsActiveGuard)
 export class UomController {
   constructor(private readonly uomService: UomService) {}
 

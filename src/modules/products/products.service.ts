@@ -21,6 +21,8 @@ import {
   PaginatedProductsResponse,
 } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
+import { currencyOf } from '../../common/currency';
+import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
 
 const PRODUCT_SORT: Record<string, string> = { name: 'name', createdAt: 'createdAt', salePrice: 'salePrice', internalReference: 'internalReference' };
 
@@ -41,11 +43,43 @@ export class ProductsService {
   ) {}
 
   /** The scanner looks packagings up before products, so a product with a packaging's barcode would never be reached. */
-  private async assertBarcodeNotOnPackaging(companyId: string, barcode: string): Promise<void> {
-    const packaging = await this.prisma.productPackaging.findFirst({ where: { companyId, barcode }, select: { name: true } });
+  private async assertBarcodeNotOnPackaging(companyId: string, barcode: string, client: Prisma.TransactionClient | PrismaService = this.prisma): Promise<void> {
+    const packaging = await client.productPackaging.findFirst({ where: { companyId, barcode }, select: { name: true } });
     if (packaging) {
       throw new BadRequestException(`Barcode "${barcode}" is already assigned to the packaging "${packaging.name}".`);
     }
+  }
+
+  /**
+   * The barcode check again, under the barcode lock and in the transaction of the write: two requests that pass the first check at the
+   * same time (no unique index covers a barcode across products and packagings) cannot both write it.
+   */
+  private async assertBarcodeFree(tx: Prisma.TransactionClient, companyId: string, barcode: string, excludeProductId?: string): Promise<void> {
+    await lockBarcode(tx, companyId, barcode);
+    const clash = await tx.product.findFirst({
+      where: { companyId, barcode, ...(excludeProductId ? { NOT: { id: excludeProductId } } : {}) },
+      select: { id: true },
+    });
+    if (clash) throw new BadRequestException(`Barcode "${barcode}" is already used by another product in this company.`);
+    await this.assertBarcodeNotOnPackaging(companyId, barcode, tx);
+  }
+
+  /**
+   * A product may only be pointed at an active unit or category when the reference is set or changed: an archived one is out of use
+   * (a template already refuses them). A reference the product already has stays valid, so editing other fields of an old product works.
+   */
+  private assertActiveReference(row: { isActive: boolean; name: string } | null, kind: string): void {
+    if (row && !row.isActive) {
+      throw new BadRequestException(`The ${kind} "${row.name}" is archived. Choose an active one.`);
+    }
+  }
+
+  /** A concurrent request took the SKU between the duplicate check and the write: the same answer as the duplicate check gives */
+  private uniqueConflictOf(err: unknown, sku?: string | null): unknown {
+    if (isUniqueViolation(err) && sku && uniqueTarget(err).includes('internalReference')) {
+      return new BadRequestException(`SKU/internal reference "${sku}" is already used by another product in this company.`);
+    }
+    return err;
   }
 
   /**
@@ -400,6 +434,7 @@ export class ProductsService {
       if (!category) {
         throw new BadRequestException('Product category not found in the active company.');
       }
+      this.assertActiveReference(category, 'product category');
     }
 
     // 4. Validate Base UoM
@@ -410,6 +445,7 @@ export class ProductsService {
     if (!baseUom) {
       throw new BadRequestException('Invalid base unit of measure.');
     }
+    this.assertActiveReference(baseUom, 'unit of measure');
 
     // 5. Validate Purchase UoM compatibility
     if (dto.purchaseUomId) {
@@ -420,6 +456,7 @@ export class ProductsService {
       if (!purchaseUom) {
         throw new BadRequestException('Invalid purchase unit of measure.');
       }
+      this.assertActiveReference(purchaseUom, 'unit of measure');
       if (purchaseUom.categoryId !== baseUom.categoryId) {
         throw new BadRequestException(
           `The purchase unit (${purchaseUom.name}) must be in the same UoM category as the base unit (${baseUom.name} - ${baseUom.category.name}).`,
@@ -432,7 +469,7 @@ export class ProductsService {
     const salePriceDecimal = new Prisma.Decimal(dto.salePrice !== undefined ? dto.salePrice : 0);
     const purchasePriceDecimal = new Prisma.Decimal(dto.purchasePrice !== undefined ? dto.purchasePrice : 0);
 
-    const created = await this.productsRepo.create({
+    const createData: Prisma.ProductCreateInput = {
       tenant: { connect: { id: tenantId } },
       company: { connect: { id: companyId } },
       name: dto.name,
@@ -459,12 +496,22 @@ export class ProductsService {
       purchaseTaxCode: dto.purchaseTaxCodeId ? { connect: { id: dto.purchaseTaxCodeId } } : undefined,
       salePrice: salePriceDecimal,
       purchasePrice: purchasePriceDecimal,
-      currencyCode: dto.currencyCode || 'IDR',
+      currencyCode: currencyOf(dto.currencyCode),
       canBeSold: dto.canBeSold !== undefined ? dto.canBeSold : true,
       canBePurchased: dto.canBePurchased !== undefined ? dto.canBePurchased : true,
       isActive: true,
       createdById: userId,
-    });
+    };
+
+    let created: Awaited<ReturnType<ProductsRepository['create']>>;
+    try {
+      created = await this.prisma.$transaction(async (tx) => {
+        if (dto.barcode) await this.assertBarcodeFree(tx, companyId, dto.barcode);
+        return this.productsRepo.create(createData, tx);
+      });
+    } catch (err) {
+      throw this.uniqueConflictOf(err, dto.internalReference);
+    }
 
     await this.audit.log({
       tenantId,
@@ -541,6 +588,7 @@ export class ProductsService {
       if (!category) {
         throw new BadRequestException('Product category not found in the active company.');
       }
+      if (dto.categoryId !== existing.categoryId) this.assertActiveReference(category, 'product category');
     }
 
     // Determine target base & purchase UoMs
@@ -554,6 +602,7 @@ export class ProductsService {
     if (!baseUom) {
       throw new BadRequestException('Invalid base unit of measure.');
     }
+    if (targetBaseUomId !== existing.baseUomId) this.assertActiveReference(baseUom, 'unit of measure');
 
     if (targetPurchaseUomId) {
       const purchaseUom = await this.prisma.uom.findFirst({
@@ -562,6 +611,7 @@ export class ProductsService {
       if (!purchaseUom) {
         throw new BadRequestException('Invalid purchase unit of measure.');
       }
+      if (targetPurchaseUomId !== existing.purchaseUomId) this.assertActiveReference(purchaseUom, 'unit of measure');
       if (purchaseUom.categoryId !== baseUom.categoryId) {
         throw new BadRequestException(
           'The purchase unit must be in the same UoM category as the base unit.',
@@ -618,7 +668,7 @@ export class ProductsService {
     if (dto.purchasePrice !== undefined) {
       updateData.purchasePrice = new Prisma.Decimal(dto.purchasePrice);
     }
-    if (dto.currencyCode !== undefined) updateData.currencyCode = dto.currencyCode;
+    if (dto.currencyCode !== undefined) updateData.currencyCode = currencyOf(dto.currencyCode);
     if (dto.canBeSold !== undefined) updateData.canBeSold = dto.canBeSold;
     if (dto.canBePurchased !== undefined) updateData.canBePurchased = dto.canBePurchased;
 
@@ -628,31 +678,40 @@ export class ProductsService {
     const costChanged =
       (dto.purchasePrice !== undefined && !new Prisma.Decimal(dto.purchasePrice).eq(existing.purchasePrice)) ||
       (dto.categoryId !== undefined && (dto.categoryId ?? null) !== (existing.categoryId ?? null));
-    if (costChanged || structureChanges.length > 0) {
-      await this.prisma.$transaction(async (tx) => {
-        // the stock lock before the product row: a stock posting holds that lock and then updates this row, the revaluation the hook runs
-        // takes the same lock, so every path locks in the same order
-        await lockStockOfProducts(tx, companyId, [id]);
-        // A unit, tracking or type that changes under existing stock moves would change what those moves mean. The check runs under the
-        // stock lock and in the transaction of the update: a posting that validates meanwhile waits for it (or is seen by it) instead of
-        // slipping in between the check and the write.
-        if (structureChanges.length > 0) {
-          await this.hooks.run('product.before-structure-change', tx, { tenantId, companyId, productId: id, changes: structureChanges });
-        }
-        await tx.product.update({ where: { id }, data: updateData });
-        if (costChanged) {
-          await this.hooks.run('product.cost-changed', tx, {
-            tenantId,
-            companyId,
-            productId: id,
-            userId,
-            previousPurchasePrice: existing.purchasePrice.toString(),
-            previousCategoryId: existing.categoryId ?? null,
-          });
-        }
-      }, { timeout: 30000, maxWait: 10000 });
-    } else {
-      await this.productsRepo.update(id, updateData);
+    const barcodeChanged = typeof dto.barcode === 'string' && dto.barcode !== existing.barcode;
+    try {
+      if (costChanged || structureChanges.length > 0 || barcodeChanged) {
+        await this.prisma.$transaction(async (tx) => {
+          if (costChanged || structureChanges.length > 0) {
+            // the stock lock before the product row: a stock posting holds that lock and then updates this row, the revaluation the hook runs
+            // takes the same lock, so every path locks in the same order
+            await lockStockOfProducts(tx, companyId, [id]);
+          }
+          // A unit, tracking or type that changes under existing stock moves would change what those moves mean. The check runs under the
+          // stock lock and in the transaction of the update: a posting that validates meanwhile waits for it (or is seen by it) instead of
+          // slipping in between the check and the write.
+          if (structureChanges.length > 0) {
+            await this.hooks.run('product.before-structure-change', tx, { tenantId, companyId, productId: id, changes: structureChanges });
+          }
+          // the barcode lock after the stock lock (see lockBarcode)
+          if (barcodeChanged) await this.assertBarcodeFree(tx, companyId, dto.barcode as string, id);
+          await tx.product.update({ where: { id }, data: updateData });
+          if (costChanged) {
+            await this.hooks.run('product.cost-changed', tx, {
+              tenantId,
+              companyId,
+              productId: id,
+              userId,
+              previousPurchasePrice: existing.purchasePrice.toString(),
+              previousCategoryId: existing.categoryId ?? null,
+            });
+          }
+        }, { timeout: 30000, maxWait: 10000 });
+      } else {
+        await this.productsRepo.update(id, updateData);
+      }
+    } catch (err) {
+      throw this.uniqueConflictOf(err, typeof dto.internalReference === 'string' ? dto.internalReference : null);
     }
 
     await this.audit.log({

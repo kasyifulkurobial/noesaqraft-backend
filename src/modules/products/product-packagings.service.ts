@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/client';
 import type { BarcodeLookupResultDto, ProductPackagingDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
+import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
 import {
   CreateProductPackagingDto,
   UpdateProductPackagingDto,
@@ -26,6 +27,28 @@ const packagingInclude = {
   },
 } satisfies Prisma.ProductPackagingInclude;
 
+/** The barcode check again, under the barcode lock of the write (see lockBarcode): product and packaging barcodes share one namespace */
+async function assertBarcodeFree(tx: Prisma.TransactionClient, companyId: string, barcode: string, exceptPackagingId?: string): Promise<void> {
+  await lockBarcode(tx, companyId, barcode);
+  const packaging = await tx.productPackaging.findFirst({
+    where: { companyId, barcode, ...(exceptPackagingId ? { NOT: { id: exceptPackagingId } } : {}) },
+    select: { id: true },
+  });
+  if (packaging) throw new ConflictException(`Barcode "${barcode}" is already assigned to another packaging.`);
+  const product = await tx.product.findFirst({ where: { companyId, barcode }, select: { name: true } });
+  if (product) throw new ConflictException(`Barcode "${barcode}" is already assigned to product "${product.name}".`);
+}
+
+/** A concurrent request took the name or barcode between the checks and the write: the same answer as the checks give */
+function uniqueConflictOf(err: unknown, name: string, barcode: string | null): unknown {
+  if (!isUniqueViolation(err)) return err;
+  return new ConflictException(
+    uniqueTarget(err).includes('barcode') && barcode
+      ? `Barcode "${barcode}" is already assigned to another packaging.`
+      : `Packaging "${name}" already exists for this product.`,
+  );
+}
+
 type PackagingWithProduct = Prisma.ProductPackagingGetPayload<{ include: typeof packagingInclude }>;
 
 @Injectable()
@@ -38,6 +61,8 @@ export class ProductPackagingsService {
   ) {}
 
   async findByProductId(tenantId: string, companyId: string, productId: string): Promise<ProductPackagingDto[]> {
+    const product = await this.prisma.product.findFirst({ where: { id: productId, tenantId, companyId }, select: { id: true } });
+    if (!product) throw new NotFoundException('Product not found');
     const rows = await this.prisma.productPackaging.findMany({
       where: { tenantId, companyId, productId },
       include: packagingInclude,
@@ -107,35 +132,41 @@ export class ProductPackagingsService {
       }
     }
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      if (dto.isDefaultSales) {
-        await tx.productPackaging.updateMany({
-          where: { companyId, productId, isDefaultSales: true },
-          data: { isDefaultSales: false },
-        });
-      }
-      if (dto.isDefaultPurchase) {
-        await tx.productPackaging.updateMany({
-          where: { companyId, productId, isDefaultPurchase: true },
-          data: { isDefaultPurchase: false },
-        });
-      }
+    let created: PackagingWithProduct;
+    try {
+      created = await this.prisma.$transaction(async (tx) => {
+        if (barcode) await assertBarcodeFree(tx, companyId, barcode);
+        if (dto.isDefaultSales) {
+          await tx.productPackaging.updateMany({
+            where: { companyId, productId, isDefaultSales: true },
+            data: { isDefaultSales: false },
+          });
+        }
+        if (dto.isDefaultPurchase) {
+          await tx.productPackaging.updateMany({
+            where: { companyId, productId, isDefaultPurchase: true },
+            data: { isDefaultPurchase: false },
+          });
+        }
 
-      return tx.productPackaging.create({
-        data: {
-          tenantId,
-          companyId,
-          productId,
-          name,
-          quantity,
-          barcode,
-          isDefaultSales: dto.isDefaultSales ?? false,
-          isDefaultPurchase: dto.isDefaultPurchase ?? false,
-          sequence: dto.sequence ?? 0,
-        },
-        include: packagingInclude,
+        return tx.productPackaging.create({
+          data: {
+            tenantId,
+            companyId,
+            productId,
+            name,
+            quantity,
+            barcode,
+            isDefaultSales: dto.isDefaultSales ?? false,
+            isDefaultPurchase: dto.isDefaultPurchase ?? false,
+            sequence: dto.sequence ?? 0,
+          },
+          include: packagingInclude,
+        });
       });
-    });
+    } catch (err) {
+      throw uniqueConflictOf(err, name, barcode);
+    }
 
     await this.audit.log({
       tenantId,
@@ -198,33 +229,39 @@ export class ProductPackagingsService {
       }
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      if (dto.isDefaultSales) {
-        await tx.productPackaging.updateMany({
-          where: { companyId, productId: existing.productId, isDefaultSales: true, id: { not: id } },
-          data: { isDefaultSales: false },
-        });
-      }
-      if (dto.isDefaultPurchase) {
-        await tx.productPackaging.updateMany({
-          where: { companyId, productId: existing.productId, isDefaultPurchase: true, id: { not: id } },
-          data: { isDefaultPurchase: false },
-        });
-      }
+    let updated: PackagingWithProduct;
+    try {
+      updated = await this.prisma.$transaction(async (tx) => {
+        if (barcode && barcode !== existing.barcode) await assertBarcodeFree(tx, companyId, barcode, id);
+        if (dto.isDefaultSales) {
+          await tx.productPackaging.updateMany({
+            where: { companyId, productId: existing.productId, isDefaultSales: true, id: { not: id } },
+            data: { isDefaultSales: false },
+          });
+        }
+        if (dto.isDefaultPurchase) {
+          await tx.productPackaging.updateMany({
+            where: { companyId, productId: existing.productId, isDefaultPurchase: true, id: { not: id } },
+            data: { isDefaultPurchase: false },
+          });
+        }
 
-      return tx.productPackaging.update({
-        where: { id },
-        data: {
-          name,
-          quantity,
-          barcode,
-          isDefaultSales: dto.isDefaultSales !== undefined ? dto.isDefaultSales : existing.isDefaultSales,
-          isDefaultPurchase: dto.isDefaultPurchase !== undefined ? dto.isDefaultPurchase : existing.isDefaultPurchase,
-          sequence: dto.sequence !== undefined ? dto.sequence : existing.sequence,
-        },
-        include: packagingInclude,
+        return tx.productPackaging.update({
+          where: { id },
+          data: {
+            name,
+            quantity,
+            barcode,
+            isDefaultSales: dto.isDefaultSales !== undefined ? dto.isDefaultSales : existing.isDefaultSales,
+            isDefaultPurchase: dto.isDefaultPurchase !== undefined ? dto.isDefaultPurchase : existing.isDefaultPurchase,
+            sequence: dto.sequence !== undefined ? dto.sequence : existing.sequence,
+          },
+          include: packagingInclude,
+        });
       });
-    });
+    } catch (err) {
+      throw uniqueConflictOf(err, name, barcode);
+    }
 
     await this.audit.log({
       tenantId,

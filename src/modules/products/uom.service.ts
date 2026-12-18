@@ -11,6 +11,10 @@ import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import { CreateUomCategoryDto, CreateUomDto, UpdateUomDto, ConvertUomDto } from './dto/uom.dto';
 import { UomCategoryDto, UomDto, UomConversionResultDto } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
+import { conversionFactorOf, roundingPrecisionOf } from './uom-input';
+import { isUniqueViolation, uniqueTarget } from './unique-conflict';
+
+type UomWithCategory = Prisma.UomGetPayload<{ include: { category: { select: { name: true } } } }>;
 
 @Injectable()
 export class UomService {
@@ -82,6 +86,16 @@ export class UomService {
     }));
   }
 
+  /** A concurrent request (or the name check the symbol check does not make) hit the unique index of the unit */
+  private uniqueConflictOf(err: unknown, name?: string, symbol?: string): unknown {
+    if (!isUniqueViolation(err)) return err;
+    return new BadRequestException(
+      uniqueTarget(err).includes('symbol')
+        ? `Unit symbol "${symbol}" is already used in this category.`
+        : `Unit name "${name}" is already used in this category.`,
+    );
+  }
+
   /**
    * Create a new UoM category
    */
@@ -93,9 +107,16 @@ export class UomService {
     if (dup) {
       throw new BadRequestException(`UoM category "${dto.name}" already exists.`);
     }
-    const created = await this.prisma.uomCategory.create({
-      data: { tenantId, name: dto.name, isActive: true },
-    });
+    let created: Awaited<ReturnType<typeof this.prisma.uomCategory.create>>;
+    try {
+      created = await this.prisma.uomCategory.create({
+        data: { tenantId, name: dto.name, isActive: true },
+      });
+    } catch (err) {
+      // a concurrent request created it between the check above and the insert
+      if (isUniqueViolation(err)) throw new BadRequestException(`UoM category "${dto.name}" already exists.`);
+      throw err;
+    }
     await this.audit.log({
       tenantId,
       userId,
@@ -199,16 +220,7 @@ export class UomService {
       throw new BadRequestException('UoM category not found.');
     }
 
-    let factor: Prisma.Decimal;
-    try {
-      factor = new Prisma.Decimal(dto.conversionFactor);
-    } catch {
-      throw new BadRequestException('Invalid conversion factor.');
-    }
-
-    if (factor.lte(0)) {
-      throw new BadRequestException('The conversion factor must be a positive number greater than zero.');
-    }
+    const factor = conversionFactorOf(dto.conversionFactor);
 
     if (dto.isBaseUnit) {
       const existingBase = await this.prisma.uom.findFirst({
@@ -232,31 +244,29 @@ export class UomService {
       throw new BadRequestException(`Unit symbol "${dto.symbol}" is already used in this category.`);
     }
 
-    let precision: Prisma.Decimal = new Prisma.Decimal('0.001');
-    if (dto.roundingPrecision !== undefined) {
-      try {
-        precision = new Prisma.Decimal(dto.roundingPrecision);
-      } catch {
-        // Fallback to default
-      }
-    }
+    const precision = dto.roundingPrecision !== undefined ? roundingPrecisionOf(dto.roundingPrecision) : new Prisma.Decimal('0.001');
 
-    const uom = await this.prisma.uom.create({
-      data: {
-        tenantId,
-        categoryId: dto.categoryId,
-        name: dto.name,
-        symbol: dto.symbol,
-        conversionFactor: factor,
-        roundingPrecision: precision,
-        isBaseUnit: Boolean(dto.isBaseUnit),
-        isActive: true,
-        coretaxUnitCode: dto.coretaxUnitCode ?? null,
-      },
-      include: {
-        category: { select: { name: true } },
-      },
-    });
+    let uom: UomWithCategory;
+    try {
+      uom = await this.prisma.uom.create({
+        data: {
+          tenantId,
+          categoryId: dto.categoryId,
+          name: dto.name,
+          symbol: dto.symbol,
+          conversionFactor: factor,
+          roundingPrecision: precision,
+          isBaseUnit: Boolean(dto.isBaseUnit),
+          isActive: true,
+          coretaxUnitCode: dto.coretaxUnitCode ?? null,
+        },
+        include: {
+          category: { select: { name: true } },
+        },
+      });
+    } catch (err) {
+      throw this.uniqueConflictOf(err, dto.name, dto.symbol);
+    }
 
     await this.audit.log({
       tenantId,
@@ -328,15 +338,7 @@ export class UomService {
     }
 
     if (dto.conversionFactor !== undefined) {
-      let newFactor: Prisma.Decimal;
-      try {
-        newFactor = new Prisma.Decimal(dto.conversionFactor);
-      } catch {
-        throw new BadRequestException('Invalid conversion factor.');
-      }
-      if (newFactor.lte(0)) {
-        throw new BadRequestException('The conversion factor must be a positive number greater than zero.');
-      }
+      const newFactor = conversionFactorOf(dto.conversionFactor);
 
       // If unit is base unit, factor must remain 1
       if (uom.isBaseUnit && !newFactor.equals(1)) {
@@ -358,14 +360,7 @@ export class UomService {
       !(updateData.conversionFactor as Prisma.Decimal).equals(uom.conversionFactor);
 
     if (dto.roundingPrecision !== undefined) {
-      let precision: Prisma.Decimal;
-      try {
-        precision = new Prisma.Decimal(dto.roundingPrecision);
-      } catch {
-        throw new BadRequestException('Invalid rounding precision.');
-      }
-      if (precision.lte(0)) throw new BadRequestException('The rounding precision must be greater than zero.');
-      updateData.roundingPrecision = precision;
+      updateData.roundingPrecision = roundingPrecisionOf(dto.roundingPrecision);
     }
 
     if (dto.coretaxUnitCode !== undefined) updateData.coretaxUnitCode = dto.coretaxUnitCode;
@@ -382,16 +377,21 @@ export class UomService {
 
     // Documents in other modules (orders, stock moves, invoices, price lists) are expressed in this unit too:
     // run the guard hook inside the same transaction as the update.
-    const updated = await this.prisma.$transaction(async (tx) => {
-      if (factorChanged) {
-        await this.hooks.run('uom.before-factor-change', tx, { tenantId, uomId: id });
-      }
-      return tx.uom.update({
-        where: { id },
-        data: updateData,
-        include: { category: { select: { name: true } } },
+    let updated: UomWithCategory;
+    try {
+      updated = await this.prisma.$transaction(async (tx) => {
+        if (factorChanged) {
+          await this.hooks.run('uom.before-factor-change', tx, { tenantId, uomId: id });
+        }
+        return tx.uom.update({
+          where: { id },
+          data: updateData,
+          include: { category: { select: { name: true } } },
+        });
       });
-    });
+    } catch (err) {
+      throw this.uniqueConflictOf(err, dto.name, dto.symbol);
+    }
 
     await this.audit.log({
       tenantId,

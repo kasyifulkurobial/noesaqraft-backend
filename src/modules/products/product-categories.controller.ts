@@ -17,11 +17,12 @@ import { ProductCategoriesService } from './product-categories.service';
 import { CreateProductCategoryDto, UpdateProductCategoryDto } from './dto/category.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
+import { ProductsActiveGuard } from './products-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 
 @Controller('product-categories')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, ProductsActiveGuard)
 export class ProductCategoriesController {
   constructor(private readonly categoriesService: ProductCategoriesService) {}
 

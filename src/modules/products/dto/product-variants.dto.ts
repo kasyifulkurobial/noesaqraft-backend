@@ -1,5 +1,6 @@
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
+import { MONEY_MAX } from '../product-limits';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
 
@@ -22,6 +23,7 @@ export class AttributeValueDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   priceExtra?: number;
 }
 
@@ -60,6 +62,7 @@ export class UpdateAttributeValueDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   priceExtra?: number;
 }
 
@@ -106,11 +109,13 @@ export class CreateTemplateDto {
 
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   @Min(0)
   salePrice: number;
 
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   @Min(0)
   purchasePrice: number;
 
@@ -153,12 +158,14 @@ export class UpdateTemplateDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   @Min(0)
   salePrice?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Max(MONEY_MAX)
   @Min(0)
   purchasePrice?: number;
 

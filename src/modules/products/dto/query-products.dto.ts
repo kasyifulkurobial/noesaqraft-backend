@@ -1,15 +1,16 @@
-import { IsOptional, IsString, IsEnum, IsIn, IsBoolean, IsInt, Min, Max } from 'class-validator';
+import { IsOptional, IsString, IsEnum, IsIn, IsBoolean, IsInt, IsUUID, MaxLength, Min, Max } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ProductType } from '@prisma/client';
 
 export class QueryProductsDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   search?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID('all')
   categoryId?: string;
 
   @IsOptional()

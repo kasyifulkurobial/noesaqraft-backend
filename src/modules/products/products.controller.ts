@@ -12,6 +12,7 @@ import {
   HttpStatus,
   BadRequestException,
   ParseUUIDPipe,
+  UseInterceptors,
 } from '@nestjs/common';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { ProductsService } from './products.service';
@@ -20,11 +21,16 @@ import { UpdateProductDto } from './dto/update-product.dto';
 import { QueryProductsDto } from './dto/query-products.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
+import { ProductsActiveGuard } from './products-active.guard';
+import { CostVisibilityInterceptor } from '../../common/cost-visibility.interceptor';
+import { ProductCostVisibility } from './product-cost-access';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 
 @Controller('products')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, ProductsActiveGuard)
+@UseInterceptors(CostVisibilityInterceptor)
+@ProductCostVisibility()
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 

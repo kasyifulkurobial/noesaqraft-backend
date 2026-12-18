@@ -1,15 +1,18 @@
-import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsIn, IsUUID, ValidateIf } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsBoolean, IsIn, IsUUID, MaxLength, ValidateIf } from 'class-validator';
+import { CATEGORY_CODE_MAX, CATEGORY_NAME_MAX } from '../product-limits';
 import { Transform } from 'class-transformer';
 import { CostingMethod, ValuationMode } from '@nusa-erp/core-manifest';
 
 export class CreateProductCategoryDto {
   @IsString()
   @IsNotEmpty({ message: 'Category name is required' })
+  @MaxLength(CATEGORY_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(CATEGORY_CODE_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : undefined))
   code?: string;
 
@@ -31,11 +34,13 @@ export class UpdateProductCategoryDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Category name cannot be empty' })
+  @MaxLength(CATEGORY_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(CATEGORY_CODE_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? (value.trim() === '' ? null : value.trim()) : value))
   code?: string | null;
 

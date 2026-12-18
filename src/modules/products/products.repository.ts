@@ -93,8 +93,9 @@ export class ProductsRepository {
     });
   }
 
-  async create(data: Prisma.ProductCreateInput) {
-    return this.prisma.product.create({
+  /** `client` is the transaction of a caller that holds a lock (the barcode lock of a create) */
+  async create(data: Prisma.ProductCreateInput, client: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return client.product.create({
       data,
       include: {
         category: true,
@@ -104,8 +105,8 @@ export class ProductsRepository {
     });
   }
 
-  async update(id: string, data: Prisma.ProductUpdateInput) {
-    return this.prisma.product.update({
+  async update(id: string, data: Prisma.ProductUpdateInput, client: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return client.product.update({
       where: { id },
       data,
       include: {

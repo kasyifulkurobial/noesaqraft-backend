@@ -8,9 +8,13 @@ import {
   IsUUID,
   IsBoolean,
   IsNumber,
+  IsInt,
   Min,
+  Max,
+  MaxLength,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import { BARCODE_MAX, DAYS_MAX, DESCRIPTION_MAX, MEASURE_MAX, MONEY_MAX, PRODUCT_NAME_MAX, SKU_MAX } from '../product-limits';
 import { ProductType, PurchaseBillingPolicy, SalesInvoicePolicy, TrackingMethod } from '@prisma/client';
 
 const optionalNullableInt = ({ value }: { value: unknown }) => {
@@ -23,21 +27,25 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Product name cannot be empty' })
+  @MaxLength(PRODUCT_NAME_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   name?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(SKU_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? (value.trim() === '' ? null : value.trim()) : value))
   internalReference?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(BARCODE_MAX)
   @Transform(({ value }) => (typeof value === 'string' ? (value.trim() === '' ? null : value.trim()) : value))
   barcode?: string | null;
 
   @IsOptional()
   @IsString()
+  @MaxLength(DESCRIPTION_MAX)
   description?: string | null;
 
   @IsOptional()
@@ -64,12 +72,14 @@ export class UpdateProductDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 }, { message: 'Weight must be a number' })
   @Min(0)
+  @Max(MEASURE_MAX)
   weight?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 }, { message: 'Volume must be a number' })
   @Min(0)
+  @Max(MEASURE_MAX)
   volume?: number;
 
   @IsOptional()
@@ -83,29 +93,33 @@ export class UpdateProductDto {
   @IsOptional()
   @Transform(optionalNullableInt)
   @ValidateIf((_, v) => v !== null && v !== undefined)
-  @IsNumber({}, { message: 'Expiration time must be a number of days' })
+  @IsInt({ message: 'Expiration time must be a whole number of days' })
   @Min(0)
+  @Max(DAYS_MAX)
   expirationTimeDays?: number | null;
 
   @IsOptional()
   @Transform(optionalNullableInt)
   @ValidateIf((_, v) => v !== null && v !== undefined)
-  @IsNumber({}, { message: 'Use time must be a number of days' })
+  @IsInt({ message: 'Use time must be a whole number of days' })
   @Min(0)
+  @Max(DAYS_MAX)
   useTimeDays?: number | null;
 
   @IsOptional()
   @Transform(optionalNullableInt)
   @ValidateIf((_, v) => v !== null && v !== undefined)
-  @IsNumber({}, { message: 'Removal time must be a number of days' })
+  @IsInt({ message: 'Removal time must be a whole number of days' })
   @Min(0)
+  @Max(DAYS_MAX)
   removalTimeDays?: number | null;
 
   @IsOptional()
   @Transform(optionalNullableInt)
   @ValidateIf((_, v) => v !== null && v !== undefined)
-  @IsNumber({}, { message: 'Alert time must be a number of days' })
+  @IsInt({ message: 'Alert time must be a whole number of days' })
   @Min(0)
+  @Max(DAYS_MAX)
   alertTimeDays?: number | null;
 
   @IsOptional()
@@ -126,16 +140,19 @@ export class UpdateProductDto {
   @Type(() => Number)
   @IsNumber({}, { message: 'Sales price must be a number' })
   @Min(0, { message: 'Sales price cannot be negative' })
+  @Max(MONEY_MAX)
   salePrice?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber({}, { message: 'Cost must be a number' })
   @Min(0, { message: 'Cost cannot be negative' })
+  @Max(MONEY_MAX)
   purchasePrice?: number;
 
   @IsOptional()
   @IsString()
+  @MaxLength(3, { message: 'Currency code must be a 3-letter ISO 4217 code' })
   currencyCode?: string;
 
   @IsOptional()
