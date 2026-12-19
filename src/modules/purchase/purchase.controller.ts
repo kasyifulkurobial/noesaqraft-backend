@@ -42,6 +42,13 @@ const PURCHASE_ORDER_STATUSES: PurchaseOrderStatus[] = Object.values(PurchaseOrd
 /** Longest search text of the order list (the search is a substring match on three columns, so its cost grows with the text) */
 const PURCHASE_SEARCH_MAX = 100;
 const PURCHASE_ANALYSIS_GROUPS = ['purchase', 'vendor', 'product', 'buyer'];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertUuidParam(value: string | undefined, message: string): void {
+  if (value !== undefined && value !== '' && !UUID_RE.test(value)) {
+    throw new BadRequestException(message);
+  }
+}
 
 @Controller('purchase')
 @UseGuards(AuthGuard, PermissionsGuard, PurchaseActiveGuard)
@@ -109,6 +116,7 @@ export class PurchaseController {
     if (status && !PURCHASE_ORDER_STATUSES.includes(status as PurchaseOrderStatus)) {
       throw new BadRequestException(`Invalid status "${status}". Use one of: ${PURCHASE_ORDER_STATUSES.join(', ')}`);
     }
+    assertUuidParam(vendorId, 'Invalid vendor ID');
     if (search && search.length > PURCHASE_SEARCH_MAX) throw new BadRequestException(`Search text must be at most ${PURCHASE_SEARCH_MAX} characters`);
     if (startDate && Number.isNaN(Date.parse(startDate))) throw new BadRequestException('Invalid startDate');
     if (endDate && Number.isNaN(Date.parse(endDate))) throw new BadRequestException('Invalid endDate');
@@ -197,6 +205,7 @@ export class PurchaseController {
     const companyId = this.getActiveCompanyId(user);
     return this.purchaseService.confirmOrder(user.tenantId, companyId, user.userId, id, this.canApprove(user), {
       cancelAlternatives: body?.cancelAlternatives === true,
+      version: body?.version,
     });
   }
 
@@ -338,6 +347,9 @@ export class PurchaseController {
     @Query('type') type: 'rfq' | 'po',
     @Res() res: Response,
   ) {
+    if (type !== undefined && type !== 'rfq' && type !== 'po') {
+      throw new BadRequestException('Invalid PDF type (expected rfq or po)');
+    }
     const companyId = this.getActiveCompanyId(user);
     const pdfBuffer = await this.purchaseService.generateOrderPdf(
       user.tenantId,
@@ -361,6 +373,8 @@ export class PurchaseController {
     @Query('vendorId') vendorId?: string,
     @Query('productId') productId?: string,
   ) {
+    assertUuidParam(vendorId, 'Invalid vendor ID');
+    assertUuidParam(productId, 'Invalid product ID');
     const companyId = this.getActiveCompanyId(user);
     return this.purchaseService.getVendorPrices(user.tenantId, companyId, {
       vendorId,
@@ -413,7 +427,9 @@ export class PurchaseController {
     if (!vendorId || !productId) {
       throw new BadRequestException('The vendorId and productId parameters are required');
     }
-    if (uomId && !/^[0-9a-f-]{36}$/i.test(uomId)) throw new BadRequestException('Invalid unit of measure ID');
+    assertUuidParam(vendorId, 'Invalid vendor ID');
+    assertUuidParam(productId, 'Invalid product ID');
+    if (uomId && !UUID_RE.test(uomId)) throw new BadRequestException('Invalid unit of measure ID');
     if (date && Number.isNaN(Date.parse(date))) throw new BadRequestException('Invalid date');
     if (currencyCode && !/^[A-Za-z]{3,10}$/.test(currencyCode)) throw new BadRequestException('Invalid currency code');
     const companyId = this.getActiveCompanyId(user);

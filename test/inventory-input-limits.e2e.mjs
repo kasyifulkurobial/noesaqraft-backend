@@ -68,6 +68,7 @@ test('Nusa ERP — Inventory audit: input limits, landed cost race, return lot',
       await prisma.productCategory.deleteMany({ where: { id: { in: fx.cats } } });
       await prisma.operationTypeConfig.deleteMany({ where: { warehouseId: { in: fx.warehouses } } });
       await prisma.warehouse.updateMany({ where: { id: { in: fx.warehouses } }, data: { stockLocationId: null, inputLocationId: null, qualityLocationId: null, packingLocationId: null, outputLocationId: null } });
+      await prisma.stockLocation.updateMany({ where: { warehouseId: { in: fx.warehouses } }, data: { parentId: null } });
       await prisma.stockLocation.deleteMany({ where: { warehouseId: { in: fx.warehouses } } });
       await prisma.warehouse.deleteMany({ where: { id: { in: fx.warehouses } } });
     } catch (e) {
@@ -270,7 +271,82 @@ test('Nusa ERP — Inventory audit: input limits, landed cost race, return lot',
     assert.equal(capped.pendingReceipts, full.pendingReceipts, 'tile counts cover everything');
     const defaults = (await api('GET', '/inventory/overview', A)).data;
     assert.ok(defaults.operationCards.length <= 60, `default cap: ${defaults.operationCards.length}`);
-    assert.ok(defaults.operationCardsTotal >= defaults.operationCards.length);
+    assert.equal(defaults.operationCardsTotal >= defaults.operationCards.length, true);
     assert.equal((await api('GET', '/inventory/overview?limit=501', A)).status, 400);
+  });
+
+  await t.test('L8 — revaluation newValue overflow and query search >100 chars are 400, not 500', async () => {
+    const rev = await api('POST', '/inventory/valuation/revaluations', {
+      ...A,
+      body: { productId: product.id, newValue: 1e15, reason: 'Over decimal column limit' },
+    });
+    assert.equal(rev.status, 400, `revaluation 1e15: HTTP ${rev.status} ${msg(rev)}`);
+
+    const longSearch = 'a'.repeat(120);
+    for (const path of ['/inventory/locations', '/inventory/lots', '/inventory/reordering-rules', '/inventory/scraps', '/inventory/operation-types']) {
+      const r = await api('GET', `${path}?search=${longSearch}`, A);
+      assert.equal(r.status, 400, `${path} long search: HTTP ${r.status} ${msg(r)}`);
+    }
+  });
+
+  await t.test('L9 — deterministic scrap race (3x3 against stock 4 + concurrent autoValidate sequences)', async () => {
+    const rp = await prisma.product.create({
+      data: {
+        tenantId: T,
+        companyId: HQ,
+        name: `RaceScrap ${TAG}`,
+        internalReference: `RSCR-${TAG}`,
+        productType: 'GOODS',
+        baseUomId: pcs,
+        purchasePrice: 1000,
+        salePrice: 2000,
+      },
+    });
+    fx.products.push(rp.id);
+    const rec = await receive(rp.id, 4);
+    ok(await validate(rec), 'seed 4 units for scrap race');
+
+    const scraps = await Promise.all(
+      [1, 2, 3].map((i) =>
+        api('POST', '/inventory/scraps', {
+          ...A,
+          body: { productId: rp.id, sourceLocationId: stockLoc, uomId: pcs, quantity: 3, autoValidate: true, origin: `Race ${i}` },
+        }),
+      ),
+    );
+    const okCount = scraps.filter((r) => r.status >= 200 && r.status < 300).length;
+    const err400 = scraps.filter((r) => r.status === 400).length;
+    const err500 = scraps.filter((r) => r.status >= 500).length;
+    assert.equal(err500, 0, `no 500s allowed on concurrent scrap: ${JSON.stringify(scraps.map((r) => ({ s: r.status, m: msg(r) })))}`);
+    assert.equal(okCount, 1, `exactly 1 scrap of qty 3 should succeed against stock 4, got ${okCount}`);
+    assert.equal(err400, 2, `remaining 2 scraps should fail with 400 Insufficient stock`);
+
+    const bal = await api('GET', `/inventory/stock?productId=${rp.id}`, A);
+    ok(bal, 'stock check after scrap race');
+    assert.equal(Number(bal.data.items[0].onHand), 1, 'remaining stock must be exactly 1');
+  });
+
+  await t.test('L10 — concurrent StockLocation parent updates (A under B vs B under A) cannot create a cycle', async () => {
+    const mkLoc = (code) =>
+      api('POST', '/inventory/locations', {
+        ...A,
+        body: { name: `Cyc ${code} ${TAG}`, code, type: 'INTERNAL', warehouseId: wh.id, parentId: stockLoc },
+      });
+    const locA = await mkLoc(`CA${TAG}`.slice(0, 10));
+    const locB = await mkLoc(`CB${TAG}`.slice(0, 10));
+    ok(locA, 'locA');
+    ok(locB, 'locB');
+
+    const [u1, u2] = await Promise.all([
+      api('PUT', `/inventory/locations/${locA.data.id}`, { ...A, body: { parentId: locB.data.id } }),
+      api('PUT', `/inventory/locations/${locB.data.id}`, { ...A, body: { parentId: locA.data.id } }),
+    ]);
+    const wins = [u1, u2].filter((r) => r.status >= 200 && r.status < 300).length;
+    assert.equal(wins, 1, `exactly 1 parent update must win, got ${u1.status}/${u2.status}`);
+    const rows = await prisma.stockLocation.findMany({
+      where: { id: { in: [locA.data.id, locB.data.id] } },
+      select: { id: true, parentId: true },
+    });
+    assert.ok(!(rows[0].parentId === rows[1].id && rows[1].parentId === rows[0].id), 'no cycle in database');
   });
 });

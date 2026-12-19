@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { ContactInvoicingSummaryDto, GeneratedInvoiceResult, OrderInvoicingSummaryDto } from '@nusa-erp/core-manifest';
 import { computePaymentSchedule } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { InvoicingRepository, invoiceRefSelect, toRef } from './invoicing.repository';
 import { LedgerService } from './ledger.service';
 import { InvoicePartner, InvoicesService, InvoicingActor, LineCreate, TX_OPTIONS, partnerSnapshot, totalsOf } from './invoices.service';
@@ -420,6 +421,7 @@ export class OrderInvoicingService {
       }
     }
 
+    await assertActiveContactLocked(tx, actor.tenantId, actor.companyId, d.partner.id, 'Partner not found, inactive, or belongs to another company');
     const created = await tx.invoice.create({
       data: {
         tenantId: actor.tenantId,

@@ -1,4 +1,5 @@
 import { jakartaDay } from '../../common/date-range';
+import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Invoice, InvoiceLine, Prisma, TaxIdType, WithholdingTaxType } from '@prisma/client';
 import type { InvoiceDetailDto, InvoiceListItemDto, InvoiceRef, OutstandingCreditDto, PaginatedResult } from '@nusa-erp/core-manifest';
@@ -6,6 +7,7 @@ import { computePaymentSchedule } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { pickAddress } from '../../common/contact-address';
+import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { AuditService } from '../../core/audit/audit.service';
 import { InvoicingRepository, invoiceRefSelect, toRef } from './invoicing.repository';
 import { LedgerService, PostingLine } from './ledger.service';
@@ -38,6 +40,23 @@ type Amount = Prisma.Decimal | Prisma.DecimalJsLike | string | number;
 /** Document totals: untaxed amounts plus line taxes minus withholding taxes (shared with Sales and Purchase). */
 export const totalsOf = documentTotals;
 
+/** The largest amount a Decimal(15,2) column holds; line and document amounts above it cannot be stored. */
+const MAX_STORED_AMOUNT = new Prisma.Decimal('9999999999999.99');
+const LINE_AMOUNT_FIELDS = ['subtotal', 'discountAmount', 'totalAmount', 'taxBase', 'taxAmount', 'withholdingTaxAmount'] as const;
+
+/**
+ * Quantity x price can exceed what the amount columns store (the DTO limits each field, not the product). Reject it with a
+ * clear message instead of letting the insert fail with a 500. Checks every amount of each line and the document totals.
+ */
+export function assertAmountsFit(lines: LineCreate[]): void {
+  const tooLarge = (v: unknown) => v !== undefined && v !== null && new Prisma.Decimal(v as Prisma.Decimal.Value).abs().gt(MAX_STORED_AMOUNT);
+  const totals = totalsOf(lines as Parameters<typeof totalsOf>[0]);
+  const lineTooLarge = lines.some((l) => LINE_AMOUNT_FIELDS.some((k) => tooLarge((l as Record<string, unknown>)[k])));
+  if (lineTooLarge || Object.values(totals).some(tooLarge)) {
+    throw new BadRequestException('The amount of this document is too large. A line or the document total cannot exceed Rp 9.999.999.999.999,99.');
+  }
+}
+
 @Injectable()
 export class InvoicesService {
   constructor(
@@ -69,12 +88,15 @@ export class InvoicesService {
   // -------------------------------------------------------------
 
   async create(actor: InvoicingActor, dto: CreateInvoiceDto): Promise<InvoiceDetailDto> {
+    if (dto.invoiceDate) documentDateOf(dto.invoiceDate, 'invoice date');
+    if (dto.dueDate) documentDateOf(dto.dueDate, 'due date');
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
     const partner = await this.resolvePartner(actor, dto.partnerId, dto.documentType === 'CUSTOMER_INVOICE' ? 'CUSTOMER' : 'VENDOR');
     const vendorReference = dto.documentType === 'VENDOR_BILL' ? dto.vendorReference?.trim() || null : null;
     if (vendorReference) await this.assertUniqueVendorReference(this.prisma, actor, partner.id, vendorReference);
     await assertOwned(this.prisma, actor, { paymentTerm: [dto.paymentTermId] });
     const lines = await this.buildManualLines(actor, dto.lines, DOCUMENT_TYPES[dto.documentType].side);
+    assertAmountsFit(lines);
 
     let dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
     if (!dueDate && dto.paymentTermId) {
@@ -100,27 +122,34 @@ export class InvoicesService {
       throw new BadRequestException('The due date cannot be before the invoice date');
     }
 
-    const created = await this.prisma.invoice.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        documentType: dto.documentType,
-        ...partnerSnapshot(partner),
-        vendorReference,
-        paymentTermId: dto.paymentTermId || null,
-        invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : jakartaDay(),
-        dueDate,
-        notes: dto.notes?.trim() || null,
-        ...totalsOf(lines),
-        createdById: actor.userId,
-        lines: { create: lines },
-      },
-    });
+    const created = await this.prisma.$transaction(async (tx) => {
+      await assertActiveContactLocked(tx, actor.tenantId, actor.companyId, partner.id, 'Partner not found, inactive, or belongs to another company');
+      // The check above is a quick answer; this one is the guard: parallel requests with the same reference queue on the lock
+      if (vendorReference) await this.lockAndCheckVendorReference(tx, actor, partner.id, vendorReference);
+      return tx.invoice.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          documentType: dto.documentType,
+          ...partnerSnapshot(partner),
+          vendorReference,
+          paymentTermId: dto.paymentTermId || null,
+          invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : jakartaDay(),
+          dueDate,
+          notes: dto.notes?.trim() || null,
+          ...totalsOf(lines),
+          createdById: actor.userId,
+          lines: { create: lines },
+        },
+      });
+    }, TX_OPTIONS);
     await this.log(actor, 'invoicing.document.created', created.id, { documentType: dto.documentType, totalAmount: created.totalAmount.toFixed(2) });
     return this.get(actor, created.id);
   }
 
   async update(actor: InvoicingActor, id: string, dto: UpdateInvoiceDto): Promise<InvoiceDetailDto> {
+    if (dto.invoiceDate) documentDateOf(dto.invoiceDate, 'invoice date');
+    if (dto.dueDate) documentDateOf(dto.dueDate, 'due date');
     const existing = await this.prisma.invoice.findFirst({
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
       include: { lines: { orderBy: { sequence: 'asc' } } },
@@ -143,6 +172,7 @@ export class InvoicesService {
     let lines: LineCreate[] | undefined;
     if (dto.lines) {
       lines = isLinked ? await this.applyLinkedLineEdits(actor, existing.lines, dto.lines, meta.side) : await this.buildManualLines(actor, dto.lines, meta.side);
+      assertAmountsFit(lines);
     }
 
     let dueDate = dto.dueDate !== undefined ? (dto.dueDate ? new Date(dto.dueDate) : null) : undefined;
@@ -173,6 +203,10 @@ export class InvoicesService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      if (partner) {
+        await assertActiveContactLocked(tx, actor.tenantId, actor.companyId, partner.id, 'Partner not found, inactive, or belongs to another company');
+      }
+      if (vendorReference) await this.lockAndCheckVendorReference(tx, actor, partner?.id ?? existing.partnerId, vendorReference, id);
       const res = await tx.invoice.updateMany({
         where: { id, companyId: actor.companyId, version: dto.version, status: 'DRAFT' },
         data: {
@@ -297,6 +331,7 @@ export class InvoicesService {
       const settledByDownPayment = inv.totalAmount.isZero() && !meta.isCreditNote && !inv.isDownPayment && inv.lines.some((l) => l.lineKind === 'DOWN_PAYMENT_DEDUCTION') && inv.lines.some((l) => l.lineKind === 'PRODUCT');
       if (!inv.totalAmount.gt(0) && !settledByDownPayment) throw new BadRequestException('The document total must be greater than 0 to post it');
 
+      await assertActiveContactLocked(tx, actor.tenantId, actor.companyId, inv.partnerId, 'The document partner is inactive or not found');
       const partner = await tx.contact.findFirst({
         where: { id: inv.partnerId, companyId: actor.companyId, isActive: true },
         select: { id: true, taxIdType: true, taxIdNumber: true, nitku: true },
@@ -406,7 +441,7 @@ export class InvoicesService {
           where: { invoiceId: id },
           reason,
           createdById: actor.userId,
-          date: new Date(),
+          date: jakartaDay(),
         });
 
         // A certificate that was already settled or reported to the tax office stays: cancel it there first
@@ -444,7 +479,18 @@ export class InvoicesService {
 
   /** Draft credit note copying the original lines. Idempotent while a draft exists. */
   async createCreditNote(actor: InvoicingActor, originalId: string): Promise<{ invoice: InvoiceRef; created: boolean }> {
-    const original = await this.prisma.invoice.findFirst({
+    // The original is locked while the draft is looked up and created: parallel requests (a double click) queue here and the
+    // later ones find the draft the first one made, instead of each creating its own
+    const result = await this.prisma.$transaction(async (tx) => {
+      if ((await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, [originalId])) === 0) throw new NotFoundException('Origin document not found');
+      return this.createCreditNoteIn(tx, actor, originalId);
+    }, TX_OPTIONS);
+    if (result.created) await this.log(actor, 'invoicing.credit_note.created', result.invoice.id, { originalId });
+    return result;
+  }
+
+  private async createCreditNoteIn(tx: Prisma.TransactionClient, actor: InvoicingActor, originalId: string): Promise<{ invoice: InvoiceRef; created: boolean }> {
+    const original = await tx.invoice.findFirst({
       where: { id: originalId, tenantId: actor.tenantId, companyId: actor.companyId },
       include: { lines: { orderBy: { sequence: 'asc' } } },
     });
@@ -452,15 +498,15 @@ export class InvoicesService {
     if (original.status !== 'POSTED') throw new BadRequestException('A credit note can only be created for a posted document');
     if (DOCUMENT_TYPES[original.documentType].isCreditNote) throw new BadRequestException('A credit note cannot be created from a credit note');
 
-    const draft = await this.prisma.invoice.findFirst({ where: { reversedInvoiceId: originalId, status: 'DRAFT' }, select: invoiceRefSelect });
+    const draft = await tx.invoice.findFirst({ where: { reversedInvoiceId: originalId, status: 'DRAFT' }, select: invoiceRefSelect });
     if (draft) return { invoice: toRef(draft), created: false };
 
-    const credited = await this.prisma.invoice.aggregate({ where: { reversedInvoiceId: originalId, status: 'POSTED' }, _sum: { totalAmount: true } });
+    const credited = await tx.invoice.aggregate({ where: { reversedInvoiceId: originalId, status: 'POSTED' }, _sum: { totalAmount: true } });
     if ((credited._sum.totalAmount ?? ZERO).gte(original.totalAmount)) {
       throw new BadRequestException('The full amount of this document is already credited');
     }
     if (original.isDownPayment && original.documentType === 'CUSTOMER_INVOICE') {
-      const left = original.totalAmount.sub(credited._sum.totalAmount ?? ZERO).sub(await this.quantities.deductedAmount(this.prisma, originalId));
+      const left = original.totalAmount.sub(credited._sum.totalAmount ?? ZERO).sub(await this.quantities.deductedAmount(tx, originalId));
       if (!left.gt(0)) throw new BadRequestException('This down payment was already deducted on a final invoice: credit that invoice instead');
     }
 
@@ -502,7 +548,7 @@ export class InvoicesService {
       withholdingTaxAmount: l.withholdingTaxAmount,
       analyticDistribution: l.analyticDistribution ?? Prisma.DbNull,
     }));
-    const created = await this.prisma.invoice.create({
+    const created = await tx.invoice.create({
       data: {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
@@ -525,7 +571,6 @@ export class InvoicesService {
       },
       select: invoiceRefSelect,
     });
-    await this.log(actor, 'invoicing.credit_note.created', created.id, { originalId });
     return { invoice: toRef(created), created: true };
   }
 
@@ -551,6 +596,15 @@ export class InvoicesService {
       taxIdNumber: contact.taxIdNumber,
       nitku: contact.nitku,
     };
+  }
+
+  /**
+   * A vendor reference is unique per vendor, but the database holds no unique index for it (it is case-insensitive and does not
+   * count cancelled bills). The check and the write therefore run under a transaction lock keyed by vendor and reference.
+   */
+  private async lockAndCheckVendorReference(tx: Prisma.TransactionClient, actor: InvoicingActor, partnerId: string, reference: string, excludeId?: string) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`vendor-ref:${actor.companyId}:${partnerId}:${reference.toLowerCase()}`}))`;
+    await this.assertUniqueVendorReference(tx, actor, partnerId, reference, excludeId);
   }
 
   /** Duplicate vendor references are blocked per vendor within the company (cancelled bills excluded). */

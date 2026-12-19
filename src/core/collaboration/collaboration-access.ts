@@ -15,6 +15,8 @@ const READ_PERMISSION_BY_DOCUMENT_TYPE: Record<string, string> = {
   FOLLOW_UP: 'accounting.read',
   POS_RECEIPT: 'pos.read',
   PAYMENT_RECEIPT: 'invoicing.payments.read',
+  PROJECT: 'projects.read',
+  PROJECT_TASK: 'projects.read',
 };
 
 /** An actor without `permissions` is an internal caller (a service tracking changes), not a request: not restricted. */

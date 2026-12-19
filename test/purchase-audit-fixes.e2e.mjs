@@ -43,6 +43,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     rules: [],
     prices: [],
     prevSettings: null,
+    prevIsPkp: false,
   };
   const A = () => ({ token: ctx.token });
 
@@ -91,6 +92,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
       const vendorIds = [ctx.vendor1, ctx.vendor2].filter(Boolean);
       if (vendorIds.length) await prisma.contact.deleteMany({ where: { id: { in: vendorIds } } });
       if (ctx.companyId) {
+        await prisma.company.update({ where: { id: ctx.companyId }, data: { isPkp: ctx.prevIsPkp } });
         if (ctx.prevSettings) {
           await prisma.purchaseSettings.update({
             where: { companyId: ctx.companyId },
@@ -124,6 +126,9 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     }
     const pcs = await prisma.uom.findFirstOrThrow({ where: { tenantId: ctx.tenantId, symbol: 'pcs' } });
     ctx.pcsId = pcs.id;
+    const co = await prisma.company.findUniqueOrThrow({ where: { id: ctx.companyId }, select: { isPkp: true } });
+    ctx.prevIsPkp = co.isPkp;
+    if (!co.isPkp) await prisma.company.update({ where: { id: ctx.companyId }, data: { isPkp: true } });
     ctx.prevSettings = await prisma.purchaseSettings.findUnique({ where: { companyId: ctx.companyId } });
     await api('PUT', '/purchase/settings', { ...A(), body: { doubleValidation: false, doubleValidationAmount: 20000000, lockConfirmedOrders: false } });
 

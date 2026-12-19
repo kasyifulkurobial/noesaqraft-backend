@@ -500,6 +500,9 @@ export class UomService {
     } catch {
       throw new BadRequestException('Invalid quantity.');
     }
+    if (!inputQty.isFinite() || inputQty.abs().gt('999999999999999')) {
+      throw new BadRequestException('Quantity is out of range.');
+    }
 
     const fromFactor = new Prisma.Decimal(fromUom.conversionFactor);
     const toFactor = new Prisma.Decimal(toUom.conversionFactor);

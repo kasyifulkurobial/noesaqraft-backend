@@ -10,6 +10,7 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { endOfLocalDay, jakartaDay, startOfLocalDay } from '../../common/date-range';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { OPERATION_SEQUENCE, fromBaseQuantity } from './inventory.constants';
 import { QueryMovementsDto, QueryOperationsDto } from './dto/inventory.dto';
 import { scheduleBucketRange, startOfDay } from './operation-dashboard';
@@ -84,12 +85,8 @@ export class StockOperationsRepository {
       ? `OP_${customPrefix.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 45).toUpperCase()}`
       : sequenceType;
     const year = jakartaDay().getUTCFullYear();
-    const seq = await tx.companyDocumentSequence.upsert({
-      where: { companyId_type_year: { companyId, type: effectiveSeqType, year } },
-      create: { tenantId, companyId, type: effectiveSeqType, year, lastNumber: 1 },
-      update: { lastNumber: { increment: 1 } },
-    });
-    return `${prefix}/${year}/${String(seq.lastNumber).padStart(6, '0')}`;
+    const lastNumber = await nextCompanySequence(tx, tenantId, companyId, effectiveSeqType, year);
+    return `${prefix}/${year}/${String(lastNumber).padStart(6, '0')}`;
   }
 
   async findDetail(db: Db, tenantId: string, companyId: string, id: string): Promise<StockOperationDetailDto | null> {

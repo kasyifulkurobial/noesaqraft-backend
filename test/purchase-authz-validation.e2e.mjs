@@ -196,4 +196,62 @@ test('Purchase: mass-action permissions and input limits', async (t) => {
     const broken = await api('POST', '/purchase/orders', { token: ctx.admin.token, raw: '{"vendorId": ' });
     assert.equal(broken.status, 400);
   });
+
+  await t.test('6. invalid query UUIDs/PDF types return 400 and confirm checks version', async () => {
+    for (const url of [
+      '/purchase/orders?vendorId=not-a-uuid',
+      '/purchase/pricelists?vendorId=not-a-uuid',
+      '/purchase/pricelists?productId=not-a-uuid',
+      '/purchase/pricelists/suggest?vendorId=not-a-uuid&productId=also-bad',
+    ]) {
+      const r = await api('GET', url, { token: ctx.admin.token });
+      assert.equal(r.status, 400, `${url}: HTTP ${r.status}`);
+    }
+
+    const po = await mk(ctx.admin);
+    assert.equal(po.status, 201);
+    const badPdf = await api('GET', `/purchase/orders/${po.data.id}/pdf?type=xyz`, { token: ctx.admin.token });
+    assert.equal(badPdf.status, 400);
+
+    const edited = await api('PUT', `/purchase/orders/${po.data.id}`, { token: ctx.admin.token, body: { lines: [line({ unitPrice: 1200 })] } });
+    assert.equal(edited.status, 200);
+    assert.ok(edited.data.version > po.data.version);
+
+    const staleConfirm = await api('POST', `/purchase/orders/${po.data.id}/confirm`, { token: ctx.admin.token, body: { version: po.data.version } });
+    assert.equal(staleConfirm.status, 409, `stale confirm must fail 409: HTTP ${staleConfirm.status}`);
+
+    const freshConfirm = await api('POST', `/purchase/orders/${po.data.id}/confirm`, { token: ctx.admin.token, body: { version: edited.data.version } });
+    assert.ok(freshConfirm.status >= 200 && freshConfirm.status < 300, `fresh confirm failed: HTTP ${freshConfirm.status}`);
+  });
+
+  await t.test('7. parallel PO confirms for the same product do not create duplicate auto-vendor prices', async () => {
+    const p2 = await prisma.product.create({ data: { tenantId: ctx.tenantId, companyId: ctx.companyId, name: `AutoPriceRace ${TAG}`, internalReference: `APR-${TAG}`, productType: 'GOODS', baseUomId: ctx.pcsId, salePrice: 20000, purchasePrice: 9000, canBePurchased: true } });
+    try {
+      const mkRacePo = () => api('POST', '/purchase/orders', { token: ctx.admin.token, body: { vendorId: ctx.vendor, orderDate: new Date().toISOString(), lines: [{ productId: p2.id, quantity: 1, uomId: ctx.pcsId, unitPrice: 9000 }] } });
+      const created = await Promise.all([mkRacePo(), mkRacePo(), mkRacePo()]);
+      assert.ok(created.every((r) => r.status === 201), created.map((r) => r.status).join(','));
+      assert.equal(new Set(created.map((r) => r.data.documentNumber)).size, 3, 'all 3 POs got unique numbers');
+
+      const confirmed = await Promise.all(created.map((r) => api('POST', `/purchase/orders/${r.data.id}/confirm`, { token: ctx.admin.token, body: { version: r.data.version } })));
+      assert.ok(confirmed.every((r) => r.status < 500), confirmed.map((r) => r.status).join(','));
+      assert.equal(confirmed.filter((r) => r.status >= 200 && r.status < 300).length, 3);
+      const count = await prisma.vendorProductPrice.count({ where: { tenantId: ctx.tenantId, companyId: ctx.companyId, vendorId: ctx.vendor, productId: p2.id } });
+      assert.equal(count, 1, `concurrent PO confirms created ${count} auto-vendor prices instead of 1`);
+    } finally {
+      const relOps = await prisma.stockOperation.findMany({ where: { lines: { some: { productId: p2.id } } }, select: { id: true } });
+      const opIds = relOps.map((o) => o.id);
+      if (opIds.length) {
+        await prisma.stockReservation.deleteMany({ where: { operationLine: { operationId: { in: opIds } } } });
+        await prisma.stockMovement.deleteMany({ where: { operationId: { in: opIds } } });
+        await prisma.stockOperationLine.deleteMany({ where: { operationId: { in: opIds } } });
+        await prisma.stockOperation.deleteMany({ where: { id: { in: opIds } } });
+      }
+      const orders = await prisma.purchaseOrder.findMany({ where: { lines: { some: { productId: p2.id } } }, select: { id: true } });
+      const orderIds = orders.map((o) => o.id);
+      await prisma.purchaseOrderLine.deleteMany({ where: { purchaseOrderId: { in: orderIds } } });
+      await prisma.purchaseOrder.deleteMany({ where: { id: { in: orderIds } } });
+      await prisma.vendorProductPrice.deleteMany({ where: { productId: p2.id } });
+      await prisma.product.deleteMany({ where: { id: p2.id } });
+    }
+  });
 });

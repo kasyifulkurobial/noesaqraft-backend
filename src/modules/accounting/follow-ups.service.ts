@@ -147,53 +147,64 @@ export class FollowUpsService {
     const level = dto.levelId ? levels.find((l) => l.id === dto.levelId) : levels.find((l) => l.id === row.suggestedLevel?.id);
     if (!level) throw new BadRequestException(dto.levelId ? 'Follow-up level not found' : 'No follow-up level applies yet: the oldest invoice is not overdue long enough');
     if (!level.isActive) throw new BadRequestException('This follow-up level is inactive');
-    if (!dto.sendAgain) {
-      const recent = await this.prisma.dunningLog.findFirst({
-        where: { tenantId: actor.tenantId, companyId: actor.companyId, partnerId, levelId: level.id, sentAt: { gte: new Date(Date.now() - 7 * 86_400_000) } },
-        orderBy: { sentAt: 'desc' },
-        select: { sentAt: true },
+    const { fill, letter } = await this.compose(actor, row, level);
+    const byEmail = !dto.recordOnly;
+    if (byEmail && !row.email) throw new BadRequestException('The customer has no email address. Add one, or record the reminder without sending.');
+
+    // The reminder is claimed (logged) before the email goes out: the "already sent" check and the log row are written together
+    // under a lock per customer and level, so two clicks at once cannot both pass the check and send twice. Nothing holds the
+    // transaction while the email is sent.
+    const log = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`dunning:${actor.companyId}:${partnerId}:${level.id}`}))`;
+      if (!dto.sendAgain) {
+        const recent = await tx.dunningLog.findFirst({
+          where: { tenantId: actor.tenantId, companyId: actor.companyId, partnerId, levelId: level.id, sentAt: { gte: new Date(Date.now() - 7 * DAY_MS) } },
+          orderBy: { sentAt: 'desc' },
+          select: { sentAt: true },
+        });
+        if (recent) {
+          throw new BadRequestException(`The "${level.name}" reminder was already sent to this customer on ${recent.sentAt.toISOString().slice(0, 10)}. Wait, choose the next level, or send it again on purpose.`);
+        }
+      }
+      return tx.dunningLog.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          partnerId,
+          levelId: level.id,
+          levelName: level.name,
+          overdueAmount: new Prisma.Decimal(row.overdueAmount),
+          invoiceCount: row.invoiceCount,
+          invoiceNumbers: row.invoices.map((i) => i.documentNumber).join(', ').slice(0, 2000),
+          channel: byEmail ? 'EMAIL' : 'MANUAL',
+          recipientEmail: byEmail ? row.email : null,
+          createdById: actor.userId,
+        },
       });
-      if (recent) {
-        throw new BadRequestException(`The "${level.name}" reminder was already sent to this customer on ${recent.sentAt.toISOString().slice(0, 10)}. Wait, choose the next level, or send it again on purpose.`);
+    });
+    const channel = log.channel as 'EMAIL' | 'MANUAL';
+
+    if (byEmail) {
+      try {
+        await this.mail.sendDocumentEmail(
+          { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId },
+          {
+            recipientEmail: row.email!,
+            recipientName: row.partnerName,
+            subject: fill(level.subject),
+            bodyText: fill(level.body),
+            documentType: 'FOLLOW_UP',
+            documentId: partnerId,
+            documentNumber: `FU-L${level.sequence}`,
+            attachment: { buffer: letter, filename: letterName(level.sequence, row.partnerName) },
+          },
+        );
+      } catch (err) {
+        // The email did not go out: the claim is released so that the reminder can be sent again
+        await this.prisma.dunningLog.delete({ where: { id: log.id } }).catch(() => undefined);
+        throw err;
       }
     }
-
-    const { fill, letter } = await this.compose(actor, row, level);
-
-    let channel: 'EMAIL' | 'MANUAL' = 'MANUAL';
-    if (!dto.recordOnly) {
-      if (!row.email) throw new BadRequestException('The customer has no email address. Add one, or record the reminder without sending.');
-      await this.mail.sendDocumentEmail(
-        { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId },
-        {
-          recipientEmail: row.email,
-          recipientName: row.partnerName,
-          subject: fill(level.subject),
-          bodyText: fill(level.body),
-          documentType: 'FOLLOW_UP',
-          documentId: partnerId,
-          documentNumber: `FU-L${level.sequence}`,
-          attachment: { buffer: letter, filename: letterName(level.sequence, row.partnerName) },
-        },
-      );
-      channel = 'EMAIL';
-    }
-
-    const log = await this.prisma.dunningLog.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        partnerId,
-        levelId: level.id,
-        levelName: level.name,
-        overdueAmount: new Prisma.Decimal(row.overdueAmount),
-        invoiceCount: row.invoiceCount,
-        invoiceNumbers: row.invoices.map((i) => i.documentNumber).join(', ').slice(0, 2000),
-        channel,
-        recipientEmail: channel === 'EMAIL' ? row.email : null,
-        createdById: actor.userId,
-      },
-    });
     await this.audit.log({
       tenantId: actor.tenantId,
       companyId: actor.companyId,

@@ -228,6 +228,10 @@ export class ContactsRepository {
       if (guard) {
         // Parent changes of one company are serialised: two updates (A under B, B under A) can no longer both pass the cycle check
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`contact-parent:${tenantId}:${companyId}`}))`;
+      }
+      // Lock the contact row so concurrent updates to its primary address or bank accounts cannot see stale primary state
+      await tx.$queryRaw`SELECT "id" FROM "mod_contacts" WHERE "id" = ${id} AND "tenantId" = ${tenantId} AND "companyId" = ${companyId} FOR UPDATE`;
+      if (guard) {
         await guard(tx);
       }
       const updateData: Prisma.ContactUpdateInput = {

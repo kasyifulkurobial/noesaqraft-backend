@@ -280,31 +280,42 @@ export class WarehousesService {
     if (!existing) throw new NotFoundException('Stock location not found');
     if (existing.isSystem) throw new BadRequestException('System locations cannot be changed');
 
-    if (dto.parentId !== undefined && dto.parentId !== existing.parentId) {
-      if (dto.parentId) {
-        if (dto.parentId === id) throw new BadRequestException('A location cannot be its own parent');
-        const parent = await this.prisma.stockLocation.findFirst({ where: { id: dto.parentId, tenantId, companyId } });
-        this.assertValidParent(parent, existing.warehouseId);
-        await this.assertNoCycle(companyId, id, dto.parentId);
+    const storageCategoryId =
+      dto.storageCategoryId !== undefined
+        ? existing.type === 'INTERNAL'
+          ? await this.checkedStorageCategory(tenantId, companyId, dto.storageCategoryId)
+          : null
+        : undefined;
+
+    await this.prisma.$transaction(async (tx) => {
+      if (dto.parentId !== undefined && dto.parentId !== existing.parentId) {
+        // Parent changes within a company are serialized so two concurrent updates (A under B, B under A) cannot both pass cycle detection
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`location-parent:${companyId}`}))`;
+        if (dto.parentId) {
+          if (dto.parentId === id) throw new BadRequestException('A location cannot be its own parent');
+          const parent = await tx.stockLocation.findFirst({ where: { id: dto.parentId, tenantId, companyId } });
+          this.assertValidParent(parent, existing.warehouseId);
+          await this.assertNoCycle(companyId, id, dto.parentId, tx);
+        }
       }
-    }
 
-    if (dto.isActive === false && existing.isActive) {
-      const isDefault = await this.prisma.warehouse.findFirst({ where: { stockLocationId: id } });
-      if (isDefault) throw new BadRequestException('The main stock location of a warehouse cannot be archived');
-      const activeChildren = await this.prisma.stockLocation.count({ where: { parentId: id, isActive: true } });
-      if (activeChildren > 0) throw new BadRequestException('Archive the sub-locations first');
-      await this.assertLocationsCanBeArchived(companyId, [id], `Location "${existing.code}"`);
-    }
+      if (dto.isActive === false && existing.isActive) {
+        const isDefault = await tx.warehouse.findFirst({ where: { stockLocationId: id } });
+        if (isDefault) throw new BadRequestException('The main stock location of a warehouse cannot be archived');
+        const activeChildren = await tx.stockLocation.count({ where: { parentId: id, isActive: true } });
+        if (activeChildren > 0) throw new BadRequestException('Archive the sub-locations first');
+        await this.assertLocationsCanBeArchived(companyId, [id], `Location "${existing.code}"`, tx);
+      }
 
-    await this.prisma.stockLocation.update({
-      where: { id },
-      data: {
-        name: dto.name?.trim(),
-        parentId: dto.parentId,
-        isActive: dto.isActive,
-        ...(dto.storageCategoryId !== undefined ? { storageCategoryId: existing.type === 'INTERNAL' ? await this.checkedStorageCategory(tenantId, companyId, dto.storageCategoryId) : null } : {}),
-      },
+      await tx.stockLocation.update({
+        where: { id },
+        data: {
+          name: dto.name?.trim(),
+          parentId: dto.parentId,
+          isActive: dto.isActive,
+          ...(storageCategoryId !== undefined ? { storageCategoryId } : {}),
+        },
+      });
     });
     await this.audit.log({
       tenantId, companyId, userId, action: 'inventory.location.updated', entity: 'StockLocation', entityId: id,
@@ -495,7 +506,7 @@ export class WarehousesService {
     }
   }
 
-  private async assertNoCycle(companyId: string, locationId: string, newParentId: string): Promise<void> {
+  private async assertNoCycle(companyId: string, locationId: string, newParentId: string, db: Db = this.prisma): Promise<void> {
     let cursor: string | null = newParentId;
     const visited = new Set<string>();
     while (cursor) {
@@ -504,7 +515,7 @@ export class WarehousesService {
       }
       if (visited.has(cursor)) break;
       visited.add(cursor);
-      const next: { parentId: string | null } | null = await this.prisma.stockLocation.findFirst({
+      const next: { parentId: string | null } | null = await db.stockLocation.findFirst({
         where: { id: cursor, companyId },
         select: { parentId: true },
       });
@@ -512,12 +523,12 @@ export class WarehousesService {
     }
   }
 
-  private async assertLocationsCanBeArchived(companyId: string, locationIds: string[], label: string): Promise<void> {
+  private async assertLocationsCanBeArchived(companyId: string, locationIds: string[], label: string, db: Db = this.prisma): Promise<void> {
     if (locationIds.length === 0) return;
-    if (await this.ledger.hasStockOrReservations(this.prisma, companyId, locationIds)) {
+    if (await this.ledger.hasStockOrReservations(db, companyId, locationIds)) {
       throw new BadRequestException(`${label} still has stock or active reservations. Move or adjust the stock first.`);
     }
-    const openOps = await this.prisma.stockOperation.count({
+    const openOps = await db.stockOperation.count({
       where: {
         companyId,
         status: { in: ['DRAFT', 'READY'] },

@@ -1,4 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { documentDateOf } from '../../common/document-date';
+import { jakartaDay } from '../../common/date-range';
 import { Prisma } from '@prisma/client';
 import type { ManualEntryDetailDto, ManualEntryListItemDto, PageResult } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -96,7 +98,7 @@ export class EntriesService {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
         journalId: dto.journalId,
-        date: new Date(dto.date.slice(0, 10)),
+        date: documentDateOf(dto.date.slice(0, 10), 'entry date'),
         reference: dto.reference.trim(),
         createdById: actor.userId,
         lines: { create: lines },
@@ -115,7 +117,7 @@ export class EntriesService {
     await this.prisma.$transaction(async (tx) => {
       const res = await tx.manualEntry.updateMany({
         where: { id, version: dto.version, status: 'DRAFT' },
-        data: { journalId: dto.journalId, date: dto.date ? new Date(dto.date.slice(0, 10)) : undefined, reference: dto.reference?.trim(), version: { increment: 1 } },
+        data: { journalId: dto.journalId, date: dto.date ? documentDateOf(dto.date.slice(0, 10), 'entry date') : undefined, reference: dto.reference?.trim(), version: { increment: 1 } },
       });
       if (res.count === 0) throw new ConflictException(CONCURRENCY);
       if (lines) {
@@ -159,7 +161,7 @@ export class EntriesService {
   async reverse(actor: AccountingActor, id: string, dto: ReverseEntryDto): Promise<ManualEntryDetailDto> {
     const reason = dto.reason.trim();
     // The mirror is dated today unless a date is given; LedgerService.post applies the lock dates and closed periods to it
-    const reversalDate = dto.date ? new Date(dto.date.slice(0, 10)) : new Date();
+    const reversalDate = dto.date ? documentDateOf(dto.date.slice(0, 10), 'reversal date') : jakartaDay();
     await this.prisma.$transaction(async (tx) => {
       const e = await this.lock(tx, actor, id);
       if (e.status !== 'POSTED' || !e.journalEntryId) throw new ConflictException('Only POSTED journal entries can be reversed');
@@ -215,7 +217,7 @@ export class EntriesService {
     // The journal may have been archived or changed since: the copy follows the same rules as a new entry
     await this.assertJournal(actor, src.journalId);
     const lines = await this.buildLines(actor, src.lines.map((l) => ({ accountId: l.accountId, partnerId: l.partnerId, label: l.label, debit: Number(l.debit), credit: Number(l.credit), analyticDistribution: readDistribution(l.analyticDistribution) })));
-    const today = new Date(new Date().toISOString().slice(0, 10));
+    const today = jakartaDay();
     const copy = await this.prisma.manualEntry.create({
       data: { tenantId: actor.tenantId, companyId: actor.companyId, journalId: src.journalId, date: today, reference: src.reference.slice(0, 255), createdById: actor.userId, lines: { create: lines } },
     });

@@ -16,7 +16,16 @@ if (!/_test\b|_test\?/.test(process.env.DATABASE_URL || '')) {
 }
 const prisma = new PrismaClient();
 const TAG = Date.now().toString(36).slice(-5).toUpperCase();
-const Y = 2100 + Math.floor(Date.now() / 1000) % 800; // isolated reporting year for this run
+// Isolated reporting year for this run. Document dates are accepted from 2000 to 2100 and the other suites keep to 2031-2038, so the
+// pool is 2040-2099; a year that an earlier run already used (its entries and periods stay) is skipped, so the report totals are exact.
+const FROM_YEAR = 2040;
+const takenYears = new Set([
+  ...(await prisma.journalEntry.findMany({ where: { date: { gte: new Date(`${FROM_YEAR}-01-01`) } }, select: { date: true } })).map((e) => e.date.getUTCFullYear()),
+  ...(await prisma.accountingPeriod.findMany({ where: { startDate: { gte: new Date(`${FROM_YEAR}-01-01`) } }, select: { startDate: true } })).map((p) => p.startDate.getUTCFullYear()),
+]);
+const freeYears = Array.from({ length: 60 }, (_, i) => FROM_YEAR + i).filter((y) => !takenYears.has(y));
+if (freeYears.length === 0) throw new Error('accounting.e2e.mjs: every reporting year 2040-2099 is used in this test database. Rebuild it (see apps/api/test/_baseline.mjs).');
+const Y = freeYears[Math.floor(Date.now() / 1000) % freeYears.length];
 const CODE = () => `8${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
 
 async function api(method, path, { token, body } = {}) {

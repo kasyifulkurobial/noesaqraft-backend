@@ -30,15 +30,21 @@ const msg = (r) => JSON.stringify(r.data?.message ?? r.data?.error?.message ?? r
 const rand = (n) => Array.from({ length: n }, () => Math.random().toString(36)[2]).join('');
 
 test('Nusa ERP — Products audit: input limits, UoM factor, races', async (t) => {
-  const fx = { products: [], cats: [], uoms: [], uomCats: [] };
+  const fx = { products: [], cats: [], uoms: [], uomCats: [], templates: [], attrs: [] };
   let A, T, HQ, pcs, uomCat, baseUom;
 
   t.after(async () => {
     try {
+      await prisma.productVariantValue.deleteMany({ where: { product: { OR: [{ id: { in: fx.products } }, { templateId: { in: fx.templates } }] } } });
       await prisma.productPackaging.deleteMany({ where: { productId: { in: fx.products } } });
-      await prisma.product.deleteMany({ where: { id: { in: fx.products } } });
+      await prisma.product.deleteMany({ where: { OR: [{ id: { in: fx.products } }, { templateId: { in: fx.templates } }] } });
+      await prisma.productTemplateAttribute.deleteMany({ where: { templateId: { in: fx.templates } } });
+      await prisma.productTemplate.deleteMany({ where: { id: { in: fx.templates } } });
+      await prisma.productAttributeValue.deleteMany({ where: { attributeId: { in: fx.attrs } } });
+      await prisma.productAttribute.deleteMany({ where: { id: { in: fx.attrs } } });
       await prisma.uom.deleteMany({ where: { OR: [{ id: { in: fx.uoms } }, { name: { contains: TAG } }] } });
       await prisma.uomCategory.deleteMany({ where: { OR: [{ id: { in: fx.uomCats } }, { name: { contains: TAG } }] } });
+      await prisma.productCategory.updateMany({ where: { OR: [{ id: { in: fx.cats } }, { name: { contains: TAG } }] }, data: { parentId: null } });
       await prisma.productCategory.deleteMany({ where: { OR: [{ id: { in: fx.cats } }, { name: { contains: TAG } }] } });
     } catch (e) {
       console.error('cleanup failed', e.message);
@@ -266,5 +272,86 @@ test('Nusa ERP — Products audit: input limits, UoM factor, races', async (t) =
     const packs = await race('packaging name', 6, () => api('POST', `/products/${owner.data.id}/packagings`, { ...A, body: { name: `RacePack ${TAG}`, quantity: 4 } }));
     assert.equal(packs.filter((r) => r.status === 201).length, 1);
     assert.ok(packs.filter((r) => r.status !== 201).every((r) => r.status === 409), packs.map((r) => r.status).join(','));
+  });
+
+  await t.test('P9. duplicate 255-char name, variant bounds/overflow, and archived category on updateTemplate', async () => {
+    const longSrc = await mkProduct('L255', { name: `${'A'.repeat(250)} ${TAG}`.slice(0, 255) });
+    ok(longSrc, 'create 255-char product');
+    assert.equal(longSrc.data.name.length, 255);
+    const dup = await api('POST', `/products/${longSrc.data.id}/duplicate`, A);
+    assert.equal(dup.status, 201, `duplicate 255-char failed: ${msg(dup)}`);
+    fx.products.push(dup.data.id);
+    assert.ok(dup.data.name.length <= 255 && dup.data.name.endsWith('(Copy)'));
+
+    const badAttr = await api('POST', '/product-variants/attributes', { ...A, body: { name: `BadSeq ${TAG}`, sequence: 1e12, values: [{ name: 'V1', code: 'V1', priceExtra: 0 }] } });
+    assert.equal(badAttr.status, 400);
+    const badExtra = await api('POST', '/product-variants/attributes', { ...A, body: { name: `BadNeg ${TAG}`, values: [{ name: 'V1', code: 'V1', priceExtra: -1e20 }] } });
+    assert.equal(badExtra.status, 400);
+
+    const attr = await api('POST', '/product-variants/attributes', { ...A, body: { name: `LongAttr ${TAG}`, values: [{ name: 'V'.repeat(60), code: 'VAL60', priceExtra: 100 }] } });
+    assert.equal(attr.status, 201, msg(attr));
+    const createdAttr = attr.data.find((a) => a.name === `LongAttr ${TAG}`);
+    fx.attrs.push(createdAttr.id);
+
+    const tpl = await api('POST', '/product-variants/templates', {
+      ...A,
+      body: {
+        name: `T${TAG}${'X'.repeat(190)}`.slice(0, 200),
+        skuPrefix: `LT${TAG}`.slice(0, 20),
+        productType: 'GOODS',
+        baseUomId: pcs,
+        salePrice: 9999999999999.99,
+        purchasePrice: 1000,
+        attributeIds: [createdAttr.id],
+      },
+    });
+    assert.equal(tpl.status, 201, msg(tpl));
+    fx.templates.push(tpl.data.id);
+
+    const overPrice = await api('POST', `/product-variants/templates/${tpl.data.id}/variants`, {
+      ...A,
+      body: { selections: [{ attributeId: createdAttr.id, valueIds: [createdAttr.values[0].id] }] },
+    });
+    assert.equal(overPrice.status, 400, `price overflow should be 400: ${overPrice.status} ${msg(overPrice)}`);
+
+    const archCat = await api('POST', '/product-categories', { ...A, body: { name: `ArchCat ${TAG}` } });
+    ok(archCat, 'create cat');
+    fx.cats.push(archCat.data.id);
+    await api('PATCH', `/product-categories/${archCat.data.id}`, { ...A, body: { isActive: false } });
+    const badTplCat = await api('PATCH', `/product-variants/templates/${tpl.data.id}`, { ...A, body: { categoryId: archCat.data.id, salePrice: 10000 } });
+    assert.equal(badTplCat.status, 400, 'archived category rejected on updateTemplate');
+
+    const lowered = await api('PATCH', `/product-variants/templates/${tpl.data.id}`, { ...A, body: { salePrice: 10000 } });
+    assert.equal(lowered.status, 200);
+    const genOk = await api('POST', `/product-variants/templates/${tpl.data.id}/variants`, {
+      ...A,
+      body: { selections: [{ attributeId: createdAttr.id, valueIds: [createdAttr.values[0].id] }] },
+    });
+    assert.equal(genOk.status, 201, `variant 200+60 name failed: ${msg(genOk)}`);
+    assert.ok(genOk.data.template.variants[0].name.length <= 255);
+  });
+
+  await t.test('P10. concurrent category parent cycle A <-> B is rejected without 500 or cycle', async () => {
+    const c1 = await api('POST', '/product-categories', { ...A, body: { name: `Cyc1 ${TAG}` } });
+    const c2 = await api('POST', '/product-categories', { ...A, body: { name: `Cyc2 ${TAG}` } });
+    ok(c1, 'c1');
+    ok(c2, 'c2');
+    fx.cats.push(c1.data.id, c2.data.id);
+    const [r1, r2] = await Promise.all([
+      api('PATCH', `/product-categories/${c1.data.id}`, { ...A, body: { parentId: c2.data.id } }),
+      api('PATCH', `/product-categories/${c2.data.id}`, { ...A, body: { parentId: c1.data.id } }),
+    ]);
+    assert.ok(r1.status < 500 && r2.status < 500, `got 5xx: ${r1.status}/${r2.status}`);
+    assert.ok(r1.status === 400 || r2.status === 400, `both succeeded -> cycle! ${r1.status}/${r2.status}`);
+  });
+
+  await t.test('P11. UoM invalid categoryId & extreme convert quantity return 400 instead of 500', async () => {
+    const badCat = await api('GET', '/uom?categoryId=not-a-uuid', A);
+    assert.equal(badCat.status, 400);
+    const alt = await api('POST', '/uom', { ...A, body: { categoryId: uomCat, name: `Pil Alt ${TAG}`, symbol: `pa${TAG}`, conversionFactor: 2 } });
+    ok(alt, 'alt uom');
+    fx.uoms.push(alt.data.id);
+    const badConv = await api('POST', '/uom/convert', { ...A, body: { fromUomId: baseUom, toUomId: alt.data.id, quantity: '1e500' } });
+    assert.equal(badConv.status, 400);
   });
 });

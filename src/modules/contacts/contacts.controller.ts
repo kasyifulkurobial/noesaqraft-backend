@@ -150,7 +150,7 @@ export class ContactsController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     await this.contactsService.assertModuleActive(user.tenantId);
-    return this.mergeService.merge(user.tenantId, companyId, user.userId, id, dto.sourceIds);
+    return this.mergeService.merge(user.tenantId, companyId, user.userId, id, dto.sourceIds, canSeeContactFinancials(user));
   }
 
   /**

@@ -23,11 +23,14 @@ async function api(method, path, { token, body } = {}) {
 }
 
 test('Purchase: alternative groups and analysis', async (t) => {
-  const ctx = { token: '', tenantId: '', companyId: '', pcsId: '', vendors: [], product: '', taxId: '', orders: [] };
+  const ctx = { token: '', tenantId: '', companyId: '', pcsId: '', vendors: [], product: '', taxId: '', orders: [], prevIsPkp: false };
   const A = () => ({ token: ctx.token });
 
   t.after(async () => {
     try {
+      if (ctx.companyId) {
+        await prisma.company.update({ where: { id: ctx.companyId }, data: { isPkp: ctx.prevIsPkp } });
+      }
       const all = await prisma.purchaseOrder.findMany({ where: { vendorId: { in: ctx.vendors } }, select: { id: true } });
       const ids = all.map((o) => o.id);
       const ops = await prisma.stockOperation.findMany({ where: { purchaseOrderId: { in: ids } }, select: { id: true } });
@@ -62,6 +65,9 @@ test('Purchase: alternative groups and analysis', async (t) => {
     ctx.token = login.token;
     ctx.tenantId = login.session.tenant.id;
     ctx.companyId = login.session.activeCompany.id;
+    const co = await prisma.company.findUniqueOrThrow({ where: { id: ctx.companyId }, select: { isPkp: true } });
+    ctx.prevIsPkp = co.isPkp;
+    if (!co.isPkp) await prisma.company.update({ where: { id: ctx.companyId }, data: { isPkp: true } });
     ctx.pcsId = (await prisma.uom.findFirstOrThrow({ where: { tenantId: ctx.tenantId, symbol: 'pcs' } })).id;
     for (const n of ['A', 'B', 'C', 'D']) {
       ctx.vendors.push((await prisma.contact.create({ data: { tenantId: ctx.tenantId, companyId: ctx.companyId, type: 'COMPANY', name: `AltVendor ${n} ${TAG}`, isVendor: true } })).id);

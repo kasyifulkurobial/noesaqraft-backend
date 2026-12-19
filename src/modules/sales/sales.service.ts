@@ -10,6 +10,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { addressLine, pickAddress } from '../../common/contact-address';
+import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { AuditService } from '../../core/audit/audit.service';
 import { SalesRepository } from './sales.repository';
 import {
@@ -256,6 +257,13 @@ export class SalesService {
       : new Date().getFullYear();
 
     const createdOrder = await this.prisma.$transaction(async (tx) => {
+      await assertActiveContactLocked(
+        tx,
+        tenantId,
+        companyId,
+        customer.id,
+        'The customer is invalid, inactive or not registered in this company',
+      );
       const documentNumber = await this.salesRepository.generateDocumentNumber(
         tenantId,
         companyId,
@@ -469,6 +477,9 @@ export class SalesService {
       });
       if (claimed.count === 0) {
         throw new ConflictException('This document was changed by another user. Reload and try again');
+      }
+      if (dto.customerId && dto.customerId !== existing.customerId) {
+        await assertActiveContactLocked(tx, tenantId, companyId, dto.customerId, 'The customer is invalid or inactive');
       }
 
       let docSubtotal = existing.subtotal;
@@ -892,6 +903,13 @@ export class SalesService {
       overrideCreditLimit,
     };
     await this.prisma.$transaction(async (tx) => {
+      await assertActiveContactLocked(
+        tx,
+        tenantId,
+        companyId,
+        existing.customerId,
+        'The customer is inactive or has been archived',
+      );
       const updated = await tx.salesOrder.updateMany({
         where: {
           id,

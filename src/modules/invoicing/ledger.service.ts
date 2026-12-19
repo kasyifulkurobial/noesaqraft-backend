@@ -4,6 +4,9 @@ import { FinancialAccount, FinancialJournal, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AccountRole, DEFAULT_ACCOUNTS, DEFAULT_JOURNALS, ZERO, money, sum } from './invoicing.constants';
 
+/** The largest value a Decimal(15,2) column holds (journal entry totals) */
+const MAX_ENTRY_TOTAL = new Prisma.Decimal('9999999999999.99');
+
 type Db = Prisma.TransactionClient | PrismaService;
 
 /** Roles subject to the tax lock date: PPN accounts and every PPh (prepaid / withholding payable) account. */
@@ -187,6 +190,10 @@ export class LedgerService {
     }
     const totalDebit = sum(lines.map((l) => l.debit));
     const totalCredit = sum(lines.map((l) => l.credit));
+    // The entry totals are Decimal(15,2) columns: a larger entry would fail the insert with a 500
+    if (totalDebit.gt(MAX_ENTRY_TOTAL)) {
+      throw new BadRequestException('The total of this journal entry is too large. It cannot exceed Rp 9.999.999.999.999,99.');
+    }
     if (!totalDebit.equals(totalCredit)) {
       throw new BadRequestException(`The journal entry is not balanced: debit ${totalDebit.toFixed(2)} ≠ credit ${totalCredit.toFixed(2)}`);
     }

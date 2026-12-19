@@ -17,6 +17,7 @@ import { documentTotals, taxFieldsOf, taxRuleOfLine, taxedLine, taxedLineAmounts
 import { taxRowsFor } from '../../common/pdf/pdf.service.js';
 import { DomainEventsService } from '../../core/events/domain-events.service.js';
 import { assertOwned } from '../../core/commercial/ownership';
+import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { Prisma, PurchaseOrderInvoiceStatus, PurchaseOrderReceiptStatus, PurchaseOrderStatus } from '@prisma/client';
 import type {
   CreatePurchaseOrderPayload,
@@ -133,6 +134,7 @@ export class PurchaseService {
 
     // 3. Execute Transaction
     const createdId = await this.prisma.$transaction(async (tx) => {
+      await assertActiveContactLocked(tx, tenantId, companyId, vendor.id, 'Vendor not found or inactive');
       const year = new Date().getFullYear();
       const documentNumber = await this.purchaseRepository.generateDocumentNumber(
         tenantId,
@@ -324,6 +326,9 @@ export class PurchaseService {
         data: { updatedById: userId },
       });
       if (claimed.count === 0) throw new ConflictException('This document was changed by another user. Reload and try again');
+      if (vendorSnapshots.vendorId) {
+        await assertActiveContactLocked(tx, tenantId, companyId, vendorSnapshots.vendorId, 'The new vendor was not found or is inactive');
+      }
       return this.purchaseRepository.update(
       tenantId,
       companyId,
@@ -534,10 +539,14 @@ export class PurchaseService {
     userId: string,
     id: string,
     canApprove = true,
-    options: { cancelAlternatives?: boolean } = {},
+    options: { cancelAlternatives?: boolean; version?: number } = {},
   ): Promise<PurchaseOrderDetailDto> {
     const existing = await this.purchaseRepository.findById(tenantId, companyId, id);
     if (!existing) throw new NotFoundException('Purchase order not found');
+
+    if (options.version !== undefined && options.version !== existing.version) {
+      throw new ConflictException('This document was changed by another user. Reload and try again');
+    }
 
     if (existing.status !== 'DRAFT' && existing.status !== 'RFQ_SENT') {
       throw new BadRequestException(
@@ -666,20 +675,27 @@ export class PurchaseService {
       const productId = line.productId!;
       if (seen.has(productId)) continue;
       seen.add(productId);
-      const existingPrices = await this.prisma.vendorProductPrice.findMany({
-        where: { tenantId, companyId, productId, isActive: true },
-        select: { vendorId: true },
-      });
-      if (existingPrices.length >= 10 || existingPrices.some((p) => p.vendorId === order.vendorId)) continue;
-      await this.purchaseRepository.createVendorPrice(tenantId, companyId, {
-        vendorId: order.vendorId,
-        productId,
-        minQuantity: new Prisma.Decimal(1),
-        uomId: line.uomId,
-        currencyCode: order.currencyCode || 'IDR',
-        unitPrice: new Prisma.Decimal(Number(line.unitPrice) || 0),
-        leadTimeDays: line.leadTimeDays ?? 1,
-        isActive: true,
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`vendor-price:${companyId}:${productId}`}))`;
+        const existingPrices = await tx.vendorProductPrice.findMany({
+          where: { tenantId, companyId, productId, isActive: true },
+          select: { vendorId: true },
+        });
+        if (existingPrices.length >= 10 || existingPrices.some((p) => p.vendorId === order.vendorId)) return;
+        await tx.vendorProductPrice.create({
+          data: {
+            tenantId,
+            companyId,
+            vendorId: order.vendorId,
+            productId,
+            minQuantity: new Prisma.Decimal(1),
+            uomId: line.uomId,
+            currencyCode: order.currencyCode || 'IDR',
+            unitPrice: new Prisma.Decimal(line.unitPrice || '0'),
+            leadTimeDays: line.leadTimeDays ?? 1,
+            isActive: true,
+          },
+        });
       });
     }
   }

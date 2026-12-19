@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -7,7 +7,7 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard, moduleActor } from '../../core/modules/module-active.guard';
 import { companyUsers } from '../../core/modules/company-users';
 import { ProjectsService } from './projects.service';
-import { MilestoneDto, MoveTaskDto, ProjectDto, QueryProjectsDto, QueryTasksDto, QueryTimeEntriesDto, TaskDto, TimeEntryDto, TimeEntryStatusDto } from './dto/projects.dto';
+import { MilestoneDto, MoveTaskDto, ProjectDto, QueryProjectsDto, QueryTasksDto, QueryTimeEntriesDto, TaskDto, TimeEntryDto, TimeEntryStatusDto, UpdateTimeEntryDto } from './dto/projects.dto';
 
 export const ProjectsActiveGuard = ModuleActiveGuard('service-projects', 'Service Projects');
 const uuid = new ParseUUIDPipe();
@@ -52,6 +52,12 @@ export class ProjectsController {
     return this.projects.saveTask(moduleActor(user), null, id, dto);
   }
 
+  @Delete('tasks/:taskId')
+  @RequirePermissions('projects.manage')
+  deleteTask(@CurrentUser() user: User, @Param('taskId', uuid) id: string) {
+    return this.projects.deleteTask(moduleActor(user), id);
+  }
+
   @Post('tasks/:taskId/move')
   @RequirePermissions('projects.tasks.update')
   moveTask(@CurrentUser() user: User, @Param('taskId', uuid) id: string, @Body() dto: MoveTaskDto) {
@@ -64,6 +70,24 @@ export class ProjectsController {
     return this.projects.timeEntries(moduleActor(user), q);
   }
 
+  @Put('time-entries/:entryId')
+  @RequirePermissions('projects.time.log')
+  updateTimeEntry(@CurrentUser() user: User, @Param('entryId', uuid) id: string, @Body() dto: UpdateTimeEntryDto) {
+    return this.projects.updateTimeEntry(moduleActor(user), id, dto);
+  }
+
+  @Post('time-entries/:entryId/submit')
+  @RequirePermissions('projects.time.log')
+  submitTimeEntry(@CurrentUser() user: User, @Param('entryId', uuid) id: string) {
+    return this.projects.submitTimeEntry(moduleActor(user), id);
+  }
+
+  @Delete('time-entries/:entryId')
+  @RequirePermissions('projects.time.log')
+  deleteTimeEntry(@CurrentUser() user: User, @Param('entryId', uuid) id: string) {
+    return this.projects.deleteTimeEntry(moduleActor(user), id);
+  }
+
   @Post('time-entries/:entryId/status')
   @RequirePermissions('projects.time.approve')
   timeStatus(@CurrentUser() user: User, @Param('entryId', uuid) id: string, @Body() dto: TimeEntryStatusDto) {
@@ -74,6 +98,12 @@ export class ProjectsController {
   @RequirePermissions('projects.manage')
   updateMilestone(@CurrentUser() user: User, @Param('milestoneId', uuid) id: string, @Body() dto: MilestoneDto) {
     return this.projects.updateMilestone(moduleActor(user), id, dto);
+  }
+
+  @Delete('milestones/:milestoneId')
+  @RequirePermissions('projects.manage')
+  deleteMilestone(@CurrentUser() user: User, @Param('milestoneId', uuid) id: string) {
+    return this.projects.deleteMilestone(moduleActor(user), id);
   }
 
   @Get('users')
@@ -89,6 +119,12 @@ export class ProjectsController {
     return this.projects.forContact(moduleActor(user), id);
   }
 
+  @Get('integrations/sales-orders/:salesOrderId')
+  @RequirePermissions('projects.read')
+  forSalesOrder(@CurrentUser() user: User, @Param('salesOrderId', uuid) id: string) {
+    return this.projects.forSalesOrder(moduleActor(user), id);
+  }
+
   @Get(':id')
   @RequirePermissions('projects.read')
   get(@CurrentUser() user: User, @Param('id', uuid) id: string) {
@@ -99,6 +135,12 @@ export class ProjectsController {
   @RequirePermissions('projects.manage')
   update(@CurrentUser() user: User, @Param('id', uuid) id: string, @Body() dto: ProjectDto) {
     return this.projects.save(moduleActor(user), id, dto);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('projects.manage')
+  deleteProject(@CurrentUser() user: User, @Param('id', uuid) id: string) {
+    return this.projects.deleteProject(moduleActor(user), id);
   }
 
   @Post(':id/milestones')

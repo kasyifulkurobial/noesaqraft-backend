@@ -84,7 +84,7 @@ Web: `maxlength` pada vendor reference (100) dan alasan cancel (255).
 
 Catatan: harga satu-pcs bisa sudah ada karena dibuat otomatis saat konfirmasi PO (`addSupplierToProducts`). Membuatnya manual lagi memberi 409; pengguna diminta mengedit harga yang ada.
 
-### P6 — Arsitektur, performa, a11y
+### P6 — Arsitektur, performa, a11y & tindak lanjut celah lanjutan
 | Butir | Status |
 | :-- | :-- |
 | a. Pencarian daftar: tiga indeks trigram (`documentNumber`, `vendorNameSnapshot`, `vendorReference`) dan batas 100 karakter (400 bila lebih) | ✅ |
@@ -95,6 +95,9 @@ Catatan: harga satu-pcs bisa sudah ada karena dibuat otomatis saat konfirmasi PO
 | e2. `KanbanBoard` memakai `role="list"` pada `div` yang membungkus `section` kolom, dan `listitem` ada di dalam `section`, jadi struktur ARIA list > listitem tidak langsung | ✅ diperbaiki atas perintah di komponen bersama `KanbanBoard.vue` (dipakai 9 view). `role="list"` dicabut dari pembungkus luar. Tiap kolom adalah `section` berlabel, dan `div.cards` menjadi `list` hanya bila kolom punya kartu; teks "Empty" tidak lagi berada di dalam list. Diuji di Chrome pada Purchase Orders, Sales Orders, Quotations, dan Customer Invoices: `listitem` selalu anak langsung `list`, tidak ada anak list selain `listitem`, kolom kosong tanpa list, tab stop tetap satu per kartu, Enter membuka detail. Halaman Activities, CRM Forecast, Garment, Project, dan Subscriptions memakai komponen yang sama tetapi tidak dibuka di browser |
 | f. Draft hasil reset dari CANCELLED tidak bisa dihapus bila punya receipt CANCELLED | ⏳ relasi `Restrict`, dokumen milik Inventory; Purchase tidak menghapusnya. Jalurnya: batalkan lagi |
 | g. `findById` dipanggil berulang (bulk, confirm) | ⏳ tidak dioptimalkan; jumlah query hampir sama setelah pembacaan pindah ke registry |
+| h. Tindak lanjut — `generateDocumentNumber` masih memakai `companyDocumentSequence.upsert` (`P2002` race pada tahun/company baru) | ✅ diganti helper atomik SQL `nextCompanySequence` (`src/common/sql/company-sequence.ts`) |
+| i. Tindak lanjut — query UUID `vendorId`/`productId` tidak divalidasi di `GET /orders`, `/pricelists`, `/pricelists/suggest` dan `type` di `/orders/:id/pdf` (menyebabkan 500 `P2023`) | ✅ validasi UUID & tipe PDF mengembalikan 400 |
+| j. Tindak lanjut — `ConfirmPurchaseOrderDto.version` diabaikan di controller & `addSupplierToProducts` bisa membuat duplikat harga vendor saat konfirmasi paralel | ✅ `version` dicek sebelum transisi (409) dan `addSupplierToProducts` diserialkan per produk dengan `pg_advisory_xact_lock` + `Decimal` murni |
 
 Cancel PO yang barangnya sudah diterima diperiksa terhadap Odoo 19 (`purchase_stock.button_cancel`): receipt DONE dibiarkan dengan catatan, jadi perilaku Nusa ⚙️ sesuai, bukan bug.
 
@@ -137,12 +140,12 @@ API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test node --test 
 
 | Suite | Isi |
 | :-- | :-- |
-| `purchase-authz-validation` (7) | P1 dan P2: bulk dengan role `manage`-only ditolak, role dengan permission persis tetap jalan, 12 kasus input berlebih, harga vendor dan `null`, settings, filter analisis, 413 dan 400 |
-| `purchase-alternatives-analysis` (5) | P3 dan P4: alternatif paralel satu grup, batas bulan Jakarta, angka vendor/produk/buyer dengan PPN di dalam harga, rentang kosong |
+| `purchase-authz-validation` (9) | P1 dan P2 + P6-h/i/j: bulk dengan role `manage`-only ditolak, role dengan permission persis tetap jalan, 12 kasus input berlebih, harga vendor dan `null`, settings, filter analisis, 413 dan 400, invalid `vendorId`/`productId`/PDF type (400), confirm stale version (409), 3× konfirmasi PO paralel membuat tepat 1 auto-vendor price |
+| `purchase-alternatives-analysis` (5) | P3 dan P4: alternatif paralel satu grup, batas bulan Jakarta, angka vendor/produk/buyer dengan PPN di dalam harga, rentang kosong (kini menyimpan/memulihkan status `isPkp` HQ agar deterministik) |
 | `purchase-master-data-search` (8) | P5 dan P6: masa berlaku, duplikat, mata uang, tanggal, pencarian dan indeks, hapus lewat hook, jumlah diterima dan ditagih lewat registry, perbandingan harga per satuan dan mata uang |
-| `purchase`, `purchase-audit-fixes`, `purchase-approval-bulk-analysis`, `purchase-policy-partner-bank-credit`, `purchase-status`, `sales-purchase-fixes`, `confirmed-order-edit` | Suite yang sudah ada; semua lulus setelah perbaikan |
+| `purchase`, `purchase-audit-fixes`, `purchase-approval-bulk-analysis`, `purchase-policy-partner-bank-credit`, `purchase-status`, `sales-purchase-fixes`, `confirmed-order-edit` | Suite yang sudah ada (`purchase-audit-fixes` kini juga menyimpan/memulihkan `isPkp` HQ); seluruh 10 suite Purchase (85/85 test) lulus pada putaran verifikasi tindak lanjut |
 
-Suite lintas modul yang dijalankan ulang karena refaktor `OrderQuantitiesService` dan hook baru: `invoicing`, `invoicing-accounting-fixes`, `invoicing-accounting-audit-fixes`, `accounting`, `inventory`, `inventory-return`, `inventory-reordering` (semua lulus).
+Suite lintas modul (`invoicing`, `accounting`, `inventory`, `manufacturing`) tidak dijalankan ulang penuh pada putaran tindak lanjut akhir. Browser QA (`shot.mjs`): `PurchaseOrdersListView`, `VendorPriceListsView`, dan `PurchaseReportsView` terverifikasi tampil bersih tanpa alignment drift, tanpa overflow horizontal, dan 0 error konsol.
 
 **Catatan jujur:**
 - `manufacturing` test 24 gagal ("no price yet": harga 12000 sudah ada sebelum test membuat harganya). Harga itu dibuat otomatis saat konfirmasi PO di subtest sebelumnya lewat `addSupplierToProducts`, kode yang tidak diubah audit ini. Suite itu tidak dijalankan pada kode sebelum perubahan; kesimpulan ini dari timestamp data, bukan perbandingan langsung.

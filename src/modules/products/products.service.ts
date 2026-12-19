@@ -22,6 +22,7 @@ import {
 } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
 import { currencyOf } from '../../common/currency';
+import { PRODUCT_NAME_MAX } from './product-limits';
 import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
 
 const PRODUCT_SORT: Record<string, string> = { name: 'name', createdAt: 'createdAt', salePrice: 'salePrice', internalReference: 'internalReference' };
@@ -820,10 +821,16 @@ export class ProductsService {
       throw new NotFoundException('Product not found.');
     }
 
+    const copySuffix = ' (Copy)';
+    const baseCopyName =
+      source.name.length + copySuffix.length > PRODUCT_NAME_MAX
+        ? source.name.slice(0, PRODUCT_NAME_MAX - copySuffix.length).trimEnd()
+        : source.name;
+
     const created = await this.productsRepo.create({
       tenant: { connect: { id: tenantId } },
       company: { connect: { id: companyId } },
-      name: `${source.name} (Copy)`,
+      name: `${baseCopyName}${copySuffix}`,
       internalReference: null,
       barcode: null,
       description: source.description,

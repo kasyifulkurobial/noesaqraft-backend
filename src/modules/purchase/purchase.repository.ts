@@ -6,6 +6,7 @@ import { OrderFulfilmentService } from '../../core/events/order-fulfilment.servi
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
 import { Prisma, PurchaseOrderInvoiceStatus, PurchaseOrderReceiptStatus, PurchaseOrderStatus } from '@prisma/client';
 import { resolveOrderBy } from '../../common/sorting';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { PURCHASE_SORT } from './purchase-sort';
 import type {
@@ -39,27 +40,9 @@ export class PurchaseRepository {
     tx?: Prisma.TransactionClient,
   ): Promise<string> {
     const client = tx || this.prisma;
-    const seq = await client.companyDocumentSequence.upsert({
-      where: {
-        companyId_type_year: {
-          companyId,
-          type: 'PURCHASE_ORDER',
-          year,
-        },
-      },
-      create: {
-        tenantId,
-        companyId,
-        type: 'PURCHASE_ORDER',
-        year,
-        lastNumber: 1,
-      },
-      update: {
-        lastNumber: { increment: 1 },
-      },
-    });
+    const lastNumber = await nextCompanySequence(client, tenantId, companyId, 'PURCHASE_ORDER', year);
 
-    return `PO/${year}/${String(seq.lastNumber).padStart(6, '0')}`;
+    return `PO/${year}/${String(lastNumber).padStart(6, '0')}`;
   }
 
   async findById(

@@ -1,4 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { documentDateOf } from '../../common/document-date';
+import { jakartaDay } from '../../common/date-range';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import type { AutoMatchResult, CreateStatementLinesResult, ImportBankCsvResult, PageResult, ReconciliationCandidateDto, StatementLineDto } from '@nusa-erp/core-manifest';
@@ -60,6 +62,7 @@ export class BankService {
   /** Dedup policy: `externalId` is unique per journal; identical lines without it are allowed but flagged. */
   async create(actor: AccountingActor, dto: CreateStatementLinesDto): Promise<CreateStatementLinesResult> {
     const journal = await this.bankJournal(actor, dto.journalId);
+    for (const l of dto.lines) documentDateOf(l.transactionDate.slice(0, 10), 'transaction date');
     const externalIds = dto.lines.map((l) => l.externalId?.trim()).filter((v): v is string => Boolean(v));
     if (new Set(externalIds).size !== externalIds.length) throw new BadRequestException('Bank transaction IDs must be unique within one upload');
 
@@ -367,7 +370,7 @@ export class BankService {
           where: { id: entryLine.entryId },
           reason: 'Reconciliation model removed from the bank statement line',
           createdById: actor.userId,
-          date: new Date(),
+          date: jakartaDay(),
         });
       }
       const reconciled = line.reconciledAmount.sub(match.amount);

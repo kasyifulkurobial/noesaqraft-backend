@@ -148,12 +148,13 @@ export class ProductCategoriesService {
     companyId: string,
     parentCategoryId: string,
     currentCategoryId?: string,
+    client: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<void> {
     if (currentCategoryId && parentCategoryId === currentCategoryId) {
       throw new BadRequestException('A category cannot be its own parent.');
     }
 
-    const parent = await this.prisma.productCategory.findFirst({
+    const parent = await client.productCategory.findFirst({
       where: { id: parentCategoryId, tenantId, companyId },
     });
 
@@ -175,7 +176,7 @@ export class ProductCategoriesService {
         }
         visited.add(currentParentId);
 
-        const ancestor = await this.prisma.productCategory.findFirst({
+        const ancestor = await client.productCategory.findFirst({
           where: { id: currentParentId, tenantId, companyId },
           select: { parentId: true },
         });
@@ -284,10 +285,6 @@ export class ProductCategoriesService {
       }
     }
 
-    if (dto.parentId) {
-      await this.validateParentCategory(tenantId, companyId, dto.parentId, id);
-    }
-
     const updateData: Prisma.ProductCategoryUpdateInput = {};
     if (dto.name !== undefined) updateData.name = dto.name;
     if (dto.code !== undefined) updateData.code = dto.code;
@@ -302,6 +299,10 @@ export class ProductCategoriesService {
     let updated: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } }; _count: { select: { products: true } } } }>;
     try {
       updated = await this.prisma.$transaction(async (tx) => {
+        if (dto.parentId) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`category-parent:${companyId}`}))`;
+          await this.validateParentCategory(tenantId, companyId, dto.parentId, id, tx);
+        }
         const row = await tx.productCategory.update({
           where: { id },
           data: updateData,

@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { documentDateOf } from '../../common/document-date';
 import { FinancialAccountType, Prisma } from '@prisma/client';
 import type { AccountDto, AccountingPeriodDto, JournalConfigDto, LockDatesDto, StarterChartResult } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -282,8 +283,8 @@ export class AccountsService {
   }
 
   async createPeriod(actor: AccountingActor, dto: CreatePeriodDto): Promise<AccountingPeriodDto[]> {
-    const start = new Date(dto.startDate.slice(0, 10));
-    const end = new Date(dto.endDate.slice(0, 10));
+    const start = documentDateOf(dto.startDate.slice(0, 10), 'period start date');
+    const end = documentDateOf(dto.endDate.slice(0, 10), 'period end date');
     if (end < start) throw new BadRequestException('The period end date must be after the start date');
     const overlap = await this.prisma.accountingPeriod.findFirst({ where: { companyId: actor.companyId, startDate: { lte: end }, endDate: { gte: start } }, select: { name: true } });
     if (overlap) throw new ConflictException(`The period overlaps with "${overlap.name}"`);

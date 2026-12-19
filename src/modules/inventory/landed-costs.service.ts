@@ -10,6 +10,7 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { jakartaDay } from '../../common/date-range';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { documentDateOf } from '../../common/document-date';
 import { AuditService } from '../../core/audit/audit.service';
 import { ZERO, isControlRole, lineUntaxed } from '../invoicing/invoicing.constants';
@@ -696,12 +697,8 @@ export class LandedCostsService {
 
   private async nextNumber(tx: Prisma.TransactionClient, actor: InventoryActor): Promise<string> {
     const year = jakartaDay().getUTCFullYear();
-    const seq = await tx.companyDocumentSequence.upsert({
-      where: { companyId_type_year: { companyId: actor.companyId, type: 'LANDED_COST', year } },
-      create: { tenantId: actor.tenantId, companyId: actor.companyId, type: 'LANDED_COST', year, lastNumber: 1 },
-      update: { lastNumber: { increment: 1 } },
-    });
-    return `LC/${year}/${String(seq.lastNumber).padStart(6, '0')}`;
+    const lastNumber = await nextCompanySequence(tx, actor.tenantId, actor.companyId, 'LANDED_COST', year);
+    return `LC/${year}/${String(lastNumber).padStart(6, '0')}`;
   }
 
   private log(actor: InventoryActor, action: string, entityId: string, payload: Record<string, unknown>) {

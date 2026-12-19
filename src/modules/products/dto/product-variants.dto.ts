@@ -1,6 +1,6 @@
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
-import { MONEY_MAX } from '../product-limits';
+import { MONEY_MAX, SEQUENCE_MAX } from '../product-limits';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
 
@@ -18,11 +18,13 @@ export class AttributeValueDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Min(-MONEY_MAX)
   @Max(MONEY_MAX)
   priceExtra?: number;
 }
@@ -38,6 +40,7 @@ export class UpdateAttributeDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(SEQUENCE_MAX)
   sequence?: number;
 }
 
@@ -57,11 +60,13 @@ export class UpdateAttributeValueDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(SEQUENCE_MAX)
   sequence?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY)
+  @Min(-MONEY_MAX)
   @Max(MONEY_MAX)
   priceExtra?: number;
 }
@@ -76,6 +81,7 @@ export class AttributeDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(SEQUENCE_MAX)
   sequence?: number;
 
   @IsArray()

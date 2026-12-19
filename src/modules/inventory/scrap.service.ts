@@ -9,6 +9,7 @@ import { Prisma, ScrapStatus } from '@prisma/client';
 import type { PaginatedResult, ScrapOrderDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { jakartaDay } from '../../common/date-range';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { WarehousesService } from './warehouses.service';
@@ -325,12 +326,8 @@ export class ScrapService {
       }
 
       // 3. Generate Operation document number
-      const opSeq = await tx.companyDocumentSequence.upsert({
-        where: { companyId_type_year: { companyId, type: 'STOCK_SCRAP_OP', year } },
-        create: { tenantId, companyId, type: 'STOCK_SCRAP_OP', year, lastNumber: 1 },
-        update: { lastNumber: { increment: 1 } },
-      });
-      const opDocNumber = `SCR-OP/${year}/${String(opSeq.lastNumber).padStart(5, '0')}`;
+      const opLastNumber = await nextCompanySequence(tx, tenantId, companyId, 'STOCK_SCRAP_OP', year);
+      const opDocNumber = `SCR-OP/${year}/${String(opLastNumber).padStart(5, '0')}`;
 
       // 4. Create DONE StockOperation
       const op = await tx.stockOperation.create({
@@ -528,12 +525,8 @@ export class ScrapService {
 
   private async generateScrapNumber(tx: Prisma.TransactionClient, tenantId: string, companyId: string): Promise<string> {
     const year = jakartaDay().getUTCFullYear();
-    const seq = await tx.companyDocumentSequence.upsert({
-      where: { companyId_type_year: { companyId, type: 'STOCK_SCRAP', year } },
-      create: { tenantId, companyId, type: 'STOCK_SCRAP', year, lastNumber: 1 },
-      update: { lastNumber: { increment: 1 } },
-    });
-    return `SCR/${year}/${String(seq.lastNumber).padStart(5, '0')}`;
+    const lastNumber = await nextCompanySequence(tx, tenantId, companyId, 'STOCK_SCRAP', year);
+    return `SCR/${year}/${String(lastNumber).padStart(5, '0')}`;
   }
 
   private toScrapDto(r: ScrapWithRelations): ScrapOrderDto {

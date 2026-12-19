@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
+import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
@@ -12,6 +14,18 @@ import { AuditService } from '../../core/audit/audit.service';
 /** Phase 11 supports a single company currency (IDR). */
 const PAYMENT_CURRENCY = 'IDR';
 import { CancelDto, QueryPaymentsDto, RefundPaymentDto, RegisterPaymentDto } from './dto/invoicing.dto';
+
+/** What a payment request asks for, as a hash: a retry repeats it exactly, so another request under the same key is a mistake */
+function fingerprint(kind: 'payment' | 'refund', parts: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify({ kind, ...parts })).digest('hex');
+}
+
+/** A payment made before the hash existed has none: its replay is answered as before */
+function assertSameRequest(stored: string | null, hash: string): void {
+  if (stored && stored !== hash) throw new ConflictException(KEY_REUSED_MESSAGE);
+}
+
+const KEY_REUSED_MESSAGE = 'This idempotency key was already used for a different payment request. Use a new key for a new payment.';
 
 @Injectable()
 export class PaymentsService {
@@ -40,7 +54,21 @@ export class PaymentsService {
    * later with `InvoicesService.applyCredit` (an allocation, no entry). A payment without any document is an advance payment.
    */
   async register(actor: InvoicingActor, dto: RegisterPaymentDto): Promise<PaymentDetailDto> {
-    const replay = await this.byKey(actor, dto.idempotencyKey);
+    if (dto.paymentDate) documentDateOf(dto.paymentDate, 'payment date');
+    const hash = fingerprint('payment', {
+      journalId: dto.journalId,
+      method: dto.method,
+      paymentDate: dto.paymentDate ?? null,
+      reference: dto.reference?.trim() || null,
+      amount: dto.amount === undefined ? null : money(dto.amount).toFixed(2),
+      partnerId: dto.partnerId ?? null,
+      partnerType: dto.partnerType ?? null,
+      differenceHandling: dto.differenceHandling ?? 'OPEN',
+      writeoffAccountId: dto.writeoffAccountId ?? null,
+      writeoffLabel: dto.writeoffLabel?.trim() || null,
+      allocations: (dto.allocations ?? []).map((a) => [a.invoiceId, money(a.amount).toFixed(2)]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    });
+    const replay = await this.byKey(actor, dto.idempotencyKey, hash);
     if (replay) return replay;
 
     const allocationInputs = dto.allocations ?? [];
@@ -64,9 +92,12 @@ export class PaymentsService {
         // A concurrent retry with the same key may have committed while this request waited on the lock
         const duplicate = await tx.payment.findUnique({
           where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: dto.idempotencyKey } },
-          select: { id: true },
+          select: { id: true, requestHash: true },
         });
-        if (duplicate) return duplicate.id;
+        if (duplicate) {
+          assertSameRequest(duplicate.requestHash, hash);
+          return duplicate.id;
+        }
         const docs = ids.length > 0 ? await tx.invoice.findMany({ where: { id: { in: ids } } }) : [];
         let partner: { id: string; name: string };
         let meta: { side: 'CUSTOMER' | 'VENDOR'; settlementDirection: 'INBOUND' | 'OUTBOUND' };
@@ -141,6 +172,7 @@ export class PaymentsService {
             writtenOffAmount: writeOff && difference.gt(0) ? difference : new Prisma.Decimal(0),
             reference: dto.reference?.trim() || null,
             idempotencyKey: dto.idempotencyKey,
+            requestHash: hash,
             createdById: actor.userId,
             allocations: {
               create: allocations.map((a) => ({ tenantId: actor.tenantId, companyId: actor.companyId, invoiceId: a.doc.id, amount: a.amount })),
@@ -203,7 +235,7 @@ export class PaymentsService {
     } catch (err) {
       // Same idempotency key submitted concurrently: return the payment that won
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        const existing = await this.byKey(actor, dto.idempotencyKey);
+        const existing = await this.byKey(actor, dto.idempotencyKey, hash);
         if (existing) return existing;
       }
       throw err;
@@ -218,7 +250,16 @@ export class PaymentsService {
    * receivable (payable) account, so the credit and the refund cancel each other there.
    */
   async refund(actor: InvoicingActor, sourceId: string, dto: RefundPaymentDto): Promise<PaymentDetailDto> {
-    const replay = await this.byKey(actor, dto.idempotencyKey);
+    if (dto.paymentDate) documentDateOf(dto.paymentDate, 'payment date');
+    const hash = fingerprint('refund', {
+      sourceId,
+      journalId: dto.journalId,
+      method: dto.method,
+      paymentDate: dto.paymentDate ?? null,
+      reference: dto.reference?.trim() || null,
+      amount: dto.amount === undefined ? null : money(dto.amount).toFixed(2),
+    });
+    const replay = await this.byKey(actor, dto.idempotencyKey, hash);
     if (replay) return replay;
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
 
@@ -228,8 +269,11 @@ export class PaymentsService {
         const locked = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM mod_invoicing_payments WHERE id = ${sourceId} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
         if (locked.length === 0) throw new NotFoundException('Payment not found');
-        const duplicate = await tx.payment.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: dto.idempotencyKey } }, select: { id: true } });
-        if (duplicate) return duplicate.id;
+        const duplicate = await tx.payment.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: dto.idempotencyKey } }, select: { id: true, requestHash: true } });
+        if (duplicate) {
+          assertSameRequest(duplicate.requestHash, hash);
+          return duplicate.id;
+        }
         const source = await tx.payment.findUniqueOrThrow({ where: { id: sourceId }, include: { partner: { select: { name: true } } } });
         const normal = (source.partnerType === 'CUSTOMER' && source.direction === 'INBOUND') || (source.partnerType === 'VENDOR' && source.direction === 'OUTBOUND');
         if (source.status !== 'POSTED' || source.refundOfId || !normal) {
@@ -263,6 +307,7 @@ export class PaymentsService {
             amount,
             reference: dto.reference?.trim() || `Pengembalian ${source.paymentNumber}`,
             idempotencyKey: dto.idempotencyKey,
+            requestHash: hash,
             refundOfId: source.id,
             createdById: actor.userId,
           },
@@ -288,7 +333,7 @@ export class PaymentsService {
       }, TX_OPTIONS);
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        const existing = await this.byKey(actor, dto.idempotencyKey);
+        const existing = await this.byKey(actor, dto.idempotencyKey, hash);
         if (existing) return existing;
       }
       throw err;
@@ -321,7 +366,7 @@ export class PaymentsService {
       for (const a of payment.allocations) await this.invoices.reverseAllocation(tx, a.id, a.invoiceId, null, a.amount);
       // The documents are due again: posted credit notes that settled nothing while they were paid settle them now
       await this.invoices.reapplyCreditNotes(tx, actor, invoiceIds);
-      await this.ledger.reverseEntries(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id }, reason, createdById: actor.userId, date: new Date() });
+      await this.ledger.reverseEntries(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id }, reason, createdById: actor.userId, date: jakartaDay() });
 
       const res = await tx.payment.updateMany({
         where: { id, version: dto.version, status: 'POSTED' },
@@ -335,9 +380,11 @@ export class PaymentsService {
     return this.get(actor, id);
   }
 
-  private async byKey(actor: InvoicingActor, idempotencyKey: string): Promise<PaymentDetailDto | null> {
-    const existing = await this.prisma.payment.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey } }, select: { id: true } });
-    return existing ? this.get(actor, existing.id) : null;
+  private async byKey(actor: InvoicingActor, idempotencyKey: string, hash: string): Promise<PaymentDetailDto | null> {
+    const existing = await this.prisma.payment.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey } }, select: { id: true, requestHash: true } });
+    if (!existing) return null;
+    assertSameRequest(existing.requestHash, hash);
+    return this.get(actor, existing.id);
   }
 
   private async logIn(tx: Prisma.TransactionClient, actor: InvoicingActor, action: string, entityId: string, payload: Record<string, unknown>) {

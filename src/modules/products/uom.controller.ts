@@ -10,6 +10,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  BadRequestException,
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { TenantContext } from '@nusa-erp/core-manifest';
@@ -58,6 +59,9 @@ export class UomController {
     @Query('categoryId') categoryId?: string,
     @Query('activeOnly') activeOnly?: string,
   ) {
+    if (categoryId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(categoryId)) {
+      throw new BadRequestException('Invalid UoM category ID');
+    }
     return this.uomService.getUoms(user.tenantId, categoryId, activeOnly === 'true');
   }
 

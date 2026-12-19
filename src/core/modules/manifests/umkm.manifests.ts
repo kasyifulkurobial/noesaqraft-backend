@@ -115,7 +115,18 @@ export const serviceProjectsManifest: ModuleManifest = {
   ],
   navigation: [
     { id: 'projects-list', label: 'Projects', icon: 'mdi-briefcase-outline', path: '/projects', order: 10, permissions: ['projects.read'] },
-    { id: 'projects-tasks', label: 'My Tasks', icon: 'mdi-checkbox-marked-circle-outline', path: '/projects/tasks', order: 20, permissions: ['projects.read'] },
+    {
+      id: 'projects-tasks-group',
+      label: 'Tasks',
+      icon: 'mdi-checkbox-marked-circle-outline',
+      path: '/projects/tasks',
+      order: 20,
+      permissions: ['projects.read'],
+      children: [
+        { id: 'projects-tasks', label: 'My Tasks', icon: 'mdi-checkbox-marked-circle-outline', path: '/projects/tasks', order: 10, permissions: ['projects.read'] },
+        { id: 'projects-all-tasks', label: 'All Tasks', icon: 'mdi-format-list-checks', path: '/projects/all-tasks', order: 20, permissions: ['projects.manage'] },
+      ],
+    },
     { id: 'projects-timesheets', label: 'Timesheets', icon: 'mdi-timer-outline', path: '/projects/timesheets', order: 30, permissions: ['projects.read'] },
   ],
 };

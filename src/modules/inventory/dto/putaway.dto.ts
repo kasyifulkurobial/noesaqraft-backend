@@ -97,6 +97,7 @@ export class CreateRevaluationDto {
   /** What the whole stock on hand of the product is worth after the revaluation */
   @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
   @Min(0)
+  @Max(9999999999999.99, { message: 'Revaluation value exceeds column limit' })
   newValue: number;
 
   @IsString()

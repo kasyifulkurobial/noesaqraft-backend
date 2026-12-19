@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
@@ -71,7 +71,14 @@ export class ContactMergeService {
     }));
   }
 
-  async merge(tenantId: string, companyId: string, userId: string, targetId: string, sourceIds: string[]): Promise<ContactMergeResultDto> {
+  async merge(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    targetId: string,
+    sourceIds: string[],
+    canFinancial = true,
+  ): Promise<ContactMergeResultDto> {
     const sources = Array.from(new Set(sourceIds));
     if (sources.length === 0) throw new BadRequestException('Choose at least one contact to merge');
     if (sources.length > 10) throw new BadRequestException('At most 10 contacts can be merged at once');
@@ -100,6 +107,15 @@ export class ContactMergeService {
       const archivedSources = sourceRows.filter((c) => !c.isActive);
       if (archivedSources.length > 0) {
         throw new BadRequestException(`Archived contacts cannot be merged: ${archivedSources.map((c) => c.name).join(', ')}. Restore them first.`);
+      }
+
+      if (
+        !canFinancial &&
+        (target.bankAccounts.length > 0 ||
+          target.creditLimit.gt(0) ||
+          sourceRows.some((s) => s.bankAccounts.length > 0 || s.creditLimit.gt(0)))
+      ) {
+        throw new ForbiddenException('Merging contacts that have bank accounts or a credit limit requires the contacts.financial permission');
       }
 
       // Accounting stays where it was posted

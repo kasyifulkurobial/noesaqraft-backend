@@ -3,6 +3,7 @@
 // Run: API_URL=http://localhost:4100/api/v1 DATABASE_URL=...nusa_erp_test... node --test test/contacts-open-fixes.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 
 const BASE = process.env.API_URL || 'http://localhost:4100/api/v1';
@@ -18,12 +19,33 @@ const ok = (r) => [200, 201].includes(r.status);
 
 test('contacts: audit leftovers', async (t) => {
   let token;
+  let adminInfo;
   const ids = [];
+  const userIds = [];
+  const roleIds = [];
+  const orderIds = [];
+  const productIds = [];
+  const hashPw = (pw) => {
+    const salt = randomBytes(16).toString('hex');
+    return `${salt}:${pbkdf2Sync(pw, salt, 100_000, 64, 'sha512').toString('hex')}`;
+  };
   t.after(async () => {
     try {
-      await prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } });
+      await prisma.salesOrderLine.deleteMany({ where: { salesOrderId: { in: orderIds } } });
+      await prisma.salesOrder.deleteMany({ where: { id: { in: orderIds } } });
+      await prisma.product.deleteMany({ where: { id: { in: productIds } } });
+      await prisma.auditLog.deleteMany({ where: { OR: [{ entityId: { in: ids } }, { userId: { in: userIds } }] } });
       await prisma.contact.updateMany({ where: { id: { in: ids } }, data: { parentContactId: null } });
       await prisma.contact.deleteMany({ where: { id: { in: ids } } });
+      if (userIds.length) {
+        await prisma.session.deleteMany({ where: { userId: { in: userIds } } });
+        await prisma.membership.deleteMany({ where: { userId: { in: userIds } } });
+        await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+      }
+      if (roleIds.length) {
+        await prisma.rolePermission.deleteMany({ where: { roleId: { in: roleIds } } });
+        await prisma.role.deleteMany({ where: { id: { in: roleIds } } });
+      }
     } catch (e) { console.warn('Cleanup error:', e); }
     await prisma.$disconnect();
   });
@@ -36,7 +58,12 @@ test('contacts: audit leftovers', async (t) => {
   const addr = (street) => ({ label: 'Office', street, city: 'Jakarta' });
 
   await t.test('setup', async () => {
-    token = (await api('/auth/login', { method: 'POST', body: { email: 'admin@nusa.erp', password: 'Admin123!' } })).data.token;
+    const res = await api('/auth/login', { method: 'POST', body: { email: 'admin@nusa.erp', password: 'Admin123!' } });
+    assert.equal(res.status, 200);
+    token = res.data.token;
+    adminInfo = res.data.session;
+    await api('/modules/sales/install', { method: 'POST', token });
+    await api('/modules/products/install', { method: 'POST', token });
   });
 
   await t.test('the main address is the primary one, even when the request says otherwise', async () => {
@@ -124,5 +151,81 @@ test('contacts: audit leftovers', async (t) => {
     assert.ok(ok(await api(`/contacts/${c.id}/restore`, { method: 'POST', token })));
     assert.equal((await prisma.contact.findUnique({ where: { id: c.id } })).isActive, true);
     assert.equal((await api(`/contacts/00000000-0000-4000-8000-000000000000/archive`, { method: 'POST', token })).status, 404);
+  });
+
+  await t.test('C9: concurrent primary address & bank account updates leave exactly one primary', async () => {
+    const c = await mk('RacePrimary');
+    const updates = [1, 2, 3, 4, 5].map((i) =>
+      api(`/contacts/${c.id}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          address: addr(`Jl. Konkuren ${i}`),
+          bankAccounts: [{ bankName: 'BCA', accountNumber: `111000${i}${TAG}`, accountHolder: 'Race Holder', isPrimary: true }],
+        },
+      }),
+    );
+    const rs = await Promise.all(updates);
+    for (const r of rs) assert.ok(ok(r), `PATCH race failed: ${r.status} ${JSON.stringify(r.data)}`);
+    const addrs = await prisma.contactAddress.findMany({ where: { contactId: c.id, isPrimary: true } });
+    const banks = await prisma.contactBankAccount.findMany({ where: { contactId: c.id, isPrimary: true } });
+    assert.equal(addrs.length, 1, 'must have exactly 1 primary address after concurrent writes');
+    assert.equal(banks.length, 1, 'must have exactly 1 primary bank account after concurrent writes');
+  });
+
+  await t.test('C21: merging contacts with bank accounts or creditLimit requires contacts.financial', async () => {
+    const email = `c21-nofin-${TAG}@contoh.test`;
+    const pw = 'NoFin123!';
+    const role = await prisma.role.create({ data: { tenantId: adminInfo.tenant.id, code: `nofin_${TAG}`, name: `NoFin ${TAG}` } });
+    roleIds.push(role.id);
+    const perms = await prisma.permission.findMany({ where: { tenantId: adminInfo.tenant.id, code: { in: ['contacts.read', 'contacts.update', 'contacts.archive'] } } });
+    await prisma.rolePermission.createMany({ data: perms.map((p) => ({ roleId: role.id, permissionId: p.id })) });
+    const user = await prisma.user.create({ data: { tenantId: adminInfo.tenant.id, email, fullName: `NoFin ${TAG}`, passwordHash: hashPw(pw), isActive: true } });
+    userIds.push(user.id);
+    const membership = await prisma.membership.create({ data: { tenantId: adminInfo.tenant.id, userId: user.id, companyId: adminInfo.activeCompany.id, isActive: true } });
+    await prisma.membershipRole.create({ data: { membershipId: membership.id, roleId: role.id } });
+    const noFinToken = (await api('/auth/login', { method: 'POST', body: { email, password: pw } })).data.token;
+
+    // Plain contacts without financial data can still be merged without contacts.financial
+    const plainT = await mk('PlainTarget');
+    const plainS = await mk('PlainSource');
+    const okPlain = await api(`/contacts/${plainT.id}/merge`, { method: 'POST', token: noFinToken, body: { sourceIds: [plainS.id] } });
+    assert.equal(okPlain.status, 200, JSON.stringify(okPlain.data));
+
+    // Contacts with positive creditLimit or bank accounts are blocked without contacts.financial
+    const credT = await mk('CredTarget');
+    const credS = await mk('CredSource', { creditLimit: 5000000 });
+    const deniedCred = await api(`/contacts/${credT.id}/merge`, { method: 'POST', token: noFinToken, body: { sourceIds: [credS.id] } });
+    assert.equal(deniedCred.status, 403, `Expected 403 merging creditLimit without financial perm, got ${deniedCred.status}`);
+    assert.equal((await prisma.contact.findUnique({ where: { id: credS.id } })).isActive, true, 'source remains active on 403');
+
+    const bankT = await mk('BankTarget');
+    const bankS = await mk('BankSource', { bankAccounts: [{ bankName: 'Mandiri', accountNumber: `9988${TAG}`, accountHolder: 'PT Bank', isPrimary: true }] });
+    const deniedBank = await api(`/contacts/${bankT.id}/merge`, { method: 'POST', token: noFinToken, body: { sourceIds: [bankS.id] } });
+    assert.equal(deniedBank.status, 403, `Expected 403 merging bank accounts without financial perm, got ${deniedBank.status}`);
+  });
+
+  await t.test('C17: concurrent document creation vs contact merge never leaves an order on an archived source', async () => {
+    const uom = await prisma.uom.findFirstOrThrow({ where: { tenantId: adminInfo.tenant.id } });
+    const prod = await prisma.product.create({ data: { tenantId: adminInfo.tenant.id, companyId: adminInfo.activeCompany.id, name: `C17 Jasa ${TAG}`, internalReference: `C17-${TAG}`, productType: 'SERVICE', baseUomId: uom.id, salePrice: 100000, canBeSold: true } });
+    productIds.push(prod.id);
+
+    for (let i = 0; i < 3; i++) {
+      const target = await mk(`C17Target-${i}`);
+      const source = await mk(`C17Source-${i}`);
+      const [mergeRes, soRes] = await Promise.all([
+        api(`/contacts/${target.id}/merge`, { method: 'POST', token, body: { sourceIds: [source.id] } }),
+        api('/sales/orders', { method: 'POST', token, body: { customerId: source.id, lines: [{ lineType: 'PRODUCT', productId: prod.id, description: 'C17 race', quantity: 1, uomId: uom.id, unitPrice: 100000 }] } }),
+      ]);
+      assert.equal(mergeRes.status, 200, `round ${i} merge: ${JSON.stringify(mergeRes.data)}`);
+      if (soRes.status === 201) {
+        orderIds.push(soRes.data.id);
+        const stored = await prisma.salesOrder.findUniqueOrThrow({ where: { id: soRes.data.id }, select: { customerId: true } });
+        assert.equal(stored.customerId, target.id, `round ${i}: order created during merge must end up on active target, never archived source`);
+      } else {
+        assert.equal(soRes.status, 400, `round ${i}: if merge committed first, sales order must be rejected 400, got ${soRes.status}`);
+      }
+      assert.equal(await prisma.salesOrder.count({ where: { customerId: source.id } }), 0, `round ${i}: 0 orders left on archived source`);
+    }
   });
 });

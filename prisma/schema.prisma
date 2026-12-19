@@ -2543,6 +2543,8 @@ model Payment {
   reference      String?          @db.VarChar(255)
   status         PaymentStatus    @default(POSTED)
   idempotencyKey String           @db.VarChar(100)
+  /// SHA-256 of what the request asked for: the same key with another request is refused (null on payments made before it existed)
+  requestHash    String?          @db.VarChar(64)
   /// A refund of the open credit of another payment (an advance or an overpayment given back): the payment it takes the credit from
   refundOfId     String?
   /// What was received above the documents and written off to the difference account instead of kept open as a credit
@@ -3745,7 +3747,9 @@ model Project {
 
   @@unique([companyId, number])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, createdAt(sort: Desc)])
   @@index([customerId])
+  @@index([salesOrderId])
   @@map("mod_projects")
 }
 
@@ -3790,6 +3794,7 @@ model ProjectTask {
   timeEntries ProjectTimeEntry[]
 
   @@index([projectId, status, sortOrder])
+  @@index([tenantId, companyId, assigneeId, status])
   @@index([assigneeId])
   @@map("mod_project_tasks")
 }
@@ -3822,6 +3827,7 @@ model ProjectTimeEntry {
   @@unique([companyId, idempotencyKey])
   @@index([projectId, date])
   @@index([userId, date])
+  @@index([tenantId, companyId, status, date(sort: Desc)])
   @@map("mod_project_time_entries")
 }
 

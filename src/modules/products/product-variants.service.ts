@@ -12,6 +12,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import type { ModuleActor } from '../../core/modules/module-active.guard';
+import { MONEY_MAX, PRODUCT_NAME_MAX } from './product-limits';
 import { ProductsService } from './products.service';
 import {
   AttributeDto,
@@ -326,6 +327,9 @@ export class ProductVariantsService {
     if (dto.categoryId !== undefined && dto.categoryId !== null) {
       const cat = await this.prisma.productCategory.findFirst({ where: { id: dto.categoryId, tenantId: actor.tenantId, companyId: actor.companyId } });
       if (!cat) throw new BadRequestException('Category not found in this company');
+      if (dto.categoryId !== existing.categoryId && !cat.isActive) {
+        throw new BadRequestException(`The product category "${cat.name}" is archived. Choose an active one.`);
+      }
     }
 
     const data: Prisma.ProductTemplateUpdateInput = {};
@@ -441,11 +445,16 @@ export class ProductVariantsService {
     const planned = fresh.map((values) => {
       const extra = values.reduce((sum, v) => sum.add(v.priceExtra ?? 0), new Prisma.Decimal(0));
       const variantSalePrice = t.salePrice.add(extra);
+      if (variantSalePrice.gt(MONEY_MAX)) {
+        throw new BadRequestException('Variant sale price exceeds the maximum allowed amount.');
+      }
+      const comboLabel = values.map((v) => v.name).join(' / ');
+      const fullName = `${t.name} - ${comboLabel}`;
       return {
         values,
         key: keyOf(values),
         sku: `${t.skuPrefix}-${values.map((v) => v.code).join('-')}`,
-        name: `${t.name} - ${values.map((v) => v.name).join(' / ')}`,
+        name: fullName.length > PRODUCT_NAME_MAX ? fullName.slice(0, PRODUCT_NAME_MAX).trimEnd() : fullName,
         salePrice: variantSalePrice.lt(0) ? new Prisma.Decimal(0) : variantSalePrice,
       };
     });

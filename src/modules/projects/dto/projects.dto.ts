@@ -56,6 +56,10 @@ export class QueryProjectsDto {
   customerId?: string;
 
   @IsOptional()
+  @IsUUID('all')
+  salesOrderId?: string;
+
+  @IsOptional()
   @IsString()
   @MaxLength(100)
   search?: string;
@@ -146,8 +150,25 @@ export class QueryTasksDto {
   status?: (typeof TASK_STATUSES)[number];
 
   @IsOptional()
-  @IsIn(['me'])
-  assignee?: 'me';
+  @IsIn(PRIORITIES)
+  priority?: (typeof PRIORITIES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @IsString()
+  assignee?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  projectId?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  milestoneId?: string;
 }
 
 export class TimeEntryDto {
@@ -174,6 +195,41 @@ export class TimeEntryDto {
 
   @IsBoolean()
   billable: boolean;
+
+  @IsOptional()
+  @IsIn(['DRAFT', 'SUBMITTED'])
+  status?: 'DRAFT' | 'SUBMITTED';
+}
+
+export class UpdateTimeEntryDto {
+  @IsOptional()
+  @IsUUID('all')
+  taskId?: string | null;
+
+  @IsDateString({}, { message: 'Invalid date' })
+  date: string;
+
+  @Type(() => Number)
+  @IsInt({ message: 'Duration in minutes (whole number)' })
+  @Min(1, { message: 'Duration must be at least 1 minute' })
+  @Max(1440, { message: 'Duration must be at most 24 hours' })
+  minutes: number;
+
+  @IsString()
+  @MinLength(3, { message: 'The description must be at least 3 characters' })
+  @MaxLength(500)
+  description: string;
+
+  @IsBoolean()
+  billable: boolean;
+
+  @IsOptional()
+  @IsIn(['DRAFT', 'SUBMITTED'])
+  status?: 'DRAFT' | 'SUBMITTED';
+
+  @Type(() => Number)
+  @IsInt()
+  version: number;
 }
 
 export class TimeEntryStatusDto {
@@ -183,6 +239,11 @@ export class TimeEntryStatusDto {
 
   @IsIn(['APPROVED', 'REJECTED'])
   status: 'APPROVED' | 'REJECTED';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string | null;
 }
 
 export class QueryTimeEntriesDto {
@@ -197,6 +258,23 @@ export class QueryTimeEntriesDto {
   @IsOptional()
   @IsIn(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED'])
   status?: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @IsDateString()
+  dateFrom?: string;
+
+  @IsOptional()
+  @IsDateString()
+  dateTo?: string;
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  billable?: 'true' | 'false';
 
   @IsOptional()
   @Transform(toInt)

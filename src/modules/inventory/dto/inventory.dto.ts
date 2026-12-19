@@ -147,6 +147,7 @@ export class QueryLocationsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -615,6 +616,7 @@ export class QueryLotsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -708,6 +710,7 @@ export class QueryReorderingRulesDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -817,6 +820,7 @@ export class ReplenishmentItemDto {
   @Type(() => Number)
   @IsNumber(QTY)
   @Min(0.0001)
+  @Max(99999999999)
   quantity?: number;
 
   @IsOptional()
@@ -842,6 +846,7 @@ const SCRAP_STATUSES = ['DRAFT', 'VALIDATED', 'CANCELLED'] as const;
 export class QueryScrapOrdersDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -925,6 +930,7 @@ export class CreateReturnLineDto {
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Quantity must be a valid number (max. 4 decimals)' })
   @Min(0.0001, { message: 'Quantity must be greater than zero' })
+  @Max(99999999999, { message: 'Quantity is too large' })
   quantity: number;
 
   @IsOptional()
@@ -970,6 +976,7 @@ export class QueryOperationTypesDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   /** Opt-in paging: without `page` or `limit` the whole list is returned, as before */
@@ -1142,6 +1149,7 @@ export class QueryFefoDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0.0001)
+  @Max(99999999999)
   quantity: number;
 
   @IsOptional()

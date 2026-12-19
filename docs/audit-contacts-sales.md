@@ -12,8 +12,8 @@ Dokumen ini merangkum seluruh temuan audit modul **Contacts** dan **Sales**, sta
 
 | Modul | Temuan | ✅ | ◐ | ⚙️ | ⏳ | ➖ |
 | :-- | --: | --: | --: | --: | --: | --: |
-| Contacts | 22 | 14 | 2 | 0 | 5 | 1 |
-| Sales | 17 | 15 | 0 | 1 | 0 | 1 |
+| Contacts | 22 | 16 | 2 | 0 | 3 | 1 |
+| Sales | 17 | 16 | 0 | 1 | 0 | 0 |
 
 Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisasi, SQL injection, mass assignment, dan XSS diperiksa dan aman.
 
@@ -38,7 +38,7 @@ Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisas
 
 | # | Temuan | Status | Perbaikan / alasan | Tes |
 | :-- | :-- | :-- | :-- | :-- |
-| C9 | Alamat utama / rekening utama tidak dijamin satu | ◐ | Alamat utama kini selalu `isPrimary: true` (nilai `false` dari klien diabaikan), jadi kontak baru tidak lagi tanpa alamat utama atau berlipat. Rekening utama sudah dinormalkan satu per kontak. **Belum:** constraint DB (partial unique index tidak bisa ditulis di skema Prisma dan bisa gagal pada data lama) | `contacts-open-fixes` |
+| C9 | Alamat utama / rekening utama tidak dijamin satu | ◐ | Alamat utama kini selalu `isPrimary: true` (nilai `false` dari klien diabaikan) dan `updateWithAddress` kini mengunci baris `mod_contacts` (`FOR UPDATE`) sehingga pembaruan konkuren tidak bisa melahirkan alamat/rekening utama ganda. **Belum:** constraint DB (partial unique index tidak bisa ditulis di skema Prisma dan bisa gagal pada data lama) | `contacts-open-fixes` |
 | C10 | Cek siklus parent di luar transaksi | ✅ | Cek parent (diarsipkan, siklus) dipindah ke dalam transaksi tulis di bawah `pg_advisory_xact_lock` per company. Dua perubahan A→B dan B→A bersamaan: tepat satu menang (tanpa kunci, keduanya 200 dan siklus terbentuk — dibuktikan) | `contacts-open-fixes` |
 | C11 | Update menghapus-buat ulang alamat tambahan dan tag; audit mencatat `creditLimit` yang tidak dikirim | ✅ | Alamat tambahan dan tag dibandingkan: yang tidak berubah tetap memakai barisnya (id dan `createdAt`), hanya yang dihapus/baru yang diubah. Audit memakai `providedFields` dari request asli, reset limit dicatat terpisah (`creditLimitCleared`) | `contacts-open-fixes` |
 | C12 | Archive/restore dan `update` memakai `where: { id }` saja | ◐ | `setActiveState` dan `update` kini dibatasi `tenantId` + `companyId`. **Tidak ditambah:** pengecekan sub-kontak aktif, karena Odoo 19 tidak memblokir atau mengarsipkan anak saat induk diarsipkan | `contacts-open-fixes` |
@@ -53,9 +53,9 @@ Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisas
 | :-- | :-- | :-- |
 | C14 ⏳ | Konsistensi skema: `ContactAddress` tanpa `companyId`, `ContactTag` tanpa `tenantId` | Menambah kolom NOT NULL butuh backfill dan migrasi data; isolasi sudah terjaga lewat kontak induk. Dikerjakan hanya bila ada kebutuhan query langsung per company |
 | C16 ⏳ | `assertModuleActive` melakukan satu query DB per request | Cache akan membuat penonaktifan modul tidak langsung berlaku (tes `contacts` 18 mengandalkan itu); dampak performa kecil |
-| C17 ⏳ | Celah merge: dokumen yang tertahan kunci lalu lanjut setelah merge bisa menempel ke kontak yang sudah diarsipkan | Butuh perubahan di tiap modul penerbit dokumen (invoicing, sales, …) — di luar Contacts |
+| C17 ✅ | Celah merge: dokumen yang tertahan kunci lalu lanjut setelah merge bisa menempel ke kontak yang sudah diarsipkan | Diperbaiki via `assertActiveContactLocked` (`SELECT ... WHERE isActive = true FOR KEY SHARE`) di dalam transaksi tulis Sales, Invoicing, Order Invoicing, Purchase, dan Projects (`contacts-open-fixes`) |
 | C20 ⏳ | NPWP/NIK/NITKU terlihat oleh semua pemegang `contacts.read` | Disengaja (kebutuhan faktur/PPN; sama dengan Odoo). Ubah bila ingin dibatasi |
-| C21 ⏳ | Merge memindahkan rekening / mengambil credit limit tertinggi tanpa memeriksa `contacts.financial` | Risiko kecil: merge butuh `update` + `archive`, yang `employee` tidak punya |
+| C21 ✅ | Merge memindahkan rekening / mengambil credit limit tertinggi tanpa memeriksa `contacts.financial` | Diperbaiki: penggabungan kontak yang memiliki rekening bank atau `creditLimit > 0` kini ditolak `403` bila pemanggil tidak punya izin `contacts.financial` (`contacts-open-fixes`) |
 | C22 ➖ | Limiter login disimpan di memori (`Map`): reset saat restart dan tidak dibagi antar instance | Di luar Contacts |
 
 > `contacts.e2e` tes 17 ("JKT01 harus 0 kontak") gagal karena sisa data lama di `nusa_erp_test` (kontak "PT Cabang …" dan "PT Asing …" tertanggal 5 Desember). Itu masalah data uji, bukan kode; selesai dengan reset database uji + `_baseline.mjs`.
@@ -94,7 +94,7 @@ Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisas
 | :-- | :-- | :-- | :-- | :-- |
 | S15 | Agregasi laporan breakdown di memori dan penjumlahan dengan `Number` | ✅ | Per salesperson dan per customer sudah memakai `groupBy` + jumlah `Decimal`. Per product dan tren bulanan (`sales`) sekarang dihitung di database (`SUM`/`COUNT`, satu baris per produk/bulan; bulan dihitung di zona waktu server seperti sebelumnya); tanggal diikat dengan `utcTimestamp()` | `sales-breakdown` (9) |
 | S16 | `pause/resume/close` langganan memakai `update` tanpa syarat | ✅ | `updateMany` bersyarat (order masih CONFIRMED + state yang dibaca); kalah balapan = 409. Dua pause/close bersamaan: tepat satu menang, satu entri audit | `sales-subscription-state-race` |
-| S17 ➖ | `purchase.controller.ts` memakai pola izin `'*'` seperti S11 | — | Di luar Sales; tidak diubah | — |
+| S17 ✅ | `purchase.controller.ts` memakai pola izin `'*'` seperti S11 | ✅ | Sudah memakai pengecekan role `system-admin` (`0` kemunculan `includes('*')` di `apps/api/src/`) | `purchase` |
 
 ### 3.4 Verifikasi UI di browser
 
