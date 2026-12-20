@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';
 
-process.env.DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
 const BASE_URL = process.env.API_URL || 'http://127.0.0.1:4100/api/v1';
 if (!/_test\b|_test\?/.test(process.env.DATABASE_URL || '')) {
   throw new Error(

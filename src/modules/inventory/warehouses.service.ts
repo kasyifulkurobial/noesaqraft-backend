@@ -154,12 +154,34 @@ export class WarehousesService {
     const existing = await this.prisma.warehouse.findFirst({ where: { id, tenantId, companyId } });
     if (!existing) throw new NotFoundException('Warehouse not found');
 
-    if (dto.isActive === false && existing.isActive) {
-      const locations = await this.prisma.stockLocation.findMany({ where: { companyId, warehouseId: id }, select: { id: true } });
-      await this.assertLocationsCanBeArchived(companyId, locations.map((l) => l.id), `Warehouse "${existing.code}"`);
-    }
+    const toggling = dto.isActive !== undefined && dto.isActive !== existing.isActive;
 
     await this.prisma.$transaction(async (tx) => {
+      // Odoo stock.warehouse.write(active): the warehouse's locations and operation types follow it, so an archived warehouse
+      // can neither receive nor ship stock. Archiving is refused while stock, reservations or open operations remain, or
+      // while an operation type of another warehouse still defaults to one of its locations.
+      if (toggling) {
+        const locationIds = (await tx.stockLocation.findMany({ where: { companyId, warehouseId: id }, select: { id: true } })).map((l) => l.id);
+        if (dto.isActive === false) {
+          await this.assertLocationsCanBeArchived(companyId, locationIds, `Warehouse "${existing.code}"`, tx);
+          const borrowing = await tx.operationTypeConfig.findMany({
+            where: {
+              companyId,
+              isActive: true,
+              OR: [{ warehouseId: null }, { warehouseId: { not: id } }],
+              AND: [{ OR: [{ defaultSourceLocationId: { in: locationIds } }, { defaultDestinationLocationId: { in: locationIds } }] }],
+            },
+            select: { name: true },
+          });
+          if (borrowing.length > 0) {
+            throw new BadRequestException(
+              `${borrowing.map((t) => t.name).join(', ')} use a location of warehouse "${existing.code}" as default source or destination. Change them first.`,
+            );
+          }
+        }
+        await tx.stockLocation.updateMany({ where: { companyId, id: { in: locationIds } }, data: { isActive: dto.isActive } });
+        await tx.operationTypeConfig.updateMany({ where: { companyId, warehouseId: id }, data: { isActive: dto.isActive } });
+      }
       const routingLocs = await this.syncWarehouseRoutingLocations(
         tx,
         tenantId,
@@ -287,15 +309,32 @@ export class WarehousesService {
           : null
         : undefined;
 
+    const reparenting = dto.parentId !== undefined && dto.parentId !== existing.parentId;
+    const restoring = dto.isActive === true && !existing.isActive;
     await this.prisma.$transaction(async (tx) => {
-      if (dto.parentId !== undefined && dto.parentId !== existing.parentId) {
-        // Parent changes within a company are serialized so two concurrent updates (A under B, B under A) cannot both pass cycle detection
+      // Parent changes and restores within a company are serialized: two concurrent updates (A under B, B under A) cannot
+      // both pass cycle detection, and a parent cannot be archived while a child under it is being restored
+      if (reparenting || restoring || dto.isActive === false) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`location-parent:${companyId}`}))`;
-        if (dto.parentId) {
-          if (dto.parentId === id) throw new BadRequestException('A location cannot be its own parent');
-          const parent = await tx.stockLocation.findFirst({ where: { id: dto.parentId, tenantId, companyId } });
-          this.assertValidParent(parent, existing.warehouseId);
-          await this.assertNoCycle(companyId, id, dto.parentId, tx);
+      }
+      let parent: StockLocation | null = null;
+      if (reparenting && dto.parentId) {
+        if (dto.parentId === id) throw new BadRequestException('A location cannot be its own parent');
+        parent = await tx.stockLocation.findFirst({ where: { id: dto.parentId, tenantId, companyId } });
+        this.assertValidParent(parent, existing.warehouseId);
+        await this.assertNoCycle(companyId, id, dto.parentId, tx);
+      }
+
+      // A location comes back only under an active parent and warehouse (as a new one is created)
+      if (restoring) {
+        const parentId = dto.parentId !== undefined ? dto.parentId : existing.parentId;
+        const currentParent = parentId ? (parent ?? (await tx.stockLocation.findFirst({ where: { id: parentId, companyId } }))) : null;
+        if (currentParent && !currentParent.isActive) {
+          throw new BadRequestException(`The parent location "${currentParent.code}" is archived: restore it first, or move this location under an active one`);
+        }
+        if (existing.warehouseId) {
+          const warehouse = await tx.warehouse.findFirst({ where: { id: existing.warehouseId, companyId }, select: { isActive: true, code: true } });
+          if (!warehouse?.isActive) throw new BadRequestException(`Warehouse "${warehouse?.code ?? ''}" is archived: restore the warehouse instead`);
         }
       }
 
@@ -316,6 +355,13 @@ export class WarehousesService {
           ...(storageCategoryId !== undefined ? { storageCategoryId } : {}),
         },
       });
+      // The full code follows the new parent, for this location and everything under it (Odoo recomputes complete_name)
+      if (reparenting) await this.recodeSubtree(tx, companyId, existing, parent);
+    }).catch((err) => {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException('Moving this location gives it (or a sub-location) a code that is already used in this company');
+      }
+      throw err;
     });
     await this.audit.log({
       tenantId, companyId, userId, action: 'inventory.location.updated', entity: 'StockLocation', entityId: id,
@@ -427,7 +473,7 @@ export class WarehousesService {
         isActive: true,
         ...(requested.warehouseId ? { warehouseId: requested.warehouseId } : {}),
       },
-      orderBy: [{ sequence: 'asc' }],
+      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
 
     let source: string | undefined;
@@ -504,6 +550,32 @@ export class WarehousesService {
     if (parent.warehouseId !== warehouseId) {
       throw new BadRequestException('The parent location must be in the same warehouse');
     }
+  }
+
+  /**
+   * Rewrites the full code of a moved location (`<parent code>/<own segment>`; without a parent, the warehouse code as on
+   * creation) and of its descendants, walking the parent links rather than the old codes.
+   */
+  private async recodeSubtree(tx: Prisma.TransactionClient, companyId: string, moved: StockLocation, parent: StockLocation | null): Promise<void> {
+    const segmentOf = (code: string) => code.slice(code.lastIndexOf('/') + 1);
+    let prefix = parent?.code;
+    if (!prefix) {
+      const warehouse = moved.warehouseId ? await tx.warehouse.findFirst({ where: { id: moved.warehouseId, companyId }, select: { code: true } }) : null;
+      prefix = warehouse?.code ?? 'TRANSIT';
+    }
+    const renames: Array<{ id: string; code: string }> = [];
+    let level: Array<{ id: string; code: string }> = [{ id: moved.id, code: `${prefix}/${segmentOf(moved.code)}` }];
+    while (level.length > 0) {
+      renames.push(...level);
+      const children = await tx.stockLocation.findMany({ where: { companyId, parentId: { in: level.map((l) => l.id) } }, select: { id: true, code: true, parentId: true } });
+      const codeOf = new Map(level.map((l) => [l.id, l.code]));
+      level = children.map((c) => ({ id: c.id, code: `${codeOf.get(c.parentId!)}/${segmentOf(c.code)}` }));
+    }
+    const tooLong = renames.find((r) => r.code.length > 60);
+    if (tooLong) throw new BadRequestException(`The full location code "${tooLong.code}" would exceed 60 characters`);
+    // Two passes: a temporary code first, so swapping codes inside the subtree never collides with itself
+    for (const r of renames) await tx.stockLocation.update({ where: { id: r.id }, data: { code: `~${r.id}` } });
+    for (const r of renames) await tx.stockLocation.update({ where: { id: r.id }, data: { code: r.code } });
   }
 
   private async assertNoCycle(companyId: string, locationId: string, newParentId: string, db: Db = this.prisma): Promise<void> {

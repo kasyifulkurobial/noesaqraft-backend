@@ -676,7 +676,7 @@ export class PurchaseService {
       if (seen.has(productId)) continue;
       seen.add(productId);
       await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`vendor-price:${companyId}:${productId}`}))`;
+        await this.lockVendorPrices(tx, companyId, productId);
         const existingPrices = await tx.vendorProductPrice.findMany({
           where: { tenantId, companyId, productId, isActive: true },
           select: { vendorId: true },
@@ -698,6 +698,11 @@ export class PurchaseService {
         });
       });
     }
+  }
+
+  /** Serializes every write of one product's vendor prices (manual create/edit and the automatic price of a confirmation) */
+  private async lockVendorPrices(tx: Prisma.TransactionClient, companyId: string, productId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`vendor-price:${companyId}:${productId}`}))`;
   }
 
   /** Lock a confirmed PO to prevent edits or cancellation until unlocked (Odoo button_lock). */
@@ -981,19 +986,23 @@ export class PurchaseService {
     const validTo = payload.validTo ? documentDateOf(payload.validTo, 'valid-to date') : null;
     assertValidityRange(validFrom, validTo);
     const minQuantity = new Prisma.Decimal(payload.minQuantity ?? 1);
-    await this.assertNoIdenticalPrice(tenantId, companyId, { vendorId: payload.vendorId, productId: payload.productId, uomId: payload.uomId, minQuantity, currencyCode, validFrom, validTo });
-
-    const created = await this.purchaseRepository.createVendorPrice(tenantId, companyId, {
-      vendorId: payload.vendorId,
-      productId: payload.productId,
-      minQuantity,
-      uomId: payload.uomId,
-      currencyCode,
-      unitPrice: new Prisma.Decimal(payload.unitPrice),
-      leadTimeDays: payload.leadTimeDays ?? 1,
-      validFrom,
-      validTo,
-      isActive: payload.isActive !== undefined ? payload.isActive : true,
+    // The duplicate check and the write share one transaction under the product's vendor-price lock (the lock the
+    // automatic price of a PO confirmation takes): two identical prices sent at once cannot both pass the check
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.lockVendorPrices(tx, companyId, payload.productId);
+      await this.assertNoIdenticalPrice(tenantId, companyId, { vendorId: payload.vendorId, productId: payload.productId, uomId: payload.uomId, minQuantity, currencyCode, validFrom, validTo }, undefined, tx);
+      return this.purchaseRepository.createVendorPrice(tenantId, companyId, {
+        vendorId: payload.vendorId,
+        productId: payload.productId,
+        minQuantity,
+        uomId: payload.uomId,
+        currencyCode,
+        unitPrice: new Prisma.Decimal(payload.unitPrice),
+        leadTimeDays: payload.leadTimeDays ?? 1,
+        validFrom,
+        validTo,
+        isActive: payload.isActive !== undefined ? payload.isActive : true,
+      }, tx);
     });
     await this.trace(tenantId, companyId, userId, 'purchase.vendor_price.created', 'VendorProductPrice', (created as { id?: string })?.id ?? null, {
       vendorId: payload.vendorId,
@@ -1037,22 +1046,25 @@ export class PurchaseService {
     const finalTo = validTo !== undefined ? validTo : existing.validTo;
     assertValidityRange(finalFrom, finalTo);
     const minQuantity = payload.minQuantity !== undefined ? new Prisma.Decimal(payload.minQuantity) : undefined;
-    await this.assertNoIdenticalPrice(
-      tenantId,
-      companyId,
-      { vendorId: existing.vendorId, productId: existing.productId, uomId: payload.uomId ?? existing.uomId, minQuantity: minQuantity ?? existing.minQuantity, currencyCode: currencyCode ?? existing.currencyCode, validFrom: finalFrom, validTo: finalTo },
-      id,
-    );
-
-    const updatedPrice = await this.purchaseRepository.updateVendorPrice(tenantId, companyId, id, {
-      minQuantity,
-      uomId: payload.uomId,
-      currencyCode,
-      unitPrice: payload.unitPrice !== undefined ? new Prisma.Decimal(payload.unitPrice) : undefined,
-      leadTimeDays: payload.leadTimeDays,
-      validFrom,
-      validTo,
-      isActive: payload.isActive,
+    const updatedPrice = await this.prisma.$transaction(async (tx) => {
+      await this.lockVendorPrices(tx, companyId, existing.productId);
+      await this.assertNoIdenticalPrice(
+        tenantId,
+        companyId,
+        { vendorId: existing.vendorId, productId: existing.productId, uomId: payload.uomId ?? existing.uomId, minQuantity: minQuantity ?? existing.minQuantity, currencyCode: currencyCode ?? existing.currencyCode, validFrom: finalFrom, validTo: finalTo },
+        id,
+        tx,
+      );
+      return this.purchaseRepository.updateVendorPrice(tenantId, companyId, id, {
+        minQuantity,
+        uomId: payload.uomId,
+        currencyCode,
+        unitPrice: payload.unitPrice !== undefined ? new Prisma.Decimal(payload.unitPrice) : undefined,
+        leadTimeDays: payload.leadTimeDays,
+        validFrom,
+        validTo,
+        isActive: payload.isActive,
+      }, tx);
     });
     await this.trace(tenantId, companyId, userId, 'purchase.vendor_price.updated', 'VendorProductPrice', id, {
       vendorId: existing.vendorId,
@@ -1068,8 +1080,9 @@ export class PurchaseService {
     companyId: string,
     key: { vendorId: string; productId: string; uomId: string; minQuantity: Prisma.Decimal; currencyCode: string; validFrom: Date | null; validTo: Date | null },
     excludeId?: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<void> {
-    const same = await this.prisma.vendorProductPrice.findFirst({
+    const same = await db.vendorProductPrice.findFirst({
       where: { tenantId, companyId, ...key, ...(excludeId ? { id: { not: excludeId } } : {}) },
       select: { id: true },
     });

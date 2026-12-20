@@ -111,6 +111,7 @@ export class QueryLandedCostsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
@@ -134,5 +135,6 @@ export class QueryLandedCostsDto {
 export class QueryEligibleOperationsDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 }

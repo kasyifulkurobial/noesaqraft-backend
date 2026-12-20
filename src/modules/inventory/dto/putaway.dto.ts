@@ -61,6 +61,7 @@ export class UpdatePutawayRuleDto {
 export class QueryPutawayRulesDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()

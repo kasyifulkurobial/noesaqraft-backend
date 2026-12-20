@@ -35,6 +35,7 @@ import { CurrentUser } from '../../core/auth/decorators/current-user.decorator.j
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator.js';
 import { PurchaseOrderInvoiceStatus, PurchaseOrderReceiptStatus, PurchaseOrderStatus } from '@prisma/client';
 import { PURCHASE_SORT } from './purchase-sort.js';
+import { assertFilterDate } from '../../common/document-date.js';
 
 /** Disabling the Purchase app stops its API too, not only its menus. */
 export const PurchaseActiveGuard = ModuleActiveGuard('purchase', 'Purchase');
@@ -118,8 +119,8 @@ export class PurchaseController {
     }
     assertUuidParam(vendorId, 'Invalid vendor ID');
     if (search && search.length > PURCHASE_SEARCH_MAX) throw new BadRequestException(`Search text must be at most ${PURCHASE_SEARCH_MAX} characters`);
-    if (startDate && Number.isNaN(Date.parse(startDate))) throw new BadRequestException('Invalid startDate');
-    if (endDate && Number.isNaN(Date.parse(endDate))) throw new BadRequestException('Invalid endDate');
+    assertFilterDate(startDate, 'startDate');
+    assertFilterDate(endDate, 'endDate');
     if (sortBy && !Object.prototype.hasOwnProperty.call(PURCHASE_SORT, sortBy)) {
       throw new BadRequestException(`Cannot sort by "${sortBy}". Sort by one of: ${Object.keys(PURCHASE_SORT).join(', ')}`);
     }
@@ -317,8 +318,8 @@ export class PurchaseController {
     if (groupBy !== undefined && !PURCHASE_ANALYSIS_GROUPS.includes(groupBy)) {
       throw new BadRequestException(`Invalid groupBy "${groupBy}". Use one of: ${PURCHASE_ANALYSIS_GROUPS.join(', ')}`);
     }
-    if (startDate && Number.isNaN(Date.parse(startDate))) throw new BadRequestException('Invalid startDate');
-    if (endDate && Number.isNaN(Date.parse(endDate))) throw new BadRequestException('Invalid endDate');
+    assertFilterDate(startDate, 'startDate');
+    assertFilterDate(endDate, 'endDate');
     return this.purchaseService.getAnalysis(user.tenantId, this.getActiveCompanyId(user), { groupBy, startDate, endDate });
   }
 
@@ -430,7 +431,7 @@ export class PurchaseController {
     assertUuidParam(vendorId, 'Invalid vendor ID');
     assertUuidParam(productId, 'Invalid product ID');
     if (uomId && !UUID_RE.test(uomId)) throw new BadRequestException('Invalid unit of measure ID');
-    if (date && Number.isNaN(Date.parse(date))) throw new BadRequestException('Invalid date');
+    assertFilterDate(date, 'date');
     if (currencyCode && !/^[A-Za-z]{3,10}$/.test(currencyCode)) throw new BadRequestException('Invalid currency code');
     const companyId = this.getActiveCompanyId(user);
     const qty = quantity ? Number(quantity) : 1;

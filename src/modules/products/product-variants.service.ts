@@ -13,6 +13,7 @@ import { AuditService } from '../../core/audit/audit.service';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import type { ModuleActor } from '../../core/modules/module-active.guard';
 import { MONEY_MAX, PRODUCT_NAME_MAX } from './product-limits';
+import { lockStockOfProducts } from '../../common/sql/stock-lock';
 import { ProductsService } from './products.service';
 import {
   AttributeDto,
@@ -184,8 +185,13 @@ export class ProductVariantsService {
     if (dto.code !== undefined) data.code = dto.code.toUpperCase();
     if (dto.sequence !== undefined) data.sequence = dto.sequence;
     if (dto.priceExtra !== undefined) data.priceExtra = new Prisma.Decimal(dto.priceExtra);
+    const extraChanged = dto.priceExtra !== undefined && !val.priceExtra.equals(new Prisma.Decimal(dto.priceExtra));
     try {
-      await this.prisma.productAttributeValue.update({ where: { id: valueId }, data });
+      await this.prisma.$transaction(async (tx) => {
+        await tx.productAttributeValue.update({ where: { id: valueId }, data });
+        // The variants carrying this value are repriced (Odoo 19: variant price = template price + price_extra of its values)
+        if (extraChanged) await this.repriceVariants(tx, actor, { variantValues: { some: { attributeValueId: valueId } } });
+      });
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException('This attribute already has a value with that name or code');
       throw err;
@@ -343,9 +349,24 @@ export class ProductVariantsService {
     if (dto.trackingMethod !== undefined) data.trackingMethod = dto.trackingMethod;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
 
+    const trackingChanged = dto.trackingMethod !== undefined && dto.trackingMethod !== existing.trackingMethod;
+    const priceChanged = dto.salePrice !== undefined && !existing.salePrice.equals(new Prisma.Decimal(dto.salePrice));
     try {
       await this.prisma.$transaction(async (tx) => {
+        // Tracking is a template field in Odoo 19: every variant follows it. It runs the guard of a product edit (no tracking
+        // change under existing stock moves), under the stock lock and before the product rows, for each variant.
+        if (trackingChanged) {
+          const variantIds = (await tx.product.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId, templateId: id }, select: { id: true } })).map((v) => v.id);
+          if (variantIds.length > 0) {
+            await lockStockOfProducts(tx, actor.companyId, variantIds);
+            for (const productId of variantIds) {
+              await this.hooks.run('product.before-structure-change', tx, { tenantId: actor.tenantId, companyId: actor.companyId, productId, changes: ['tracking'] });
+            }
+            await tx.product.updateMany({ where: { id: { in: variantIds } }, data: { trackingMethod: dto.trackingMethod, updatedById: actor.userId } });
+          }
+        }
         await tx.productTemplate.update({ where: { id }, data });
+        if (priceChanged) await this.repriceVariants(tx, actor, { templateId: id });
         // Odoo 19 product_template.py:532-533 — archiving a template cascades archive to its active variants
         if (dto.isActive === false && existing.isActive) {
           const active = await tx.product.findMany({
@@ -396,6 +417,23 @@ export class ProductVariantsService {
     }
     await this.log(actor, 'product.template.deleted', id, { name: existing.name });
     return { success: true, message: `Template "${existing.name}" deleted.` };
+  }
+
+  /**
+   * Sets the sale price of variants to their template price plus the price extras of their attribute values (never below
+   * 0), as `generateVariants` priced them. A variant price edited by hand is overwritten, as Odoo computes `lst_price`.
+   */
+  private async repriceVariants(tx: Prisma.TransactionClient, actor: ModuleActor, where: Prisma.ProductWhereInput): Promise<void> {
+    const variants = await tx.product.findMany({
+      where: { ...where, tenantId: actor.tenantId, companyId: actor.companyId, templateId: { not: null } },
+      select: { id: true, salePrice: true, template: { select: { salePrice: true } }, variantValues: { select: { attributeValue: { select: { priceExtra: true } } } } },
+    });
+    for (const v of variants) {
+      const extra = v.variantValues.reduce((sum, x) => sum.add(x.attributeValue.priceExtra), new Prisma.Decimal(0));
+      const price = Prisma.Decimal.max(0, v.template!.salePrice.add(extra));
+      if (price.gt(MONEY_MAX)) throw new BadRequestException('Variant sale price exceeds the maximum allowed amount.');
+      if (!price.equals(v.salePrice)) await tx.product.update({ where: { id: v.id }, data: { salePrice: price, updatedById: actor.userId } });
+    }
   }
 
   /**

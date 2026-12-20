@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';
 
-process.env.DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
 const BASE_URL = process.env.API_URL || 'http://127.0.0.1:4100/api/v1';
 if (!/_test\b|_test\?/.test(process.env.DATABASE_URL || '')) {
   throw new Error(
@@ -108,7 +108,7 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
 
     // The default warehouse is the one of the first active receipt type (findFirst without an order follows the physical row order,
     // which any update of a warehouse row changes)
-    const firstReceiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: user.activeCompanyId, type: 'RECEIPT', isActive: true }, orderBy: { sequence: 'asc' } });
+    const firstReceiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: user.activeCompanyId, type: 'RECEIPT', isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
     warehouse = await prisma.warehouse.findUniqueOrThrow({ where: { id: firstReceiptType.warehouseId } });
     assert.ok(warehouse, 'Warehouse found');
 

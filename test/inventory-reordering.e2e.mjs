@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { PrismaClient } from '@prisma/client';
 
 const BASE_URL = process.env.API_URL || 'http://127.0.0.1:4100/api/v1';
-process.env.DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test?schema=public';
 if (!/_test\b|_test\?/.test(process.env.DATABASE_URL || '')) {
   throw new Error(
     'inventory-reordering.e2e.mjs refuses to run: DATABASE_URL must point to an isolated *_test database.',

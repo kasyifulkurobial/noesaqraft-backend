@@ -273,7 +273,7 @@ export class StockOperationsService {
             isActive: true,
             ...(locations.warehouseId ? { warehouseId: locations.warehouseId } : {}),
           },
-          orderBy: [{ sequence: 'asc' }],
+          orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
           select: { id: true, sequencePrefix: true },
         });
       }
@@ -684,7 +684,7 @@ export class StockOperationsService {
 
         // Odoo use_create_lots / use_existing_lots of the operation type: whether a receipt may make new lot numbers and pick existing ones
         const typeConfig = op.type === 'RECEIPT' && !op.returnOfId
-          ? await tx.operationTypeConfig.findFirst({ where: { companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) }, orderBy: [{ sequence: 'asc' }] })
+          ? await tx.operationTypeConfig.findFirst({ where: { companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] })
           : null;
         const createdLots = new Set<string>();
         // Serial numbers that come into stock on this document: one serial is one unit, so it can appear on one line only
@@ -968,7 +968,7 @@ export class StockOperationsService {
             isActive: true,
             ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}),
           },
-          orderBy: [{ sequence: 'asc' }],
+          orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         });
 
         // Determine backorder creation policy (Odoo 19 create_backorder: 'ask' | 'always' | 'never')
@@ -2202,7 +2202,7 @@ export class StockOperationsService {
     if (!op || !OUTGOING_TYPES.includes(op.type)) return true;
     const config = await tx.operationTypeConfig.findFirst({
       where: { companyId: op.companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) },
-      orderBy: [{ sequence: 'asc' }],
+      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
     return reservationDue(config, op.scheduledDate, new Date());
   }

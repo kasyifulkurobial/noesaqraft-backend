@@ -96,7 +96,7 @@ export class StockOperationsRepository {
     if (!backorderPolicy) {
       const cfg = await db.operationTypeConfig.findFirst({
         where: { companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) },
-        orderBy: [{ sequence: 'asc' }],
+        orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         select: { createBackorder: true },
       });
       backorderPolicy = cfg?.createBackorder ?? 'ASK';

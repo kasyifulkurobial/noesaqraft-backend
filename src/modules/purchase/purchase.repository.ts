@@ -680,8 +680,9 @@ export class PurchaseRepository {
     tenantId: string,
     companyId: string,
     data: Omit<Prisma.VendorProductPriceUncheckedCreateInput, 'tenantId' | 'companyId'>,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<any> {
-    return this.prisma.vendorProductPrice.create({
+    return db.vendorProductPrice.create({
       data: {
         ...data,
         tenantId,
@@ -695,8 +696,9 @@ export class PurchaseRepository {
     companyId: string,
     id: string,
     data: Prisma.VendorProductPriceUncheckedUpdateInput,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<any> {
-    return this.prisma.vendorProductPrice.update({
+    return db.vendorProductPrice.update({
       where: { id, tenantId, companyId },
       data,
     });

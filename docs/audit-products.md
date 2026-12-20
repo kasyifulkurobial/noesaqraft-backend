@@ -21,6 +21,7 @@ Dokumen ini merangkum audit modul **Products** (produk, kategori, UoM, packaging
 | T5 UoM/kategori nonaktif masih bisa dipakai produk | 1 | 1 | 0 |
 | T6 Biaya terlihat oleh pembaca saja | 1 | 1 | 0 |
 | T7 Kecil (packaging produk perusahaan lain, pencarian) | 1 | 1 | 0 |
+| T8 Varian tidak mengikuti template (audit kritis putaran 2) | 2 | 2 | 0 |
 
 Hasil pemeriksaan yang **aman** (diuji, tidak perlu perubahan):
 
@@ -111,6 +112,18 @@ Batas ada di satu file, `modules/products/product-limits.ts`, dengan komentar ko
   - `ProductCategoriesService.update`: validasi parent kategori + update kini dibungkus `this.prisma.$transaction` dengan `pg_advisory_xact_lock(hashtext('category-parent:' + companyId))` untuk menutup race siklus `A <-> B` paralel.
   - `UomController.getUoms` & `UomService.convert`: query `categoryId` non-UUID ditolak 400 (sebelumnya `P2023` 500), dan kuantitas ekstrem pada konversi (`1e500` / non-finite) ditolak 400.
 
+### T8 — Varian tidak mengikuti template (audit kritis putaran 2) ✅
+Laporan antigravity diperiksa ulang. `products-input-limits` memang lulus 13/13 dan tindak lanjut T7 (duplicate nama 255, batas varian, lock siklus kategori, `categoryId` UoM) terbukti di kode dan tes. Yang belum diperiksa siapa pun adalah hubungan template ke varian yang sudah dibuat.
+
+| # | Temuan | Bukti sebelum perbaikan | Perbaikan |
+| :-- | :-- | :-- | :-- |
+| PR-A (sedang) | Tracking template tidak berlaku ke varian. Di Odoo 19 tracking adalah field template dan berlaku untuk semua varian. | Template diubah ke `LOT`, kedua varian tetap `NONE`; detail template menampilkan `LOT`. | Mengubah tracking template menulis tracking yang sama ke **semua** varian dalam transaksi yang sama, dengan aturan edit produk: kunci stok varian (`lockStockOfProducts`) dan hook `product.before-structure-change` per varian. Varian yang sudah punya pergerakan stok → 400, template dan varian tidak berubah. |
+| PR-B (rendah, paritas) | Harga varian tidak dihitung ulang saat harga template atau tambahan harga nilai atribut berubah. Di Odoo 19 harga varian = harga template + `price_extra` nilainya. | Template 10000 → 20000: varian tetap 10000/10500. Tambahan ukuran L 500 → 3000: varian L tetap 10500. | `repriceVariants`: harga template berubah → semua variannya; `priceExtra` nilai berubah → varian yang memakai nilai itu. Harga = harga template + jumlah tambahan, minimal 0, ditolak 400 bila melebihi batas uang. Satu transaksi dengan perubahan pemicunya. |
+
+**Keputusan yang diambil (PR-B):** mengikuti Odoo, karena pengguna tidak memilih dan aturan proyek adalah paritas Odoo 19. Akibatnya harga jual varian yang diedit manual **akan ditimpa** saat harga template atau tambahan nilainya berubah (Odoo menghitung `lst_price`, tidak menyimpannya per varian). Harga beli (`purchasePrice`) tetap per varian, seperti `standard_price` Odoo.
+
+**Tidak diubah (dicatat):** kebijakan beli/tagih, kategori, dan nama template juga field template di Odoo, tetapi tidak ikut disalin ke varian. Mengubah kategori varian melewati hook `product.cost-changed` (kategori menentukan akun valuasi), jadi tidak disalin diam-diam; perlu keputusan dan jalur sendiri bila diinginkan.
+
 ---
 
 ## 4. Audit UI: "pakai Vuetify semua"
@@ -141,6 +154,7 @@ Batas ada di satu file, `modules/products/product-limits.ts`, dengan komentar ko
 - **Web (Vuetify):** `ProductArchiveModal.vue`, `variants/ProductAttributesView.vue`, `variants/ProductTemplateDetailView.vue`.
 - **Web (T6):** `ProductsListView.vue`, `ProductDetailView.vue` (tampilkan "—"), `ProductFormView.vue` (penanganan `null`); `core-manifest` kedua salinan: tipe biaya dapat `null`.
 - **Web (T4/T5):** `ProductTemplateDetailView.vue` (Archive/Restore dengan `products.archive`), `ProductFormView.vue` (kategori diarsipkan disembunyikan). `vue-tsc --noEmit` lulus. 
+- **Kode (T8):** `product-variants.service.ts` (`updateTemplate`: tracking ke semua varian di bawah kunci stok + hook `product.before-structure-change`, harga lewat `repriceVariants`; `updateValue`: transaksi + `repriceVariants` untuk varian yang memakai nilai itu). Tidak ada perubahan skema.
 
 ---
 
@@ -157,6 +171,7 @@ API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test node --test 
 | `products-input-limits` (baru, 13 test: P1–P11) | T1 (15 input buruk di create, 7 di update, nilai batas atas diterima, mata uang), kategori/UoM/packaging (batas panjang dan angka, nilai batas atas faktor dan precision, nama packaging spasi, barcode kosong), T2 (faktor 0.0000004/0.0000001/0.1234567/0 ditolak; 0.000001 diterima; precision bawaan), T3 (8 create SKU paralel, 8 create barcode paralel, produk vs packaging berebut barcode ×3, dua update barcode paralel, kategori/kategori UoM/simbol/nama UoM/nama packaging paralel), dan tindak lanjut P9–P11 (duplicate nama 255 karakter, batas `sequence`/`priceExtra`/nama & harga varian + `updateTemplate` kategori arsip, race siklus kategori A ↔ B, `GET /uom?categoryId` invalid UUID & `convert` ekstrem). |
 | `products-archive-refs` (baru, 5 test) | T4: user tanpa `products.archive` ditolak 403 untuk arsip, restore, dan mengirim `isActive` apa pun (varian dan reordering rule tetap aktif), tetap bisa mengubah nama; admin mengarsipkan → varian nonaktif **dan** reordering rule nonaktif; restore template tidak mengaktifkan varian. T5: kategori, UoM pembelian, dan UoM dasar nonaktif ditolak di create dan update; produk lama dengan kategori yang diarsipkan tetap bisa diedit dan dilepas; referensi aktif diterima. **Gagal pada kode lama:** dijalankan ke API lama, 3 test gagal (403 tidak ada, rule tetap aktif, produk dibuat dengan kategori nonaktif). |
 | `products-cost-access` (baru, 9 test) | T6: user `products.read` saja mendapat `null` pada list, detail, lookup barcode, dan template; admin, `purchase.read`, `sales.read`, `products.update`, `inventory.reports.read` tetap melihat biaya; harga jual tetap terlihat. T7: packaging produk company lain 404; `search` 101 karakter 400 (100 diterima); `categoryId` non-UUID 400; empat indeks trigram ada; modul Products nonaktif → 403 di products, categories, uom, templates, attributes, packagings. Pembuktian "gagal pada kode lama" hanya diperiksa lewat probe awal audit (T6/T7 terlihat di 6 temuan tersisa), suite ini sendiri tidak dijalankan ke kode lama. |
+| `inventory-products-purchase-followup` (baru, 10 test; bagian Products) | PR-A/PR-B: harga template 10000 → 20000 membuat varian 20000/20500 dan biaya tetap per varian; tambahan L 500 → 3000 → varian L 23000, S tetap; tambahan −50000 → harga 0; tracking `LOT` ke semua varian; setelah varian punya stok, ganti tracking 400 dan template serta varian tetap `LOT`. |
 | `products`, `products-audit-fixes`, `product-packagings` | 21 + 8 + 16 = 45/45 lulus sebelum perbaikan; lulus juga sesudah |
 | Seluruh 90 suite e2e + 8 file unit | dijalankan ulang sesudah perbaikan (hasil di bawah) |
 
@@ -174,6 +189,8 @@ Tindak lanjut ulang: seluruh 6 suite Products (`products-input-limits` 13/13, `p
 - Kegagalan `contacts`, `sales-email-smtp`, dan `analytic-followups` tidak saya jalankan pada kode sebelum perbaikan; kesimpulan "tidak terkait" berasal dari isi test dan pesan galatnya, bukan dari perbandingan.
 - Probe pembuktian awal ada di folder scratchpad sesi, bukan di repo; kasus pentingnya dipindahkan ke `products-input-limits`.
 - Test DB berisi banyak sisa data tes lama (≈10 ribu produk); angka performa daftar dipengaruhi itu. Fixture audit ini dibersihkan (nol sisa terverifikasi).
+
+**Regresi putaran 2 (sesudah T8):** keenam suite Products lulus penuh (`products` 21/21, `products-audit-fixes` 8/8, `product-packagings` 16/16, `products-input-limits` 13/13, `products-archive-refs` 5/5, `products-cost-access` 9/9), begitu juga `inventory-products-purchase-followup` 11/11 dan regresi Inventory/Purchase/Invoicing/POS/Sales (rincian di [audit-inventory.md](audit-inventory.md) §6). `product-packagings` dan `products-audit-fixes` dulu mengunci `DATABASE_URL` ke port 5432 di dalam file; kini mengambilnya dari env (cadangan 5432) dan lulus 16/16 dan 8/8 saat dijalankan langsung (lihat catatan di dokumen Inventory).
 
 ---
 

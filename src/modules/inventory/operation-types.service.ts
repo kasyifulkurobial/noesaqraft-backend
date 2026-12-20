@@ -318,13 +318,13 @@ export class OperationTypesService {
     if (warehouseId) {
       const scoped = await db.operationTypeConfig.findFirst({
         where: { companyId, type, warehouseId, isActive: true },
-        orderBy: { sequence: 'asc' },
+        orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       });
       if (scoped) return scoped;
     }
     return db.operationTypeConfig.findFirst({
       where: { companyId, type, isActive: true },
-      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
   }
 

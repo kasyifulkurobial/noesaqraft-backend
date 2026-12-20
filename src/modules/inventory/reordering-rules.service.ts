@@ -467,7 +467,7 @@ export class ReorderingRulesService {
     // replenishment twice before confirming the first RFQ asks the vendor for the same goods twice (Odoo: "quantity in RFQ").
     const receiptType = await this.prisma.operationTypeConfig.findFirst({
       where: { companyId, type: 'RECEIPT', isActive: true },
-      orderBy: { sequence: 'asc' },
+      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       select: { defaultDestinationLocationId: true },
     });
     // An RFQ is destined for its own warehouse; one without a warehouse goes to the default receiving location
@@ -575,7 +575,7 @@ export class ReorderingRulesService {
       }),
       this.prisma.operationTypeConfig.findFirst({
         where: { companyId, type: 'RECEIPT', isActive: true },
-        orderBy: { sequence: 'asc' },
+        orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         select: { defaultDestinationLocationId: true },
       }),
       this.prisma.purchaseOrderLine.findMany({
