@@ -141,4 +141,51 @@ test('Invoicing and Accounting: amount limits and parallel creation', async (t) 
     assert.equal(ups.filter((r) => r.status === 200).length, 1, ups.map((r) => r.status).join(','));
     assert.equal(ups.filter((r) => r.status === 409).length, 1);
   });
+
+  await t.test('concurrent parent-account updates cannot create a cycle', async () => {
+    const suffix = Date.now().toString().slice(-4);
+    const accA = await api('POST', '/accounting/accounts', {
+      ...A,
+      body: { code: `69${suffix}1`, name: `Cycle A ${TAG}`, type: 'EXPENSE', reportGroup: 'OPERATING_EXPENSE' },
+    });
+    const accB = await api('POST', '/accounting/accounts', {
+      ...A,
+      body: { code: `69${suffix}2`, name: `Cycle B ${TAG}`, type: 'EXPENSE', reportGroup: 'OPERATING_EXPENSE' },
+    });
+    assert.ok(accA.status === 201 && accB.status === 201, `account setup: ${accA.status} ${accB.status}`);
+    const [rA, rB] = await Promise.all([
+      api('PUT', `/accounting/accounts/${accA.data.id}`, { ...A, body: { parentId: accB.data.id } }),
+      api('PUT', `/accounting/accounts/${accB.data.id}`, { ...A, body: { parentId: accA.data.id } }),
+    ]);
+    assert.ok([200, 400].includes(rA.status) && [200, 400].includes(rB.status), `unexpected status: ${rA.status}, ${rB.status}`);
+    assert.ok(rA.status === 400 || rB.status === 400, 'at least one update must fail with circular hierarchy');
+    const [latestA, latestB] = await Promise.all([
+      prisma.financialAccount.findUniqueOrThrow({ where: { id: accA.data.id }, select: { parentId: true } }),
+      prisma.financialAccount.findUniqueOrThrow({ where: { id: accB.data.id }, select: { parentId: true } }),
+    ]);
+    assert.ok(!(latestA.parentId === accB.data.id && latestB.parentId === accA.data.id), 'accounts must never form A <-> B cycle');
+    await api('PUT', `/accounting/accounts/${accA.data.id}`, { ...A, body: { parentId: null, isActive: false } });
+    await api('PUT', `/accounting/accounts/${accB.data.id}`, { ...A, body: { parentId: null, isActive: false } });
+  });
+
+  await t.test('lock dates reject out-of-range years and analytic search enforces max length', async () => {
+    const low = await api('PUT', '/accounting/lock-dates', { ...A, body: { fiscalLockDate: '0001-01-01' } });
+    assert.equal(low.status, 400, JSON.stringify(low.data));
+    const high = await api('PUT', '/accounting/lock-dates', { ...A, body: { taxLockDate: '9999-12-31' } });
+    assert.equal(high.status, 400, JSON.stringify(high.data));
+    const longSearch = await api('GET', `/accounting/analytic/accounts?search=${'a'.repeat(101)}`, A);
+    assert.equal(longSearch.status, 400, JSON.stringify(longSearch.data));
+  });
+
+  await t.test('parallel invoice postings assign distinct sequence numbers with zero P2002 errors', async () => {
+    const created = await Promise.all(Array.from({ length: 4 }, (_, i) => makeInvoice([line(1, 10 + i)])));
+    assert.ok(created.every((r) => r.status === 201), 'all drafts created');
+    const posted = await Promise.all(
+      created.map((r) => api('POST', `/invoicing/invoices/${r.data.id}/post`, { ...A, body: { version: r.data.version } })),
+    );
+    assert.ok(posted.every((r) => r.status === 201), `expected all 201, got ${posted.map((r) => r.status).join(',')}`);
+    const numbers = posted.map((r) => r.data.documentNumber);
+    assert.equal(new Set(numbers).size, 4, `duplicate numbers: ${numbers.join(',')}`);
+    assert.ok(numbers.every((n) => /^INV\/\d{4}\/\d{6}$/.test(n)), `unexpected format: ${numbers.join(',')}`);
+  });
 });

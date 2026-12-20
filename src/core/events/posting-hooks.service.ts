@@ -44,6 +44,11 @@ export interface SalesOrderConfirmContext {
   userId?: string | null;
   /** The user may confirm over the credit limit and chose to */
   overrideCreditLimit: boolean;
+  /**
+   * The order is already confirmed and its lines were edited: `orderAmount` is its new total, of which what is invoiced (draft or
+   * posted) is already counted elsewhere, so only the rest is checked. Without it the order is being confirmed.
+   */
+  isEdit?: boolean;
   /** Filled by the hook when the limit was exceeded and the override let the order through (the caller audits it) */
   creditOverride?: { creditLimit: string; exposure: string };
 }

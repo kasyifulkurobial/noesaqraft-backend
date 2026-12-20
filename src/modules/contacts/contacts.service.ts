@@ -417,6 +417,14 @@ export class ContactsService {
       throw new NotFoundException(`Contact "${id}" was not found in the active company.`);
     }
 
+    // The same rule as when a parent is chosen: an archived contact cannot be the parent of an active one
+    if (contact.parentContactId) {
+      const parent = await this.contactsRepo.findParentCandidate(tenantId, companyId, contact.parentContactId);
+      if (parent && !parent.isActive) {
+        throw new BadRequestException('The parent contact is archived: restore it first, or remove the parent from this contact');
+      }
+    }
+
     await this.contactsRepo.setActiveState(tenantId, companyId, id, true, userId);
 
     await this.audit.log({

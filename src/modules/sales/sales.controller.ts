@@ -201,6 +201,10 @@ export class SalesController {
     @Body() dto: UpdateSalesOrderDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
+    // Raising a confirmed order over the credit limit is the same override as confirming over it
+    if (dto.overrideCreditLimit && !user.roles?.includes('system-admin') && !user.permissions.includes('sales.credit.override')) {
+      throw new ForbiddenException('Confirming over the customer credit limit needs the permission sales.credit.override.');
+    }
     return this.salesService.updateSalesOrder(
       user.tenantId,
       companyId,

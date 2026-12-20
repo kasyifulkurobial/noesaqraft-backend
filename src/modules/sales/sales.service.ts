@@ -409,7 +409,7 @@ export class SalesService {
 
     // A confirmed order can still be edited (quantities, new lines, notes), within what was delivered and invoiced already
     if (existing.status === 'CONFIRMED') {
-      return this.updateConfirmedOrder(tenantId, companyId, userId, existing, dto);
+      return this.updateConfirmedOrder(tenantId, companyId, userId, existing, dto, Boolean(dto.overrideCreditLimit));
     }
 
     if (existing.status !== 'DRAFT' && existing.status !== 'SENT') {
@@ -618,6 +618,7 @@ export class SalesService {
     userId: string,
     existing: Prisma.SalesOrderGetPayload<object>,
     dto: UpdateSalesOrderDto,
+    overrideCreditLimit = false,
   ): Promise<SalesOrderDetailDto> {
     const id = existing.id;
     if (existing.isSubscription) {
@@ -675,6 +676,17 @@ export class SalesService {
     }
 
     const createdLineIds: string[] = [];
+    // Set by the credit-limit hook when an override let a raised order through
+    const creditCheck: SalesOrderConfirmContext = {
+      tenantId,
+      companyId,
+      documentId: id,
+      customerId: existing.customerId,
+      orderAmount: comp ? comp.docTotalAmount.toString() : existing.totalAmount.toString(),
+      userId,
+      overrideCreditLimit,
+      isEdit: true,
+    };
     await this.prisma.$transaction(async (tx) => {
       const claimed = await tx.salesOrder.updateMany({
         where: { id, tenantId, companyId, status: 'CONFIRMED', isLocked: false, version: existing.version },
@@ -737,7 +749,30 @@ export class SalesService {
           version: { increment: 1 },
         },
       });
-    });
+      // Raising the amount of a confirmed order is a new commitment of the customer: the credit limit is checked as at confirmation.
+      // Lowering it, or editing without a change of amount, never needs it (a customer already over the limit can still correct an order down)
+      if (comp && comp.docTotalAmount.gt(existing.totalAmount)) {
+        await this.hooks.run('sales-order.before-confirm', tx, creditCheck);
+      }
+    }, { maxWait: 15_000, timeout: 30_000 });
+
+    if (creditCheck.creditOverride) {
+      await this.auditService.log({
+        tenantId,
+        companyId,
+        userId,
+        action: 'sales.order.credit_limit_overridden',
+        entity: 'SalesOrder',
+        entityId: id,
+        payload: {
+          documentNumber: existing.documentNumber,
+          customerId: existing.customerId,
+          creditLimit: creditCheck.creditOverride.creditLimit,
+          exposure: creditCheck.creditOverride.exposure,
+          via: 'lines-edit',
+        },
+      });
+    }
 
     await this.auditService.log({
       tenantId,
@@ -937,7 +972,7 @@ export class SalesService {
         );
       }
       await this.hooks.run('sales-order.before-confirm', tx, creditCheck);
-    });
+    }, { maxWait: 15_000, timeout: 30_000 });
 
     if (creditCheck.creditOverride) {
       await this.auditService.log({

@@ -221,6 +221,11 @@ export class CreateSalesOrderDto {
 }
 
 export class UpdateSalesOrderDto {
+  /** Raise a confirmed order over the customer credit limit anyway: needs the permission sales.credit.override */
+  @IsOptional()
+  @IsBoolean({ message: 'overrideCreditLimit must be true or false' })
+  overrideCreditLimit?: boolean;
+
   /** The version the editor loaded; when given, an edit made on an older copy is refused (409) */
   @IsOptional()
   @Type(() => Number)

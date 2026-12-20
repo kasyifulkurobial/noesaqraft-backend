@@ -12,10 +12,10 @@ Dokumen ini merangkum seluruh temuan audit modul **Contacts** dan **Sales**, sta
 
 | Modul | Temuan | ✅ | ◐ | ⚙️ | ⏳ | ➖ |
 | :-- | --: | --: | --: | --: | --: | --: |
-| Contacts | 22 | 16 | 2 | 0 | 3 | 1 |
-| Sales | 17 | 16 | 0 | 1 | 0 | 0 |
+| Contacts | 24 | 18 | 2 | 0 | 3 | 1 |
+| Sales | 21 | 20 | 0 | 1 | 0 | 0 |
 
-Tidak ada celah keamanan kritis di kedua modul. Isolasi tenant/company, otorisasi, SQL injection, mass assignment, dan XSS diperiksa dan aman.
+Isolasi tenant/company, otorisasi, SQL injection, mass assignment, dan XSS diperiksa dan aman. **Putaran ketiga (§7)** menemukan enam celah baru, empat di antaranya pada perbaikan putaran sebelumnya (batas kredit dan `contacts.financial`); semuanya sudah diperbaiki dan diuji. Pernyataan "tidak ada celah" pada putaran sebelumnya terlalu kuat: lihat §7.5.
 
 ---
 
@@ -138,9 +138,12 @@ POST /sales/orders/:id/send-email
 POST /sales/orders/:id/confirm   { overrideCreditLimit?: boolean }
   1. Klaim status (updateMany: status+versi) → kalah balapan = 409
   2. Hook 'sales-order.before-confirm' (dalam transaksi yang sama, dijalankan Invoicing)
+       kunci per customer (pg_advisory_xact_lock): konfirmasi satu customer berjalan satu per satu
        eksposur = piutang terbuka (bersih kredit)
+                + invoice customer yang masih DRAFT
                 + order CONFIRMED lain yang masih TO_INVOICE (total − sudah ditagih)
                 + order ini
+       (semua dibaca lewat transaksi konfirmasi itu sendiri, bukan koneksi kedua)
        creditLimit ≤ 0 / kosong → tidak diperiksa
        eksposur ≤ limit          → lolos
        eksposur > limit:
@@ -149,6 +152,8 @@ POST /sales/orders/:id/confirm   { overrideCreditLimit?: boolean }
   3. Override tanpa izin `sales.credit.override` (dan bukan system-admin) → 403
 ```
 UI: dialog `CreditLimitDialog` — pengguna ber-izin melihat "Confirm anyway"; lainnya hanya "Close".
+
+**Edit order yang sudah CONFIRMED** (`PATCH /sales/orders/:id`): bila total baru **lebih besar** dari total lama, hook yang sama dijalankan dalam transaksi edit (`isEdit`: yang sudah ditagih, draft maupun terposting, tidak dihitung dua kali). Menurunkan total tidak pernah diperiksa, jadi customer yang sudah di atas limit tetap bisa mengoreksi ke bawah. Menimpa limit saat edit memakai `overrideCreditLimit: true` dengan izin dan audit yang sama (`via: 'lines-edit'`). Form edit order (`SalesOrderFormView`) menampilkan dialog "Credit limit exceeded" dengan tombol **Save anyway** bagi pengguna ber-izin `sales.credit.override`; lainnya hanya melihat alasan dan tombol **Close**. Teks dialog dipakai bersama dengan `CreditLimitDialog` (`features/sales/credit-limit.ts`).
 
 ### 4.3 Merge kontak
 ```
@@ -164,6 +169,7 @@ Butuh `contacts.update` + `contacts.archive`.
 - `contacts.financial` diperlukan untuk **melihat** dan **menulis** `bankAccounts` dan `creditLimit`.
 - Daftar kontak tidak pernah membawa kedua field itu. Tanpa izin: field hilang dari detail, menulisnya → 403, dan form tidak mengirimnya (rekening tersimpan tidak terhapus).
 - Diberikan ke `company-admin`; `system-admin` otomatis; `employee` tidak.
+- Aturannya satu: `canSeeContactFinancials` (`core/commercial/contact-financials.ts`), dipakai Contacts **dan** `GET /invoicing/integrations/contacts/:id` (tanpa izin: `creditLimit` dan `availableCredit` dikembalikan `0.00`; `creditExceeded` tetap ada karena hanya ya/tidak). Pesan penolakan batas kredit saat konfirmasi memang memuat angka limit: pengguna ber-izin `sales.confirm` perlu tahu mengapa, agar dapat meminta override.
 
 ### 4.5 Margin pada baris order
 ```
@@ -218,4 +224,51 @@ API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test?schema=publi
 | :-- | :-- |
 | Contacts | `contacts-open-fixes`, `contacts-merge-fixes`, `contacts-crm-parity`, `contacts`, `cors` |
 | Sales | `sales`, `sales-parity`, `sales-invoice-status`, `sales-race-limits`, `sales-input-limits`, `sales-audit-fixes`, `sales-lines-batch`, `sales-set-to-quotation-permission`, `sales-subscription`, `sales-subscription-batch`, `sales-subscription-state-race`, `sales-breakdown`, `sales-report-templates`, `sales-email-smtp`, `sales-credit-limit`, `sales-margin-crm-assignment` |
+| Putaran ketiga | `sales-credit-limit-hardening` |
 | Regresi terkait | `invoicing`, `commercial`, `confirmed-order-edit`, `order-cancel-return-scrap`, `vat-orders`, `crm-customers-quotations`, `analytic-followups`, `payment-credits`, `security-fixes-2`, `auth-rbac`, `pos` |
+
+---
+
+## 7. Putaran ketiga: audit kritis atas laporan ini
+
+Dipicu oleh pertanyaan mengapa audit pertama menyatakan "aman" padahal putaran kedua menemukan banyak bug. Metodenya diubah: bukan membaca endpoint satu per satu, melainkan mencoba **menembus tiap penjaga dari jalur lain**, menjalankan penjaga baru **secara paralel dan di bawah beban**, dan memeriksa **siapa lagi yang membaca data yang sama**. Setiap temuan dibuktikan lebih dulu dengan skrip terhadap `nusa_erp_test`, baru diperbaiki.
+
+### 7.1 Klaim putaran kedua yang dibuktikan benar
+
+- 18 suite Contacts/Sales lulus penuh (satu kegagalan: `contacts` tes 17, data sisa di JKT01 sejak 5 Des, bukan kode).
+- Penulis tanpa `contacts.financial` ditolak 403 untuk `bankAccounts: []`, `creditLimit: 0`, dan `creditLimit` saat create; `companyId`/`isActive` di body ditolak 400.
+- Isolasi company: order, kontak, customer, parent, dan salesperson lintas company ditolak (produk lintas company tidak teruji: JKT01 tidak punya produk di database uji).
+- 66 kombinasi nilai query aneh di 6 endpoint daftar tidak menghasilkan satu pun 500.
+- Order yang sudah punya invoice tidak dapat dikembalikan ke quotation.
+- Merge: seluruh 22 kolom skema yang menunjuk ke `Contact` dipindahkan atau diblokir (dicocokkan dengan `schema.prisma`).
+
+### 7.2 Temuan baru dan perbaikannya
+
+| # | Temuan | Bukti sebelum perbaikan | Perbaikan | Tes |
+| :-- | :-- | :-- | :-- | :-- |
+| S18 ✅ | **Edit order CONFIRMED melewati batas kredit.** Hook hanya dijalankan saat konfirmasi | Limit 1.000, order 500 dikonfirmasi lalu diedit menjadi 5.000.000: 200 | `updateConfirmedOrder` menjalankan hook yang sama bila total naik; `overrideCreditLimit` di `UpdateSalesOrderDto` dengan izin `sales.credit.override`; audit | `sales-credit-limit-hardening` 1, 2 |
+| S19 ✅ | **Balapan batas kredit.** Hook membaca data yang sudah commit dan `FOR KEY SHARE` tidak saling menunggu, jadi konfirmasi paralel melihat eksposur yang sama | 8 order @300 dikonfirmasi paralel terhadap limit 1.000: seluruh 8 lolos (2.400) pada 4 dari 6 ronde | Hook mengambil `pg_advisory_xact_lock` per customer (hanya bila customer punya limit) sebelum menghitung eksposur | `…-hardening` 3 (3 ronde × 8: tepat 3 lolos) |
+| S20 ✅ | **Konfirmasi paralel dengan limit menjadi 500.** Hook memanggil `contactSummary` lewat `this.prisma`: satu konfirmasi memakai dua koneksi, pool (8 core: 17) habis dan transaksi kedaluwarsa | 12 paralel: 11 gagal 500; 40 paralel: 40 gagal 500. Tanpa limit, 40 paralel semuanya lolos | `contactSummary(actor, id, db)` menerima transaksi; hook melewatkan `tx`. Transaksi konfirmasi dan edit diberi `maxWait` 15 dtk dan `timeout` 30 dtk | `…-hardening` 4 (30 paralel: semua 201) |
+| S21 ✅ | **Draft invoice tidak dihitung dalam eksposur.** Order yang ditagih berstatus INVOICED (keluar dari daftar "masih ditagih") dan piutang hanya menghitung invoice terposting | Order 800 dengan invoice draft, lalu order 500 pada limit 1.000: lolos | Invoice customer berstatus DRAFT dijumlahkan; pesan penolakan menyebut "draft invoices" | `…-hardening` 5 |
+| C23 ✅ | **`creditLimit` bocor lewat Invoicing.** `GET /invoicing/integrations/contacts/:id` hanya meminta `invoicing.read` | Pengguna `invoicing.read` tanpa `contacts.financial` menerima `creditLimit=7777000.00` | Satu aturan bersama `canSeeContactFinancials` dipindah ke `core/commercial`; endpoint mengembalikan `0.00` untuk `creditLimit` dan `availableCredit` tanpa izin. Rekening bank tidak bocor: hanya modul Contacts yang membacanya | `…-hardening` 6 |
+| C24 ✅ | **Restore anak di bawah parent yang diarsipkan** diizinkan, bertentangan dengan C7 | Restore anak dari parent terarsip: 200 | `restore` ditolak 400 bila parent masih terarsip | `…-hardening` 7 |
+
+### 7.3 Catatan yang tidak diubah
+
+- **Order CONFIRMED milik customer yang diarsipkan masih dapat diedit.** Customer, mata uang, dan data tetap order tidak berubah, dan perilaku Odoo di titik ini belum diperiksa (dugaan: diizinkan). Kunci C17 melindungi **pembuatan** dan **perpindahan** dokumen ke kontak, bukan setiap penyuntingan dokumen lama.
+- **S4 (`costPrice` dari klien, margin terlihat oleh semua pengguna `sales.read`)** tetap keputusan produk. Dibuktikan: `costPrice: 0` diterima dan margin menjadi 100%. Bila staf sales tidak boleh melihat biaya, dibutuhkan izin tersendiri (misalnya `sales.margin.read`).
+- **Throughput:** 40 konfirmasi paralel untuk satu customer ber-limit selesai dalam ±17 detik karena sengaja berurutan. Customer lain tidak terpengaruh.
+- Spanduk "Credit limit warning" di form order membaca limit dari ringkasan kontak Invoicing; setelah C23 ia tidak tampil bagi pengguna tanpa `contacts.financial` (limit terbaca 0). Alasan penolakan saat menyimpan tetap memuat angka limit.
+
+### 7.4 Verifikasi
+
+- Suite baru `sales-credit-limit-hardening`: 9 dari 9 lulus. Skrip bukti yang sama diulang setelah perbaikan: seluruh skenario S18–S21, C23, C24 berbalik hijau.
+- Regresi (28 suite: Contacts, Sales, `invoicing`, `commercial`, `confirmed-order-edit`, `order-cancel-return-scrap`, `vat-orders`, `crm-customers-quotations`, `payment-credits`, `security-fixes-2`, `auth-rbac`, `pos`, `sales-invoice-status`, `sales-email-smtp`): lulus semua, kecuali `contacts` tes 17 (data sisa). Surel uji masuk ke SMTP sink (35 pesan, pengirim `tests@nusa.test`); tidak ada surel nyata. `analytic-followups` tidak dijalankan ulang (ikut mengirim surel).
+- `tsc --noEmit` bersih; `pnpm build` berhasil.
+- Browser (Chrome headless lewat `tools/ui-qa/shot.mjs`, 1440 dan 390 px): menyimpan order terkonfirmasi 500 → 5.000.000 pada limit 1.000 memunculkan dialog; **Save anyway** menyimpan (total 5.000.000, pindah ke halaman detail, audit `sales.order.credit_limit_overridden` dan `sales.order.lines-edited`). Pengguna tanpa izin override hanya melihat tombol **Close**. `vue-tsc --noEmit` bersih; `UpdateSalesOrderInput.overrideCreditLimit` ditambahkan di kedua salinan core-manifest (identik, sudah di-build).
+
+### 7.5 Mengapa audit pertama menyatakan aman
+
+1. Audit pertama menguji tiap endpoint pada jalur normalnya dan tidak bertanya "jalur lain mana yang mengubah atau membaca data yang sama?". S18 dan C23 persis itu: konfirmasi dijaga tetapi edit tidak; modul Contacts dijaga tetapi Invoicing yang membaca angka yang sama tidak.
+2. Penjaga baru tidak diuji secara paralel dan di bawah beban. S19 dan S20 lahir dari perbaikan putaran kedua, yang tesnya hanya melewati jalur tunggal. "Suite lulus" membuktikan fitur bekerja, bukan bahwa ia aman saat dua pengguna menekan tombol bersamaan.
+3. Daftar periksa untuk setiap penjaga baru: (a) semua jalur tulis yang mengubah angka yang dijaga, (b) semua pembaca data yang dijaga, (c) dua pemanggil bersamaan, (d) pemanggil lebih banyak dari ukuran pool koneksi.

@@ -70,6 +70,7 @@ export class QueryAnalyticAccountsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()

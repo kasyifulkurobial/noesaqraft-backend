@@ -23,6 +23,7 @@ import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { CurrentUser, type AuthenticatedRequestUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
+import { canSeeContactFinancials } from '../../core/commercial/contact-financials';
 import { INVOICING_MODULE_ID } from './invoicing.constants';
 import { InvoicesService, InvoicingActor } from './invoices.service';
 import { PaymentsService } from './payments.service';
@@ -338,8 +339,12 @@ export class InvoicingController {
 
   @Get('integrations/contacts/:id')
   @RequirePermissions('invoicing.read')
-  contactSummary(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
-    return this.orders.contactSummary(actor(user), id);
+  async contactSummary(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    const summary = await this.orders.contactSummary(actor(user), id);
+    // The credit limit is a financial detail of the contact: without contacts.financial the limit and what is left of it stay out
+    // (the same rule as the contact itself; "exceeded" is only a yes/no and stays)
+    if (canSeeContactFinancials(user)) return summary;
+    return { ...summary, creditLimit: '0.00', availableCredit: '0.00' };
   }
 
   // -------------------------------------------------------------

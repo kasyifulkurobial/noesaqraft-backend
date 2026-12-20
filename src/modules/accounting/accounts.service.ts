@@ -102,56 +102,66 @@ export class AccountsService {
 
   /** Posted history pins an account's code and type; archiving is the only way to retire it. */
   async update(actor: AccountingActor, id: string, dto: UpdateAccountDto): Promise<AccountDto> {
-    const account = await this.prisma.financialAccount.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });
-    if (!account) throw new NotFoundException('Account not found');
-    const postings = await this.prisma.journalEntryLine.count({ where: { accountId: id } });
-    if (postings > 0 && dto.code !== undefined && dto.code !== account.code) {
-      throw new BadRequestException('The code of an account with journal entries cannot be changed');
-    }
-    if (postings > 0 && dto.type !== undefined && dto.type !== account.type) {
-      throw new BadRequestException('The type of an account with journal entries cannot be changed because it would alter historical reports');
-    }
-    if (account.role && dto.type !== undefined && dto.type !== account.type) {
-      throw new BadRequestException('The type of a system account cannot be changed');
-    }
-    // A type that differs from the one of the sub-accounts (or of the parent) breaks the tree the reports are built on
-    if (dto.type !== undefined && dto.type !== account.type) {
-      const mismatched = await this.prisma.financialAccount.count({ where: { parentId: id, type: { not: dto.type } } });
-      if (mismatched > 0) throw new BadRequestException('The type cannot be changed while the account has sub-accounts of another type');
-    }
-    const type = dto.type ?? account.type;
-    const reportGroup = dto.reportGroup !== undefined || dto.type !== undefined ? this.validGroup(type, dto.reportGroup ?? account.reportGroup) : undefined;
-    if (dto.parentId) {
-      if (dto.parentId === id) throw new BadRequestException('An account cannot be its own parent');
-      await this.assertParent(actor, dto.parentId, type);
-      await this.assertNoCycle(id, dto.parentId);
-    }
-    if (dto.isActive === false && account.isActive) {
-      if (account.role) throw new BadRequestException('System accounts are used for posting and cannot be archived');
-      const usedByJournal = await this.prisma.financialJournal.count({ where: { defaultAccountId: id, isActive: true } });
-      if (usedByJournal > 0) throw new BadRequestException('The account is still the bank/cash account of an active journal');
-      const children = await this.prisma.financialAccount.count({ where: { parentId: id, isActive: true } });
-      if (children > 0) throw new BadRequestException('Archive the sub-accounts first');
-    }
     try {
-      await this.prisma.financialAccount.update({
-        where: { id },
-        data: {
-          code: dto.code,
-          name: dto.name?.trim(),
-          type: dto.type,
-          reportGroup,
-          parentId: dto.parentId,
-          reconcilable: dto.reconcilable,
-          cashFlowActivity: dto.cashFlowActivity,
-          isActive: dto.isActive,
-        },
+      await this.prisma.$transaction(async (tx) => {
+        // Serialize parent/type tree edits per company so concurrent updates cannot form cycles or type mismatches.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`account-parent:${actor.companyId}`}))`;
+        const account = await tx.financialAccount.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });
+        if (!account) throw new NotFoundException('Account not found');
+        const postings = await tx.journalEntryLine.count({ where: { accountId: id } });
+        if (postings > 0 && dto.code !== undefined && dto.code !== account.code) {
+          throw new BadRequestException('The code of an account with journal entries cannot be changed');
+        }
+        if (postings > 0 && dto.type !== undefined && dto.type !== account.type) {
+          throw new BadRequestException('The type of an account with journal entries cannot be changed because it would alter historical reports');
+        }
+        if (account.role && dto.type !== undefined && dto.type !== account.type) {
+          throw new BadRequestException('The type of a system account cannot be changed');
+        }
+        // A type that differs from the one of the sub-accounts (or of the parent) breaks the tree the reports are built on
+        if (dto.type !== undefined && dto.type !== account.type) {
+          const mismatched = await tx.financialAccount.count({ where: { parentId: id, type: { not: dto.type } } });
+          if (mismatched > 0) throw new BadRequestException('The type cannot be changed while the account has sub-accounts of another type');
+        }
+        const type = dto.type ?? account.type;
+        const reportGroup = dto.reportGroup !== undefined || dto.type !== undefined ? this.validGroup(type, dto.reportGroup ?? account.reportGroup) : undefined;
+        const targetParentId = dto.parentId !== undefined ? dto.parentId : account.parentId;
+        if (dto.parentId) {
+          if (dto.parentId === id) throw new BadRequestException('An account cannot be its own parent');
+          await this.assertParent(actor, dto.parentId, type, tx);
+          await this.assertNoCycle(id, dto.parentId, tx);
+        } else if (targetParentId && dto.type !== undefined && dto.type !== account.type) {
+          await this.assertParent(actor, targetParentId, type, tx);
+        }
+        if (dto.isActive === false && account.isActive) {
+          if (account.role) throw new BadRequestException('System accounts are used for posting and cannot be archived');
+          const usedByJournal = await tx.financialJournal.count({ where: { defaultAccountId: id, isActive: true } });
+          if (usedByJournal > 0) throw new BadRequestException('The account is still the bank/cash account of an active journal');
+          const children = await tx.financialAccount.count({ where: { parentId: id, isActive: true } });
+          if (children > 0) throw new BadRequestException('Archive the sub-accounts first');
+        }
+        await tx.financialAccount.update({
+          where: { id },
+          data: {
+            code: dto.code,
+            name: dto.name?.trim(),
+            type: dto.type,
+            reportGroup,
+            parentId: dto.parentId,
+            reconcilable: dto.reconcilable,
+            cashFlowActivity: dto.cashFlowActivity,
+            isActive: dto.isActive,
+          },
+        });
+        await this.logIn(tx, actor, 'accounting.account.updated', id, {
+          before: { code: account.code, name: account.name, type: account.type, isActive: account.isActive },
+          changes: { ...dto },
+        });
       });
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Account code ${dto.code} is already used`);
       throw err;
     }
-    await this.log(actor, 'accounting.account.updated', id, { before: { code: account.code, name: account.name, type: account.type, isActive: account.isActive }, changes: { ...dto } });
     return this.get(actor, id);
   }
 
@@ -242,14 +252,15 @@ export class AccountsService {
    */
   async setLockDates(actor: AccountingActor, dto: UpdateLockDatesDto): Promise<LockDatesDto> {
     const current = await this.prisma.accountingLockDates.findUnique({ where: { companyId: actor.companyId } });
-    const asDate = (v: string | null | undefined): Date | null | undefined => (v === undefined ? undefined : v === null ? null : new Date(v.slice(0, 10)));
+    const asDate = (v: string | null | undefined, label: string): Date | null | undefined =>
+      v === undefined ? undefined : v === null ? null : documentDateOf(v, label);
     const todayKey = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
     const data: Partial<Record<'fiscalLockDate' | 'taxLockDate' | 'saleLockDate' | 'purchaseLockDate' | 'hardLockDate', Date | null>> = {};
     for (const key of ['fiscalLockDate', 'taxLockDate', 'saleLockDate', 'purchaseLockDate'] as const) {
-      const v = asDate(dto[key]);
+      const v = asDate(dto[key], key);
       if (v !== undefined) data[key] = v;
     }
-    const hard = asDate(dto.hardLockDate);
+    const hard = asDate(dto.hardLockDate, 'hardLockDate');
     if (hard !== undefined) {
       const before = current?.hardLockDate ?? null;
       if (before && (hard === null || hard.getTime() < before.getTime())) throw new BadRequestException('The hard lock date holds for everyone: it can only move forward');
@@ -319,17 +330,22 @@ export class AccountsService {
     return group;
   }
 
-  private async assertParent(actor: AccountingActor, parentId: string, type: FinancialAccountType) {
-    const parent = await this.prisma.financialAccount.findFirst({ where: { id: parentId, companyId: actor.companyId } });
+  private async assertParent(
+    actor: AccountingActor,
+    parentId: string,
+    type: FinancialAccountType,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    const parent = await db.financialAccount.findFirst({ where: { id: parentId, companyId: actor.companyId } });
     if (!parent) throw new BadRequestException('Parent account not found in this company');
     if (parent.type !== type) throw new BadRequestException('The parent account must have the same type');
   }
 
-  private async assertNoCycle(id: string, parentId: string) {
+  private async assertNoCycle(id: string, parentId: string, db: Prisma.TransactionClient | PrismaService = this.prisma) {
     let cursor: string | null = parentId;
     for (let depth = 0; cursor && depth < 20; depth++) {
       if (cursor === id) throw new BadRequestException('Circular account hierarchy detected');
-      const next: { parentId: string | null } | null = await this.prisma.financialAccount.findUnique({ where: { id: cursor }, select: { parentId: true } });
+      const next: { parentId: string | null } | null = await db.financialAccount.findUnique({ where: { id: cursor }, select: { parentId: true } });
       cursor = next?.parentId ?? null;
     }
   }

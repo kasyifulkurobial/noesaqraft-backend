@@ -217,32 +217,33 @@ export class OrderInvoicingService {
     };
   }
 
-  async contactSummary(actor: InvoicingActor, contactId: string): Promise<ContactInvoicingSummaryDto> {
+  /** `db` is the caller's transaction when it has one: the credit check runs inside the confirm transaction and must not take a second connection */
+  async contactSummary(actor: InvoicingActor, contactId: string, db: Prisma.TransactionClient | PrismaService = this.prisma): Promise<ContactInvoicingSummaryDto> {
     const base = { tenantId: actor.tenantId, companyId: actor.companyId, partnerId: contactId };
     // Open (unapplied) credit notes net against what the partner owes, as in the aged balances
     const due = async (documentType: 'CUSTOMER_INVOICE' | 'VENDOR_BILL') => {
       const open = async (type: 'CUSTOMER_INVOICE' | 'VENDOR_BILL' | 'CUSTOMER_CREDIT_NOTE' | 'VENDOR_CREDIT_NOTE') => {
-        const agg = await this.prisma.invoice.aggregate({ where: { ...base, documentType: type, status: 'POSTED' }, _sum: { totalAmount: true, amountPaid: true } });
+        const agg = await db.invoice.aggregate({ where: { ...base, documentType: type, status: 'POSTED' }, _sum: { totalAmount: true, amountPaid: true } });
         return (agg._sum.totalAmount ?? ZERO).sub(agg._sum.amountPaid ?? ZERO);
       };
       const [invoiced, credited] = await Promise.all([open(documentType), open(documentType === 'CUSTOMER_INVOICE' ? 'CUSTOMER_CREDIT_NOTE' : 'VENDOR_CREDIT_NOTE')]);
       return invoiced.sub(credited);
     };
     const [customerInvoices, vendorBills, payments, receivableDueGross, payableDueGross, contact] = await Promise.all([
-      this.prisma.invoice.count({ where: { ...base, documentType: 'CUSTOMER_INVOICE' } }),
-      this.prisma.invoice.count({ where: { ...base, documentType: 'VENDOR_BILL' } }),
-      this.prisma.payment.count({ where: base }),
+      db.invoice.count({ where: { ...base, documentType: 'CUSTOMER_INVOICE' } }),
+      db.invoice.count({ where: { ...base, documentType: 'VENDOR_BILL' } }),
+      db.payment.count({ where: base }),
       due('CUSTOMER_INVOICE'),
       due('VENDOR_BILL'),
-      this.prisma.contact.findFirst({
+      db.contact.findFirst({
         where: { id: contactId, tenantId: actor.tenantId, companyId: actor.companyId },
         select: { creditLimit: true },
       }),
     ]);
 
     // What the customer paid ahead or over is not owed: the credit limit works on the net balance (Odoo counts the open credits too)
-    const customerCredit = (await this.repo.unallocatedPayments(this.prisma, actor.tenantId, actor.companyId, { partnerId: contactId, partnerType: 'CUSTOMER', direction: 'INBOUND' })).reduce((s, r) => s.add(r.unallocated), ZERO);
-    const vendorCredit = (await this.repo.unallocatedPayments(this.prisma, actor.tenantId, actor.companyId, { partnerId: contactId, partnerType: 'VENDOR', direction: 'OUTBOUND' })).reduce((s, r) => s.add(r.unallocated), ZERO);
+    const customerCredit = (await this.repo.unallocatedPayments(db, actor.tenantId, actor.companyId, { partnerId: contactId, partnerType: 'CUSTOMER', direction: 'INBOUND' })).reduce((s, r) => s.add(r.unallocated), ZERO);
+    const vendorCredit = (await this.repo.unallocatedPayments(db, actor.tenantId, actor.companyId, { partnerId: contactId, partnerType: 'VENDOR', direction: 'OUTBOUND' })).reduce((s, r) => s.add(r.unallocated), ZERO);
     const receivableDueDec = receivableDueGross.sub(customerCredit);
     const payableDueDec = payableDueGross.sub(vendorCredit);
     const creditLimitDec = contact?.creditLimit ?? ZERO;

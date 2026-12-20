@@ -1,4 +1,5 @@
 import { jakartaDay } from '../../common/date-range';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { FinancialAccount, FinancialJournal, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -368,12 +369,8 @@ export class LedgerService {
 
   private async nextEntryNumber(tx: Prisma.TransactionClient, tenantId: string, companyId: string, journalCode: string, date: Date): Promise<string> {
     const year = jakartaDay(date).getUTCFullYear();
-    const seq = await tx.companyDocumentSequence.upsert({
-      where: { companyId_type_year: { companyId, type: `JOURNAL_${journalCode}`, year } },
-      create: { tenantId, companyId, type: `JOURNAL_${journalCode}`, year, lastNumber: 1 },
-      update: { lastNumber: { increment: 1 } },
-    });
-    return `${journalCode}/JE/${year}/${String(seq.lastNumber).padStart(6, '0')}`;
+    const seqNumber = await nextCompanySequence(tx, tenantId, companyId, `JOURNAL_${journalCode}`, year);
+    return `${journalCode}/JE/${year}/${String(seqNumber).padStart(6, '0')}`;
   }
 
   private async createIgnoringRace(fn: () => Promise<unknown>): Promise<void> {

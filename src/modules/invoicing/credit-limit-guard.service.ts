@@ -32,10 +32,22 @@ export class CreditLimitGuardService implements OnModuleInit {
       const limit = customer?.creditLimit ?? ZERO;
       if (!customer || limit.lte(0)) return; // no limit set: nothing to check
 
-      const summary = await this.invoicing.contactSummary({ tenantId: ctx.tenantId, companyId: ctx.companyId, userId: ctx.userId ?? null }, ctx.customerId);
+      // Orders of one customer pass this check one at a time: each one has to see the orders confirmed before it (they commit
+      // before the lock is released), otherwise parallel confirmations all see the same exposure and together go over the limit
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`credit-limit:${ctx.tenantId}:${ctx.companyId}:${ctx.customerId}`}))`;
+
+      // The checks run on the confirm transaction itself: a second connection per confirmation would exhaust the pool under load
+      const summary = await this.invoicing.contactSummary({ tenantId: ctx.tenantId, companyId: ctx.companyId, userId: ctx.userId ?? null }, ctx.customerId, tx);
       const receivable = new Prisma.Decimal(summary.receivableDue);
 
-      // Confirmed orders of the customer that still wait for their invoice (what is invoiced already is in the receivable)
+      // Invoices still in draft are owed as soon as they are posted: they count too (and the orders below do not count them twice)
+      const drafts = await tx.invoice.aggregate({
+        where: { tenantId: ctx.tenantId, companyId: ctx.companyId, partnerId: ctx.customerId, documentType: 'CUSTOMER_INVOICE', status: 'DRAFT' },
+        _sum: { totalAmount: true },
+      });
+      const draftInvoiced = drafts._sum.totalAmount ?? ZERO;
+
+      // Confirmed orders of the customer that still wait for their invoice (what is invoiced already is in the receivable or the drafts)
       const waiting = await tx.salesOrder.findMany({
         where: { tenantId: ctx.tenantId, companyId: ctx.companyId, customerId: ctx.customerId, status: 'CONFIRMED', invoiceStatus: 'TO_INVOICE', id: { not: ctx.documentId } },
         select: { id: true, totalAmount: true },
@@ -46,7 +58,9 @@ export class CreditLimitGuardService implements OnModuleInit {
         if (left.gt(0)) toInvoice = toInvoice.add(left);
       }
 
-      const exposure = receivable.add(toInvoice).add(new Prisma.Decimal(ctx.orderAmount));
+      let orderAmount = new Prisma.Decimal(ctx.orderAmount);
+      if (ctx.isEdit) orderAmount = Prisma.Decimal.max(ZERO, orderAmount.sub(await this.quantities.regularInvoicedAmount(tx, ctx.documentId, ['DRAFT', 'POSTED'])));
+      const exposure = receivable.add(draftInvoiced).add(toInvoice).add(orderAmount);
       if (exposure.lte(limit)) return;
 
       if (ctx.overrideCreditLimit) {
@@ -55,7 +69,7 @@ export class CreditLimitGuardService implements OnModuleInit {
       }
       throw new BadRequestException(
         `${CREDIT_LIMIT_MESSAGE}: ${customer.name} would owe ${formatIdr(exposure)} against a limit of ${formatIdr(limit)} ` +
-          `(open receivable ${formatIdr(receivable)}, orders still to invoice ${formatIdr(toInvoice)}, this order ${formatIdr(new Prisma.Decimal(ctx.orderAmount))}). ` +
+          `(open receivable ${formatIdr(receivable)}, draft invoices ${formatIdr(draftInvoiced)}, orders still to invoice ${formatIdr(toInvoice)}, this order ${formatIdr(orderAmount)}). ` +
           'Ask someone with the permission to override the credit limit, or settle part of the receivable first.',
       );
     });

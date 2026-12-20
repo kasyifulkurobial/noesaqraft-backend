@@ -1,4 +1,5 @@
 import { jakartaDay } from '../../common/date-range';
+import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -82,12 +83,8 @@ export class InvoicingRepository {
 
   async generateNumber(tx: Prisma.TransactionClient, tenantId: string, companyId: string, sequenceType: string, prefix: string, date: Date): Promise<string> {
     const year = jakartaDay(date).getUTCFullYear();
-    const seq = await tx.companyDocumentSequence.upsert({
-      where: { companyId_type_year: { companyId, type: sequenceType, year } },
-      create: { tenantId, companyId, type: sequenceType, year, lastNumber: 1 },
-      update: { lastNumber: { increment: 1 } },
-    });
-    return `${prefix}/${year}/${String(seq.lastNumber).padStart(6, '0')}`;
+    const seqNumber = await nextCompanySequence(tx, tenantId, companyId, sequenceType, year);
+    return `${prefix}/${year}/${String(seqNumber).padStart(6, '0')}`;
   }
 
   /** Row lock serializing every financial change of one document. */

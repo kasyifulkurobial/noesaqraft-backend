@@ -176,3 +176,30 @@ API_URL=http://127.0.0.1:4101/api/v1 DATABASE_URL=…/nusa_erp_test node --test 
 - Probe pembuktian (`ia-lib.mjs`, `ia-probe1..7.mjs`) ada di folder scratchpad sesi, bukan di repo; kasus pentingnya dipindahkan ke `invoicing-accounting-limits-races`.
 - Saat verifikasi UI, harness QA bentrok dengan suite regresi yang login sebagai admin yang sama (sesi 401 di tengah putaran); screenshot final diambil setelah regresi selesai. Browser headless sisa harness dihentikan.
 - **Belum diperiksa:** 12/12 Visual QA klaim antigravity, rekonsiliasi akun piutang terhadap invoice terbuka, performa laporan buku besar (fungsi window `SUM() OVER` menghitung seluruh rentang per halaman), pengiriman email follow-up sungguhan, dan tabel HTML mentah di modul lain.
+
+---
+
+## 8. Tindak lanjut dan verifikasi Antigravity (putaran lanjutan)
+
+Setelah meninjau ulang temuan I1–I5, N1–N4, dan audit UI pada laporan ini:
+
+### Tambahan perbaikan yang diterapkan
+1. **Atomic sequence generation (`invoicing.repository.ts`, `ledger.service.ts`)**: mengganti `tx.companyDocumentSequence.upsert` di `InvoicingRepository.generateNumber` dan `LedgerService.nextEntryNumber` dengan `nextCompanySequence` (`INSERT ... ON CONFLICT`) guna mencegah race `P2002` saat inisialisasi urutan tahunan perusahaan/jurnal baru secara paralel.
+2. **Serialisasi hierarki akun (`accounting/accounts.service.ts`)**: membungkus `AccountsService.update` dalam `$transaction` dengan `pg_advisory_xact_lock(hashtext('account-parent:' + companyId))` serta pengecekan parent-type konsisten ketika `type` berubah, mencegah circular parent-account (`A <-> B`) pada pembaruan paralel.
+3. **Validasi tanggal lock dates (`accounting/accounts.service.ts`)**: `setLockDates` kini memvalidasi `fiscalLockDate`, `taxLockDate`, `saleLockDate`, `purchaseLockDate`, dan `hardLockDate` melalui `documentDateOf(..., key)` (rentang 2000–2100 konsisten dengan I5).
+4. **Batas panjang query analytic (`accounting/dto/analytic.dto.ts`)**: menambahkan `@MaxLength(100)` pada `QueryAnalyticAccountsDto.search`.
+5. **Overflow horizontal mobile di Bill Matching (`apps/web/src/views/accounting/BillMatchingView.vue`)**: menambahkan `.workspace > * { min-width: 0; }` dan `grid-template-columns: minmax(0, 1fr);` pada breakpoint `@media (max-width: 1100px)` sehingga tabel tidak mendorong kontainer `<main>` melebar `45px` pada viewport `390×844`.
+
+### Sinkronisasi skema & verifikasi E2E (`nusa_erp_test`, port 5432)
+- `prisma migrate diff` read-only menunjukkan database dev `nusa_erp` (port 5432) sudah sinkron, sedangkan `nusa_erp_test` (port 5432) sempat tertinggal kolom `mod_invoicing_payments.requestHash`; `prisma db push --skip-generate` dijalankan hanya ke `nusa_erp_test`.
+- `pnpm --dir "apps/api" build` dan `pnpm --dir "apps/web" build` (`vue-tsc --noEmit && vite build`) selesai dengan exit code 0.
+- **18 suite terkait (200/200 tes & subtes lulus, 0 gagal)** terhadap `nusa_erp_test` sesudah edit API terakhir:
+  - Putaran 1: `accounting-integrity-fixes` (7/7), `accounting-locks-automatch` (8/8), `accounting` (20/20), `invoicing-accounting-audit-fixes` (15/15), `invoicing-accounting-fixes` (17/17), `invoicing-accounting-followups-dates` (6/6) -> 73/73 lulus. (Catatan: `invoicing-accounting-audit-fixes` yang memuat `TODAY` Asia/Jakarta lulus 15/15 pada pukul 00:26 WIB).
+  - Putaran 2 (dengan stderr log API terpisah): `invoicing-accounting-idempotency-dates` (8/8), `invoicing-accounting-limits-races` (12/12 termasuk 3 skenario regresi baru: circular parent race, lock-dates out-of-range + analytic search > 100, dan parallel posting sequence), `invoicing` (20/20) -> 40/40 lulus, stderr bersih.
+  - Putaran 3 (dengan stderr log API terpisah): `aged-ledger-bank-csv` (7/7), `cash-flow` (10/10), `efaktur` (11/11), `payment-credits` (12/12), `reconcile-models` (7/7), `tax-identity` (11/11), `vat-orders` (8/8), `vat` (10/10), `withholding-tax` (11/11) -> 87/87 lulus, stderr bersih.
+  - Suite SMTP (`analytic-followups`, `sales-email-smtp`) tidak dijalankan.
+
+### Verifikasi Visual Browser (`nusa_erp_test`, `localhost:3005` + API `4000`, Edge CDP `9344`)
+- 10 tangkapan layar diverifikasi via DOM probes dan inspeksi gambar:
+  - Desktop `1440×900`: `/accounting/overview`, `/accounting/matching` (24 sel, drift 0), `/accounting/entries/new` (25 sel, drift `Analytic Δ-4px` kosmetik pada tombol `Add`), `/invoicing/customer-invoices` (168 sel), `/invoicing/payments` (189 sel), `/accounting/reports/trial-balance` (136 sel), `/accounting/bank` (96 sel), `/accounting/configuration` (47 sel) — semuanya `overflow: { page: 0, main: 0 }`, `nonLeft: []`, dan 0 error konsol pasca login.
+  - Mobile `390×844`: `/accounting/matching` (setelah perbaikan CSS Grid: `overflow: { page: 0, main: 0 }`, sebelumnya `main: 45`) dan `/accounting/entries/new` (`overflow: { page: 0, main: 0 }`, `Analytic Δ-4px`).
