@@ -25,6 +25,7 @@ import {
   SendOrderEmailDto,
   QuerySalesCustomersDto,
   QueryReportingBreakdownDto,
+  QuerySalesDashboardDto,
   ConfirmSalesOrderDto,
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
@@ -51,9 +52,9 @@ export class SalesController {
 
   @Get('dashboard')
   @RequirePermissions('sales.reports.read')
-  async getDashboard(@CurrentUser() user: TenantContext) {
+  async getDashboard(@CurrentUser() user: TenantContext, @Query() query: QuerySalesDashboardDto) {
     const companyId = this.getActiveCompanyId(user);
-    return this.salesService.getDashboardMetrics(user.tenantId, companyId);
+    return this.salesService.getDashboardMetrics(user.tenantId, companyId, query);
   }
 
   // -------------------------------------------------------------

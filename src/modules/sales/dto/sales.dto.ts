@@ -596,12 +596,8 @@ export class QuerySalesCustomersDto {
   limit?: string;
 }
 
-/** Query of the sales breakdown report: the grouping is one of the four, the dates are real dates (a bad one was a 500) */
-export class QueryReportingBreakdownDto {
-  @IsOptional()
-  @IsIn(['sales', 'salesperson', 'product', 'customer'], { message: 'groupBy must be sales, salesperson, product or customer' })
-  groupBy?: 'sales' | 'salesperson' | 'product' | 'customer';
-
+/** The period of a sales report (by quotation date); the dates are real dates (a bad one was a 500) */
+export class QuerySalesDashboardDto {
   @IsOptional()
   @IsDateString({}, { message: 'Invalid start date' })
   startDate?: string;
@@ -609,6 +605,13 @@ export class QueryReportingBreakdownDto {
   @IsOptional()
   @IsDateString({}, { message: 'Invalid end date' })
   endDate?: string;
+}
+
+/** Query of the sales breakdown report: the grouping is one of the four, plus the period */
+export class QueryReportingBreakdownDto extends QuerySalesDashboardDto {
+  @IsOptional()
+  @IsIn(['sales', 'salesperson', 'product', 'customer'], { message: 'groupBy must be sales, salesperson, product or customer' })
+  groupBy?: 'sales' | 'salesperson' | 'product' | 'customer';
 }
 
 export class ConfirmSalesOrderDto {

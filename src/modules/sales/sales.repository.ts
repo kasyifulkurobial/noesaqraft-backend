@@ -291,8 +291,16 @@ export class SalesRepository {
   async getDashboardMetrics(
     tenantId: string,
     companyId: string,
+    range: { startDate?: string; endDate?: string } = {},
   ): Promise<SalesDashboardMetricsDto> {
-    const baseWhere = { tenantId, companyId };
+    // The counts and amounts follow the report period (by quotation date); the latest-orders list never does
+    const recentWhere = { tenantId, companyId };
+    const baseWhere: Prisma.SalesOrderWhereInput = { tenantId, companyId };
+    if (range.startDate || range.endDate) {
+      baseWhere.quotationDate = {};
+      if (range.startDate) baseWhere.quotationDate.gte = startOfLocalDay(range.startDate);
+      if (range.endDate) baseWhere.quotationDate.lte = endOfLocalDay(range.endDate);
+    }
 
     const [
       totalDraftQuotations,
@@ -324,7 +332,7 @@ export class SalesRepository {
         _sum: { totalAmount: true, taxTotal: true },
       }),
       this.prisma.salesOrder.findMany({
-        where: baseWhere,
+        where: recentWhere,
         take: 5,
         orderBy: { createdAt: 'desc' },
         include: {

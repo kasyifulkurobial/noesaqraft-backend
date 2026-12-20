@@ -126,9 +126,13 @@ export class SalesService {
   async getDashboardMetrics(
     tenantId: string,
     companyId: string,
+    query: { startDate?: string; endDate?: string } = {},
   ): Promise<SalesDashboardMetricsDto> {
     await this.assertModuleActive(tenantId);
-    return this.salesRepository.getDashboardMetrics(tenantId, companyId);
+    if (query.startDate && query.endDate && startOfLocalDay(query.startDate) > endOfLocalDay(query.endDate)) {
+      throw new BadRequestException('The start date cannot be after the end date');
+    }
+    return this.salesRepository.getDashboardMetrics(tenantId, companyId, query);
   }
 
   // -------------------------------------------------------------
