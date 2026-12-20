@@ -777,7 +777,13 @@ test('Nusa ERP — Manufacturing E2E (18.13)', async (t) => {
   await t.test('24. The subcontract recipe cost includes the cheapest valid vendor price of its subcontractors', async () => {
     const price = (vendorId, unitPrice, extra = {}) => prisma.vendorProductPrice.create({ data: { tenantId: ctx.tenantId, companyId: ctx.hqId, vendorId, productId: ctx.shirt, uomId: ctx.pcs, minQuantity: 1, unitPrice, ...extra } });
     const bomCost = async () => (await api('GET', `/manufacturing/boms/${ctx.subBom.id}`, A())).data;
-    assert.equal((await bomCost()).serviceCost, '0.00', 'no price yet: components only');
+    // Test 22 confirmed purchase orders of the tailor for the shirt at 12.000: Purchase then registered the tailor as a vendor of
+    // the shirt at that price (Odoo _add_supplier_to_product). The cost rule below is measured from no price of the tailor.
+    const registered = await prisma.vendorProductPrice.findMany({ where: { companyId: ctx.hqId, vendorId: ctx.tailor, productId: ctx.shirt } });
+    assert.deepEqual(registered.map((p) => p.unitPrice.toString()), ['12000'], 'confirming the PO registered the tailor price once');
+    assert.equal((await bomCost()).serviceCost, '12000.00', 'the registered price already costs the recipe');
+    await prisma.vendorProductPrice.deleteMany({ where: { companyId: ctx.hqId, vendorId: ctx.tailor, productId: ctx.shirt } });
+    assert.equal((await bomCost()).serviceCost, '0.00', 'no price of the tailor: components only');
     await price(ctx.tailor, 12000);
     await price(ctx.otherVendor, 5000); // not a subcontractor of the recipe: ignored
     await price(ctx.tailor, 3000, { minQuantity: 50 }); // the tier needs 50 per run: ignored

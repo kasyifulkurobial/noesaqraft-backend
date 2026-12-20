@@ -75,20 +75,24 @@ export class AccountsService {
   async create(actor: AccountingActor, dto: CreateAccountDto): Promise<AccountDto> {
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
     const reportGroup = this.validGroup(dto.type, dto.reportGroup);
-    if (dto.parentId) await this.assertParent(actor, dto.parentId, dto.type);
     try {
-      const created = await this.prisma.financialAccount.create({
-        data: {
-          tenantId: actor.tenantId,
-          companyId: actor.companyId,
-          code: dto.code,
-          name: dto.name.trim(),
-          type: dto.type,
-          reportGroup,
-          parentId: dto.parentId ?? null,
-          reconcilable: dto.reconcilable ?? false,
-          cashFlowActivity: dto.cashFlowActivity ?? null,
-        },
+      // The same per-company tree lock as `update`: a parent cannot be archived or change type between the check and the insert
+      const created = await this.prisma.$transaction(async (tx) => {
+        await this.lockAccountTree(tx, actor.companyId);
+        if (dto.parentId) await this.assertParent(actor, dto.parentId, dto.type, tx, true);
+        return tx.financialAccount.create({
+          data: {
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            code: dto.code,
+            name: dto.name.trim(),
+            type: dto.type,
+            reportGroup,
+            parentId: dto.parentId ?? null,
+            reconcilable: dto.reconcilable ?? false,
+            cashFlowActivity: dto.cashFlowActivity ?? null,
+          },
+        });
       });
       await this.log(actor, 'accounting.account.created', created.id, { code: dto.code, type: dto.type });
       return this.get(actor, created.id);
@@ -105,7 +109,7 @@ export class AccountsService {
     try {
       await this.prisma.$transaction(async (tx) => {
         // Serialize parent/type tree edits per company so concurrent updates cannot form cycles or type mismatches.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`account-parent:${actor.companyId}`}))`;
+        await this.lockAccountTree(tx, actor.companyId);
         const account = await tx.financialAccount.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });
         if (!account) throw new NotFoundException('Account not found');
         const postings = await tx.journalEntryLine.count({ where: { accountId: id } });
@@ -128,10 +132,18 @@ export class AccountsService {
         const targetParentId = dto.parentId !== undefined ? dto.parentId : account.parentId;
         if (dto.parentId) {
           if (dto.parentId === id) throw new BadRequestException('An account cannot be its own parent');
-          await this.assertParent(actor, dto.parentId, type, tx);
+          // a new parent must be active (as on creation); keeping the current one is not re-checked
+          await this.assertParent(actor, dto.parentId, type, tx, dto.parentId !== account.parentId);
           await this.assertNoCycle(id, dto.parentId, tx);
         } else if (targetParentId && dto.type !== undefined && dto.type !== account.type) {
           await this.assertParent(actor, targetParentId, type, tx);
+        }
+        // An account comes back only under an active parent (as a new sub-account is created)
+        if (dto.isActive === true && !account.isActive && targetParentId) {
+          const parent = await tx.financialAccount.findFirst({ where: { id: targetParentId, companyId: actor.companyId }, select: { code: true, isActive: true } });
+          if (parent && !parent.isActive) {
+            throw new BadRequestException(`The parent account ${parent.code} is archived: restore it first, or remove the parent from this account`);
+          }
         }
         if (dto.isActive === false && account.isActive) {
           if (account.role) throw new BadRequestException('System accounts are used for posting and cannot be archived');
@@ -251,7 +263,6 @@ export class AccountsService {
    * future (a date ahead would stop the company from posting at all). The other dates can be moved or cleared.
    */
   async setLockDates(actor: AccountingActor, dto: UpdateLockDatesDto): Promise<LockDatesDto> {
-    const current = await this.prisma.accountingLockDates.findUnique({ where: { companyId: actor.companyId } });
     const asDate = (v: string | null | undefined, label: string): Date | null | undefined =>
       v === undefined ? undefined : v === null ? null : documentDateOf(v, label);
     const todayKey = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -261,16 +272,22 @@ export class AccountsService {
       if (v !== undefined) data[key] = v;
     }
     const hard = asDate(dto.hardLockDate, 'hardLockDate');
-    if (hard !== undefined) {
-      const before = current?.hardLockDate ?? null;
-      if (before && (hard === null || hard.getTime() < before.getTime())) throw new BadRequestException('The hard lock date holds for everyone: it can only move forward');
-      if (hard && hard.toISOString().slice(0, 10) > todayKey) throw new BadRequestException('The hard lock date cannot be in the future');
-      data.hardLockDate = hard;
-    }
-    await this.prisma.accountingLockDates.upsert({
-      where: { companyId: actor.companyId },
-      create: { tenantId: actor.tenantId, companyId: actor.companyId, ...data, updatedById: actor.userId },
-      update: { ...data, updatedById: actor.userId },
+    if (hard && hard.toISOString().slice(0, 10) > todayKey) throw new BadRequestException('The hard lock date cannot be in the future');
+    if (hard !== undefined) data.hardLockDate = hard;
+    // The "only forward" rule is judged on the value read under a per-company lock, in the transaction that writes: two
+    // requests sent together cannot both pass against the same old date and leave the earlier one in place
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`lock-dates:${actor.companyId}`}))`;
+      if (hard !== undefined) {
+        const current = await tx.accountingLockDates.findUnique({ where: { companyId: actor.companyId }, select: { hardLockDate: true } });
+        const before = current?.hardLockDate ?? null;
+        if (before && (hard === null || hard.getTime() < before.getTime())) throw new BadRequestException('The hard lock date holds for everyone: it can only move forward');
+      }
+      await tx.accountingLockDates.upsert({
+        where: { companyId: actor.companyId },
+        create: { tenantId: actor.tenantId, companyId: actor.companyId, ...data, updatedById: actor.userId },
+        update: { ...data, updatedById: actor.userId },
+      });
     });
     await this.log(actor, 'accounting.lock-dates.updated', actor.companyId, { ...dto });
     return this.lockDates(actor);
@@ -335,16 +352,27 @@ export class AccountsService {
     parentId: string,
     type: FinancialAccountType,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
+    requireActive = false,
   ) {
     const parent = await db.financialAccount.findFirst({ where: { id: parentId, companyId: actor.companyId } });
     if (!parent) throw new BadRequestException('Parent account not found in this company');
+    if (requireActive && !parent.isActive) throw new BadRequestException(`The parent account ${parent.code} is archived`);
     if (parent.type !== type) throw new BadRequestException('The parent account must have the same type');
   }
 
+  /** Every write of the account tree (create, parent, type, archive) is serialized per company */
+  private async lockAccountTree(tx: Prisma.TransactionClient, companyId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`account-parent:${companyId}`}))`;
+  }
+
+  /** Walks the whole parent chain (no depth limit: a cycle through a deep chain was missed after 20 steps) */
   private async assertNoCycle(id: string, parentId: string, db: Prisma.TransactionClient | PrismaService = this.prisma) {
+    const seen = new Set<string>();
     let cursor: string | null = parentId;
-    for (let depth = 0; cursor && depth < 20; depth++) {
+    while (cursor) {
       if (cursor === id) throw new BadRequestException('Circular account hierarchy detected');
+      if (seen.has(cursor)) break; // an older cycle above: this account is not part of it
+      seen.add(cursor);
       const next: { parentId: string | null } | null = await db.financialAccount.findUnique({ where: { id: cursor }, select: { parentId: true } });
       cursor = next?.parentId ?? null;
     }

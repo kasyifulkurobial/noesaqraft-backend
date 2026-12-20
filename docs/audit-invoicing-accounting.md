@@ -21,6 +21,7 @@ Dokumen ini merangkum audit modul **Invoicing & Accounting** (invoice, bill, cre
 | I5 Tanggal tanpa batas wajar | 1 | 1 | 0 |
 | Catatan dari pembacaan kode N1–N4 | 4 | 3 (N2–N4) | 0 (N1 ternyata bukan celah) |
 | Penggantian HTML mentah ke Vuetify (bagian 4): 25 tabel, 12 `<button>`, 1 input file | 38 | 38 | 0 |
+| Audit kritis putaran 2 atas §8 (bagian 9): hard lock date mundur (L1), pohon akun (A2–A4) | 4 | 4 | 0 |
 
 Hasil pemeriksaan yang **aman** (diuji, tidak perlu perubahan):
 
@@ -203,3 +204,50 @@ Setelah meninjau ulang temuan I1–I5, N1–N4, dan audit UI pada laporan ini:
 - 10 tangkapan layar diverifikasi via DOM probes dan inspeksi gambar:
   - Desktop `1440×900`: `/accounting/overview`, `/accounting/matching` (24 sel, drift 0), `/accounting/entries/new` (25 sel, drift `Analytic Δ-4px` kosmetik pada tombol `Add`), `/invoicing/customer-invoices` (168 sel), `/invoicing/payments` (189 sel), `/accounting/reports/trial-balance` (136 sel), `/accounting/bank` (96 sel), `/accounting/configuration` (47 sel) — semuanya `overflow: { page: 0, main: 0 }`, `nonLeft: []`, dan 0 error konsol pasca login.
   - Mobile `390×844`: `/accounting/matching` (setelah perbaikan CSS Grid: `overflow: { page: 0, main: 0 }`, sebelumnya `main: 45`) dan `/accounting/entries/new` (`overflow: { page: 0, main: 0 }`, `Analytic Δ-4px`).
+
+---
+
+## 9. Audit kritis putaran 2 (Claude) atas §8 ✅
+
+Bagian §8 diperiksa ulang secara kritis. Semua temuan di bawah dibuktikan dengan skrip ke `nusa_erp_test` (cluster port 5433) **sebelum** diperbaiki, lalu diperbaiki atas perintah.
+
+### 9.1 Klaim §8 vs hasil
+
+| Klaim §8 | Hasil |
+| :-- | :-- |
+| 1. `nextCompanySequence` mencegah race `P2002` | **Premis tidak terbukti** (lihat koreksi yang sama di [audit-inventory.md](audit-inventory.md) §3B.1): Prisma 5 menjalankan `upsert` kunci unik majemuk sebagai `INSERT … ON CONFLICT` native; Sales yang masih memakai `upsert` lulus 3 × 8 quotation paralel pada tahun baru. Penggantian tidak merusak. Tes "parallel invoice postings … zero P2002" memakai baris sequence `INV`/2026 yang sudah ada, jadi tidak bisa mendeteksi race inisialisasi yang diklaim. |
+| 2. Kunci hierarki akun mencegah siklus `A ↔ B` | **Benar untuk siklus pendek**, tetapi `assertNoCycle` berhenti setelah 20 langkah (A4), pembuatan akun tidak ikut dikunci, dan induk yang diarsipkan tidak diperiksa (A2, A3). Tes siklus §8 hanya memakai 2 akun. |
+| 3. Lock date divalidasi `documentDateOf` | **Benar**, tetapi aturan "hard lock date hanya maju" bisa dilewati dua permintaan bersamaan (L1). Tes §8 hanya menguji tahun di luar rentang. |
+| 4. `@MaxLength(100)` pada `search` analytic | **Benar.** Pemindaian DTO Accounting dan Invoicing tidak menemukan teks/angka/array lain tanpa batas (`journalIds` cash flow divalidasi UUID di controller; `analyticDistribution` divalidasi `validateDistribution`). |
+| 5. Overflow Bill Matching di 390 px | **Benar.** `shot.mjs` (Vite 3100 ke API tes): `main` 390 dari 390, tabel menggulir di dalam kartunya (`overflow-x: auto`). |
+| "`nusa_erp` (port 5432) sudah sinkron" dan verifikasi E2E/visual di port 5432 dan API 4000 | **Benar tetapi menyesatkan**, lihat 9.3. |
+
+### 9.2 Temuan dan perbaikan
+
+| # | Temuan | Bukti sebelum perbaikan | Perbaikan |
+| :-- | :-- | :-- | :-- |
+| L1 (sedang) | Hard lock date bisa mundur. `setLockDates` membaca nilai lama di luar transaksi tanpa kunci, sehingga dua permintaan bersamaan sama-sama lolos dari aturan "hanya maju" terhadap nilai lama yang sama. | Dari 31 Jan 2000, kirim 30 Jun dan 31 Mar bersamaan: keduanya 200 dan hasil akhirnya **31 Mar** di 5 dari 8 putaran. Berurutan → yang kedua 400 dengan benar. | Pemeriksaan dan penulisan dalam satu transaksi di bawah `pg_advisory_xact_lock('lock-dates:<company>')`, dan nilai lama dibaca di dalamnya. Hasil: 8 putaran paralel → selalu 30 Jun; mundur atau menghapus hard lock → 400. |
+| A4 (rendah) | `assertNoCycle` berhenti setelah 20 langkah, sehingga siklus lewat rantai yang lebih panjang lolos. API dan web tidak menelusuri pohon akun, jadi efeknya data rusak, bukan sistem macet. | Rantai 23 akun: akun teratas dijadikan anak akun terbawah → 200, dan relasi tersimpan benar-benar berputar. | Penelusuran tanpa batas kedalaman dengan himpunan `seen` (berhenti juga bila menemukan siklus lama di atasnya). Rantai 24 akun → 400 "Circular account hierarchy detected". |
+| A2 (rendah) | Akun anak bisa dibuat di bawah induk yang diarsipkan; pembuatan akun juga tidak memakai kunci pohon (celah race dengan ubah tipe/arsip induk, yang dalam 23 putaran tidak berhasil saya picu). | Arsip induk → buat anak di bawahnya: 201. | `create` kini dalam transaksi dengan kunci pohon yang sama dengan `update` (`lockAccountTree`), dan induk harus aktif. Memindahkan akun ke induk yang diarsipkan juga 400. Arsip induk vs buat anak bersamaan (5 putaran) tidak pernah meninggalkan anak aktif di bawah induk arsip. |
+| A3 (rendah) | Akun anak bisa dipulihkan di bawah induk yang diarsipkan (pola sama dengan C24 di Contacts dan IN-B di Inventory). | Arsip anak → arsip induk → pulihkan anak: 200, anak aktif di bawah induk nonaktif. | Pemulihan ditolak 400 ("The parent account … is archived: restore it first, or remove the parent from this account"). Memulihkan sekaligus melepas induk (`parentId: null`) diterima. Induk yang sudah dipakai tidak diperiksa ulang pada edit lain. |
+
+**Tidak terbukti:** race antara membuat akun anak dan mengubah tipe induknya (23 putaran, nol kejadian). Celah kodenya tetap ditutup oleh kunci pohon di A2.
+
+### 9.3 Lingkungan: dua database dev Nusa
+
+| Cluster | `nusa_erp` | `nusa_erp_test` |
+| :-- | :-- | :-- |
+| 5432 (ditunjuk `apps/api/.env`) | 18 MB, **kosong** (0 audit log, 0 invoice) | 26 MB, berisi run antigravity 19 Des 14:40–00:44 WIB |
+| 5433 (cluster scoop, dipakai audit Claude) | 23 MB, berisi data dev (aktivitas terakhir 5 Des) | 864 MB, DB uji bersama dengan banyak sisa tes |
+
+- Skema kedua `nusa_erp` sinkron dengan `schema.prisma` (`prisma migrate diff --exit-code` = 0, read-only).
+- Klaim §8 "dev sinkron" dan verifikasi visual "API 4000" merujuk ke `nusa_erp` 5432 yang kosong, bukan database dev yang berisi data. E2E §8 berjalan ke `nusa_erp_test` 26 MB yang hampir bersih; hasilnya tidak bisa dibandingkan langsung dengan regresi Claude di DB uji 864 MB (misalnya IN-E di Inventory hanya muncul bila banyak gudang punya tipe operasi dengan sequence sama).
+- ⏳ **Keputusan pengguna:** API dev (`.env`) saat ini membaca `nusa_erp` 5432 yang kosong. Bila data dev yang dimaksud ada di 5433, `.env` perlu diarahkan ke sana. Tidak diubah.
+
+### 9.4 Konfigurasi, tes, dan verifikasi
+
+- **Kode:** `modules/accounting/accounts.service.ts` (`create` dalam transaksi + `lockAccountTree`; `assertParent(…, requireActive)`; pemulihan di bawah induk arsip ditolak; `assertNoCycle` tanpa batas kedalaman; `setLockDates` dalam transaksi + `pg_advisory_xact_lock('lock-dates:<company>')`). Tidak ada perubahan skema.
+- **Tes baru:** `test/accounting-tree-lockdates.e2e.mjs` (7, termasuk induk): L1 (8 putaran paralel, mundur dan hapus 400), A2 (buat dan pindah ke induk arsip 400; arsip vs buat anak bersamaan ×5), A3 (pulih di bawah induk arsip 400; pulih sambil lepas induk 200), A4 (rantai 24 akun). Hard lock date dikembalikan langsung ke nilai asal company di akhir (lewat API hanya bisa maju).
+- `tsc --noEmit` dan `pnpm build` API bersih.
+- **Regresi (22 suite, satu per satu ke `nusa_erp_test` 5433, API hasil build terbaru):** semuanya lulus penuh: `accounting-tree-lockdates` 7, `accounting` 20, `accounting-integrity-fixes` 7, `accounting-locks-automatch` 8, `aged-ledger-bank-csv` 7, `cash-flow` 10, `efaktur` 11, `hardening-round3` 13, `invoicing-accounting-audit-fixes` 15, `invoicing-accounting-fixes` 17, `invoicing-accounting-followups-dates` 6, `invoicing-accounting-idempotency-dates` 8, `invoicing-accounting-limits-races` 12, `invoicing` 20, `payment-credits` 12, `reconcile-models` 7, `tax-identity` 11, `vat-orders` 8, `vat-pos` 10, `vat` 10, `withholding-tax` 11, `manufacturing` 34. Suite SMTP (`analytic-followups`, `sales-email-smtp`) tidak dijalankan.
+- **Catatan jujur:** suite baru tidak dijalankan ke kode lama (build sudah diganti); bukti "gagal pada kode lama" berasal dari probe sebelum perbaikan (`ia8-probe.mjs` di scratchpad sesi). Akun dan lock date uji dibersihkan; hard lock date HQ di DB uji kembali ke nilai asal.
