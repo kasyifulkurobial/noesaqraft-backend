@@ -17,9 +17,9 @@ const api = async (path, { method = 'GET', token, body } = {}) => {
 };
 
 test('Sales input limits', async (t) => {
-  let token, customerId, uomId, order;
+  let token, customerId, uomId, productId, order;
   const tag = `LIM${Date.now().toString().slice(-6)}`;
-  const line = (over = {}) => ({ lineType: 'PRODUCT', productNameSnapshot: 'limits', uomId, quantity: 1, unitPrice: 100, ...over });
+  const line = (over = {}) => ({ lineType: 'PRODUCT', productId, uomId, quantity: 1, unitPrice: 100, ...over });
   const create = (over = {}, lineOver = {}) => api('/sales/orders', { method: 'POST', token, body: { customerId, lines: [line(lineOver)], ...over } });
 
   await t.test('setup', async () => {
@@ -27,6 +27,7 @@ test('Sales input limits', async (t) => {
     customerId = (await api('/contacts?limit=5', { token })).data.data[0].id;
     const u = (await api('/uom', { token })).data;
     uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    productId = (await api('/products', { method: 'POST', token: token, body: { name: `limits ${Date.now()}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
     order = (await create({ customerReference: tag, sourceDocument: `SRC-${tag}` })).data;
     assert.ok(order?.id);
   });

@@ -17,7 +17,7 @@ const api = async (path, { method = 'GET', token, body } = {}) => {
 
 test('set-to-quotation permission', async (t) => {
   const cleanup = { roles: [], users: [], orders: [] };
-  let admin, tenantId, companyId, customerId, uomId;
+  let admin, tenantId, companyId, customerId, uomId, productId;
 
   t.after(async () => {
     try {
@@ -50,7 +50,7 @@ test('set-to-quotation permission', async (t) => {
     return token;
   };
   const confirmedOrder = async () => {
-    const o = await api('/sales/orders', { method: 'POST', token: admin, body: { customerId, lines: [{ productNameSnapshot: 'stq', uomId, quantity: 1, unitPrice: 100 }] } });
+    const o = await api('/sales/orders', { method: 'POST', token: admin, body: { customerId, lines: [{ productId, uomId, quantity: 1, unitPrice: 100 }] } });
     assert.equal(o.status, 201);
     cleanup.orders.push(o.data.id);
     assert.ok([200, 201].includes((await api(`/sales/orders/${o.data.id}/confirm`, { method: 'POST', token: admin })).status));
@@ -65,6 +65,7 @@ test('set-to-quotation permission', async (t) => {
     customerId = (await api('/contacts?limit=5', { token: admin })).data.data[0].id;
     const u = (await api('/uom', { token: admin })).data;
     uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    productId = (await api('/products', { method: 'POST', token: admin, body: { name: `stq ${Date.now()}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
   });
 
   await t.test('a system administrator may, whatever permissions its role lists', async () => {

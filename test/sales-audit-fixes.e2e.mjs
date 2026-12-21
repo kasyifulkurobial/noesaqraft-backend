@@ -81,6 +81,12 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
   });
 
   await t.test('3. P1-3: confirmOrder rejects quotation with only NOTE/SECTION/OPTIONAL lines', async () => {
+    const optionalProd = await api('/products', {
+      method: 'POST',
+      token,
+      body: { name: `Audit Optional Add-on ${runId}`, productType: 'SERVICE', baseUomId: pcsUomId, salePrice: 50000, purchasePrice: 20000, canBeSold: true, canBePurchased: false },
+    });
+    assert.equal(optionalProd.status, 201, `Product create failed: ${JSON.stringify(optionalProd.data)}`);
     const createRes = await api('/sales/orders', {
       method: 'POST',
       token,
@@ -92,7 +98,7 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
           {
             lineType: 'PRODUCT',
             isOptional: true,
-            description: 'Optional add-on',
+            productId: optionalProd.data.id,
             quantity: 1,
             uomId: pcsUomId,
             unitPrice: 50000,
@@ -206,8 +212,8 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
         lines: [{ lineType: 'PRODUCT', productId: prod.data.id, quantity: 2, uomId: pcsUomId }],
       },
     });
-    assert.equal(soExpired.status, 201);
-    assert.equal(Number(soExpired.data.lines[0].unitPrice), 10000, 'Expired pricelist must be ignored');
+    assert.equal(soExpired.status, 400, 'An expired pricelist cannot be used on a quotation');
+    assert.match(JSON.stringify(soExpired.data), /expired/i);
 
     if (dozenUomId !== pcsUomId && dozenFactor >= 10) {
       const soUom = await api('/sales/orders', {

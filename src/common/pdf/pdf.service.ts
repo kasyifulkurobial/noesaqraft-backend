@@ -3,6 +3,8 @@ import { Injectable } from '@nestjs/common';
 import PDFDocument = require('pdfkit');
 
 export interface CommercialPdfLine {
+  /** A section is printed as a heading row and a note as a text row; a missing type is a product line */
+  lineType?: 'PRODUCT' | 'SECTION' | 'NOTE' | 'REWARD';
   sequence: number;
   productName: string;
   sku?: string | null;
@@ -52,6 +54,8 @@ export interface CommercialPdfDocument {
     taxId?: string | null;
   };
   creatorName?: string | null;
+  /** Printed under the document details when set */
+  paymentTermName?: string | null;
   currencyCode: string;
   lines: CommercialPdfLine[];
   subtotal: number;
@@ -318,10 +322,13 @@ export class PdfService {
 
       const renderMetaRow = (label: string, val: string, y: number) => {
         doc.fontSize(8.5).font('Helvetica').fillColor(mutedColor).text(label, metaRightX, y);
-        doc
-          .font('Helvetica-Bold')
-          .fillColor('#1A2E24')
-          .text(val, metaRightX + 110, y, { align: 'right', width: 115 });
+        doc.font('Helvetica-Bold').fillColor('#1A2E24');
+        let shown = val;
+        if (doc.widthOfString(val) > 112) {
+          while (shown.length > 1 && doc.widthOfString(`${shown}…`) > 112) shown = shown.slice(0, -1);
+          shown = `${shown}…`;
+        }
+        doc.text(shown, metaRightX + 110, y, { align: 'right', width: 115 });
       };
 
       renderMetaRow('Tanggal Dokumen:', docData.date, metaY + 16);
@@ -336,9 +343,12 @@ export class PdfService {
       if (docData.creatorName) {
         renderMetaRow('Petugas:', docData.creatorName, metaY + 58);
       }
+      if (docData.paymentTermName) {
+        renderMetaRow('Syarat Pembayaran:', docData.paymentTermName, metaY + 72);
+      }
 
       // 4. ITEMS TABLE
-      const tableTopY = Math.max(partnerCurrentY + 20, metaY + 80);
+      const tableTopY = Math.max(partnerCurrentY + 20, metaY + 80 + (docData.paymentTermName ? 14 : 0));
       doc.y = tableTopY;
 
       // Table Header
@@ -357,66 +367,55 @@ export class PdfService {
 
       let currentY = tableTopY + 24;
 
-      docData.lines.forEach((line, idx) => {
-        // Page break if too close to bottom
-        if (currentY > 710) {
+      const nameWidth = 185;
+      const fullWidth = 475;
+      let itemNo = 0;
+      docData.lines.forEach((line) => {
+        const isSection = line.lineType === 'SECTION';
+        const isNote = line.lineType === 'NOTE';
+        const productText = line.sku ? `[${line.sku}] ${line.productName}` : line.productName;
+
+        // A long name wraps inside its column: the row is as tall as the text needs
+        doc.fontSize(8.5).font(isSection ? 'Helvetica-Bold' : isNote ? 'Helvetica-Oblique' : 'Helvetica');
+        const textHeight = doc.heightOfString(productText, { width: isSection || isNote ? fullWidth : nameWidth });
+        const rowHeight = Math.max(textHeight, 11) + 8;
+
+        // Page break if the row does not fit above the bottom
+        if (currentY + rowHeight > 710) {
           doc.addPage();
           currentY = 50;
         }
 
-        const isEven = idx % 2 === 1;
-        if (isEven) {
-          doc.rect(40, currentY - 2, 515, 18).fill('#FAFAF6');
+        if (isSection) {
+          doc.rect(40, currentY - 2, 515, rowHeight - 2).fill('#F1F5EF');
+          doc.fontSize(8.5).font('Helvetica-Bold').fillColor(primaryColor).text(productText, 45, currentY + 2, { width: 505 });
+          currentY += rowHeight;
+          return;
+        }
+        if (isNote) {
+          doc.fontSize(8.5).font('Helvetica-Oblique').fillColor(mutedColor).text(productText, 75, currentY + 2, { width: fullWidth });
+          currentY += rowHeight;
+          return;
         }
 
+        itemNo += 1;
+        if (itemNo % 2 === 0) {
+          doc.rect(40, currentY - 2, 515, rowHeight - 2).fill('#FAFAF6');
+        }
+
+        const textY = currentY + 2;
         doc
           .fontSize(8.5)
           .font('Helvetica')
           .fillColor('#222222')
-          .text(String(line.sequence || idx + 1), 45, currentY, { width: 25 });
+          .text(String(itemNo), 45, textY, { width: 25 });
+        doc.text(productText, 75, textY, { width: nameWidth });
+        doc.text(`${Number(line.quantity).toLocaleString('id-ID')} ${line.uom}`, 265, textY, { width: 65, align: 'right' });
+        doc.text(idr(line.unitPrice), 335, textY, { width: 75, align: 'right' });
+        doc.text(line.discountPercent > 0 ? `${line.discountPercent}%` : '—', 415, textY, { width: 45, align: 'right' });
+        doc.font('Helvetica-Bold').text(idr(line.totalAmount), 465, textY, { width: 85, align: 'right' });
 
-        // Product Name and SKU
-        const productText = line.sku
-          ? `[${line.sku}] ${line.productName}`
-          : line.productName;
-
-        doc.text(productText, 75, currentY, { width: 185 });
-
-        // Quantity + UoM
-        doc.text(
-          `${Number(line.quantity).toLocaleString('id-ID')} ${line.uom}`,
-          265,
-          currentY,
-          { width: 65, align: 'right' },
-        );
-
-        // Unit Price
-        doc.text(
-          idr(line.unitPrice),
-          335,
-          currentY,
-          { width: 75, align: 'right' },
-        );
-
-        // Discount
-        doc.text(
-          line.discountPercent > 0 ? `${line.discountPercent}%` : '—',
-          415,
-          currentY,
-          { width: 45, align: 'right' },
-        );
-
-        // Total Amount
-        doc
-          .font('Helvetica-Bold')
-          .text(
-            idr(line.totalAmount),
-            465,
-            currentY,
-            { width: 85, align: 'right' },
-          );
-
-        currentY += 20;
+        currentY += rowHeight;
       });
 
       // Bottom line of table
@@ -519,7 +518,7 @@ export class PdfService {
           .font('Helvetica')
           .fillColor('#8A9992')
           .text(
-            `Nusa ERP — Dokumen Resmi Sistem | Halaman ${i + 1} dari ${range.count}`,
+            `Noesa Craft — Dokumen Resmi Sistem | Halaman ${i + 1} dari ${range.count}`,
             40,
             800,
             { align: 'center', width: 515 },

@@ -238,6 +238,25 @@ test('Nusa ERP — UMKM applications E2E (Phase 14)', async (t) => {
     }
   });
 
+  await t.test('04c. Several quantity tiers of one product: the highest minimum the quantity reaches wins', async () => {
+    const master = Number((await prisma.product.findUniqueOrThrow({ where: { id: ctx.simple } })).salePrice);
+    const created = await api('POST', '/retail/price-lists', { ...A(), body: { name: `Tier ${TAG}`, priority: 56, isActive: true, items: [{ productId: ctx.simple, fixedPrice: 4000, minQuantity: 5 }, { productId: ctx.simple, fixedPrice: 3000, minQuantity: 10 }] } });
+    ok(created, 'tiered list');
+    assert.equal((await api('PUT', `/retail/price-lists/${created.data.id}`, { ...A(), body: { name: `Tier ${TAG}`, priority: 56, isActive: true, version: created.data.version, items: [{ productId: ctx.simple, fixedPrice: 4000, minQuantity: 5 }, { productId: ctx.simple, fixedPrice: 3500, minQuantity: 5 }] } })).status, 400, 'the same minimum quantity twice');
+    try {
+      await receive([[ctx.simple, 40]]);
+      const sell = (quantity) => api('POST', '/pos/orders', { ...A(), body: { idempotencyKey: randomUUID(), sessionId: ctx.session, lines: [{ productId: ctx.simple, quantity }], payments: [{ paymentMethodId: ctx.cash, amount: 100000000 }] } });
+      for (const [quantity, price] of [[4, master], [5, 4000], [9, 4000], [10, 3000], [12, 3000]]) {
+        const sale = await sell(quantity);
+        ok(sale, `sale of ${quantity}`);
+        assert.equal(Number(sale.data.lines[0].unitPrice), price, `quantity ${quantity}`);
+      }
+    } finally {
+      await prisma.priceListItem.deleteMany({ where: { priceListId: created.data.id } }).catch(() => {});
+      await prisma.priceList.updateMany({ where: { id: created.data.id }, data: { isActive: false } }).catch(() => {});
+    }
+  });
+
   await t.test('05. Restaurant: tables, concurrent seating, kitchen tickets, payment via POS', async () => {
     const area = await api('POST', '/restaurant/areas', { ...A(), body: { name: `Indoor ${TAG}` } });
     ok(area, 'area');

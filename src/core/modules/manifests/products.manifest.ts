@@ -6,7 +6,7 @@ export const productsManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Product master catalog, hierarchical categories and unit of measure (UoM) conversion',
   description: 'Manage product master data, nested product categories, and standard units of measure with their conversions.',
-  author: 'Nusa ERP Core Team',
+  author: 'Noesa Craft Core Team',
   edition: 'community',
   category: 'operations',
   sequence: 20,

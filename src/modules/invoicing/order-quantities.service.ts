@@ -3,7 +3,7 @@ import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { Invoice, InvoiceLine, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { InvoicingRepository } from './invoicing.repository';
-import { OrderFulfilmentService, PurchaseLineQuantities } from '../../core/events/order-fulfilment.service';
+import { OrderFulfilmentService, PurchaseLineQuantities, SalesLineQuantities } from '../../core/events/order-fulfilment.service';
 import { ZERO, formatIdr } from './invoicing.constants';
 import { TaxSnapshot, documentTotals, snapshotOfLine } from '../../core/taxes/tax-amounts';
 
@@ -63,6 +63,33 @@ export class OrderQuantitiesService implements OnModuleInit {
   onModuleInit(): void {
     // Purchase shows what was received and billed per line through the core registry; it never reads these tables itself
     this.fulfilment.registerPurchaseQuantities((db, q) => this.purchaseLineQuantities(db, q.tenantId, q.lineIds));
+    this.fulfilment.registerSalesQuantities((db, q) => this.salesLineQuantities(db, q.tenantId, q.lineIds));
+  }
+
+  /** Delivered, returned (completed Inventory operations) and invoiced (customer invoices and credit notes) quantity of sales order lines */
+  async salesLineQuantities(db: Db, tenantId: string, lineIds: string[]): Promise<Map<string, SalesLineQuantities>> {
+    const installations = await db.moduleInstallation.findMany({
+      where: { tenantId, moduleId: { in: ['inventory', 'invoicing'] }, status: 'INSTALLED' },
+      select: { moduleId: true },
+    });
+    const installed = new Set(installations.map((i) => i.moduleId));
+    const lines = await db.salesOrderLine.findMany({ where: { id: { in: lineIds }, tenantId, lineType: 'PRODUCT' }, include: LINE_INCLUDE });
+    const infos = lines.filter((l) => l.uomId && l.uom).map((l) => this.infoOfLine(l));
+    const stocked = installed.has('inventory') ? infos.filter((l) => l.productType === 'GOODS' && l.baseFactor) : [];
+    const delivered = await this.movedQuantities(db, 'sales', stocked, 'NET');
+    const returned = await this.movedQuantities(db, 'sales', stocked, 'RETURNED');
+    const invoiced = installed.has('invoicing') ? await this.invoicedQuantities(db, 'sales', infos.map((l) => l.id), ACTIVE) : new Map<string, Prisma.Decimal>();
+    const stockedIds = new Set(stocked.map((l) => l.id));
+    return new Map(
+      infos.map((l) => [
+        l.id,
+        {
+          delivered: stockedIds.has(l.id) ? delivered.get(l.id) ?? ZERO : null,
+          returned: stockedIds.has(l.id) ? returned.get(l.id) ?? ZERO : null,
+          invoiced: invoiced.get(l.id) ?? ZERO,
+        },
+      ]),
+    );
   }
 
   /** Received (completed Inventory receipts and returns) and billed (vendor bills and credit notes) quantity of purchase order lines */
@@ -138,7 +165,8 @@ export class OrderQuantitiesService implements OnModuleInit {
       const delivered = shipped.get(l.id) ?? ZERO;
       const onDelivered = invInstalled && l.productType === 'GOODS' && l.salesInvoicePolicy === 'DELIVERED';
       const qtyToInvoice = onDelivered ? delivered.sub(invoiced) : l.quantity.sub(invoiced);
-      if (qtyToInvoice.gt(0)) return 'TO_INVOICE' as const;
+      // Odoo: any quantity to invoice, a negative one too (invoiced more than delivered after a return): the credit note is still due
+      if (!qtyToInvoice.isZero()) return 'TO_INVOICE' as const;
       if (!onDelivered && invInstalled && delivered.gt(l.quantity)) return 'UPSELLING' as const;
       if (invoiced.gte(l.quantity)) return 'INVOICED' as const;
       return 'NOTHING' as const;
@@ -220,14 +248,23 @@ export class OrderQuantitiesService implements OnModuleInit {
     return result;
   }
 
-  /** Quantity actually delivered/received by completed Inventory operations, in the order line's unit. */
+  /** Quantity actually delivered/received by completed Inventory operations (returns taken off), in the order line's unit. */
   async shippedQuantities(db: Db, kind: OrderKind, lines: OrderLineInfo[]): Promise<Map<string, Prisma.Decimal>> {
+    return this.movedQuantities(db, kind, lines.filter((l) => l.productType === 'GOODS' && l.baseFactor), 'NET');
+  }
+
+  /** NET: deliveries/receipts minus their returns; RETURNED: only what the returns took back */
+  private async movedQuantities(db: Db, kind: OrderKind, goods: OrderLineInfo[], mode: 'NET' | 'RETURNED'): Promise<Map<string, Prisma.Decimal>> {
     const result = new Map<string, Prisma.Decimal>();
-    const goods = lines.filter((l) => l.productType === 'GOODS' && l.baseFactor);
     if (goods.length === 0) return result;
     const col = Prisma.raw(kind === 'sales' ? 'l."salesOrderLineId"' : 'l."purchaseOrderLineId"');
+    const sum = Prisma.raw(
+      mode === 'NET'
+        ? 'SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN -m."baseQuantity" ELSE m."baseQuantity" END)'
+        : 'SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN m."baseQuantity" ELSE 0 END)',
+    );
     const rows = await db.$queryRaw<Array<{ lineId: string; qty: Prisma.Decimal }>>`
-      SELECT ${col} AS "lineId", SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN -m."baseQuantity" ELSE m."baseQuantity" END) AS qty
+      SELECT ${col} AS "lineId", ${sum} AS qty
       FROM mod_inventory_movements m
       JOIN mod_inventory_operation_lines l ON l.id = m."operationLineId"
       JOIN mod_inventory_operations o ON o.id = m."operationId"
@@ -367,6 +404,8 @@ export class OrderQuantitiesService implements OnModuleInit {
     const linked = inv.lines.filter((l) => (kind === 'sales' ? l.salesOrderLineId : l.purchaseOrderLineId));
     const lineIds = linked.map((l) => (kind === 'sales' ? l.salesOrderLineId : l.purchaseOrderLineId)!);
     const invoiced = await this.invoicedQuantities(tx, kind, lineIds, POSTED, inv.id);
+    // The discount lines of an order (loyalty rewards) are billed once, whole: they are not goods and have no unit or delivery
+    const rewards = new Map((kind === 'sales' ? await tx.salesOrderLine.findMany({ where: { id: { in: lineIds }, lineType: 'REWARD' }, select: { id: true, quantity: true, productNameSnapshot: true } }) : []).map((r) => [r.id, r]));
     const invInstalled = await this.inventoryInstalled(tx, actor.tenantId);
     const needsShipped =
       (inv.invoicingBasis && inv.invoicingBasis !== 'ORDERED') ||
@@ -378,6 +417,11 @@ export class OrderQuantitiesService implements OnModuleInit {
       thisDoc.set(key, (thisDoc.get(key) ?? ZERO).add(l.quantity));
     }
     for (const [lineId, qty] of thisDoc) {
+      const reward = rewards.get(lineId);
+      if (reward) {
+        if (qty.gt(reward.quantity.sub(invoiced.get(lineId) ?? ZERO))) throw new BadRequestException(`The discount "${reward.productNameSnapshot}" is already invoiced`);
+        continue;
+      }
       const orderLine = lines.find((l) => l.id === lineId);
       if (!orderLine) throw new BadRequestException('Source order line not found');
       const useShippedForLine =

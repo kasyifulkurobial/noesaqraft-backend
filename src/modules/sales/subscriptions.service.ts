@@ -8,7 +8,9 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
+import { lockNames, sameName } from '../../common/unique-name';
 import { OrderInvoicingService } from '../invoicing/order-invoicing.service';
+import { DEFAULT_CLOSE_REASONS, DEFAULT_SUBSCRIPTION_PLANS } from '../../common/subscription-defaults';
 import {
   calculateMrr,
   computeNextInvoiceDate,
@@ -26,10 +28,29 @@ import {
   QuerySubscriptionsDto,
   CloseSubscriptionDto,
   UpdateSubscriptionSettingsDto,
+  BILLING_PERIOD_VALUE_MAX,
+  CLOSE_REASON_NAME_MAX,
+  PLAN_NAME_MAX,
 } from './dto/subscriptions.dto';
 
 /** subscriptions read per round trip by the recurring invoicing run */
 const DUE_SUBSCRIPTIONS_BATCH = 100;
+
+/** The DTO checks these first; they stay here for callers that reach the service without it */
+function assertPlanValues(dto: UpdateSubscriptionPlanDto): void {
+  if (dto.name !== undefined && (!dto.name.trim() || dto.name.trim().length > PLAN_NAME_MAX)) {
+    throw new BadRequestException(`Plan name is required and must be at most ${PLAN_NAME_MAX} characters`);
+  }
+  if (dto.billingPeriodValue !== undefined && (!Number.isInteger(dto.billingPeriodValue) || dto.billingPeriodValue < 1 || dto.billingPeriodValue > BILLING_PERIOD_VALUE_MAX)) {
+    throw new BadRequestException(`Billing period must be a whole number between 1 and ${BILLING_PERIOD_VALUE_MAX}`);
+  }
+}
+
+function assertCloseReasonName(name: string): void {
+  if (!name.trim() || name.trim().length > CLOSE_REASON_NAME_MAX) {
+    throw new BadRequestException(`Close reason name is required and must be at most ${CLOSE_REASON_NAME_MAX} characters`);
+  }
+}
 
 @Injectable()
 export class SubscriptionsService {
@@ -84,28 +105,37 @@ export class SubscriptionsService {
     }));
   }
 
+  private async assertPlanNameFree(tx: Prisma.TransactionClient, companyId: string, name: string, exceptId?: string) {
+    await lockNames(tx, 'subscription-plan', companyId);
+    const clash = await tx.subscriptionPlan.findFirst({ where: { companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } });
+    if (clash) throw new ConflictException(`Subscription plan "${name}" already exists`);
+  }
+
+  private async assertCloseReasonNameFree(tx: Prisma.TransactionClient, companyId: string, name: string, exceptId?: string) {
+    await lockNames(tx, 'subscription-close-reason', companyId);
+    const clash = await tx.subscriptionCloseReason.findFirst({ where: { companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } });
+    if (clash) throw new ConflictException(`Close reason "${name}" already exists`);
+  }
+
   async createPlan(tenantId: string, companyId: string, dto: CreateSubscriptionPlanDto) {
-    const existing = await this.prisma.subscriptionPlan.findFirst({
-      where: { companyId, name: dto.name },
+    assertPlanValues(dto);
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Plan name is required');
+    return this.prisma.$transaction(async (tx) => {
+      await this.assertPlanNameFree(tx, companyId, name);
+      return tx.subscriptionPlan.create({
+        data: {
+          tenantId,
+          companyId,
+          name,
+          billingPeriodValue: dto.billingPeriodValue || 1,
+          billingPeriodUnit: (dto.billingPeriodUnit || 'MONTH') as any,
+          autoCloseLimit: dto.autoCloseLimit ?? 15,
+          sequence: dto.sequence ?? 10,
+          isActive: dto.isActive !== undefined ? dto.isActive : true,
+        },
+      });
     });
-    if (existing) {
-      throw new ConflictException(`Subscription plan "${dto.name}" already exists`);
-    }
-
-    const plan = await this.prisma.subscriptionPlan.create({
-      data: {
-        tenantId,
-        companyId,
-        name: dto.name,
-        billingPeriodValue: dto.billingPeriodValue || 1,
-        billingPeriodUnit: (dto.billingPeriodUnit || 'MONTH') as any,
-        autoCloseLimit: dto.autoCloseLimit ?? 15,
-        sequence: dto.sequence ?? 10,
-        isActive: dto.isActive !== undefined ? dto.isActive : true,
-      },
-    });
-
-    return plan;
   }
 
   async updatePlan(tenantId: string, companyId: string, id: string, dto: UpdateSubscriptionPlanDto) {
@@ -115,20 +145,21 @@ export class SubscriptionsService {
     if (!existing) {
       throw new NotFoundException(`Subscription plan not found`);
     }
-
-    const updated = await this.prisma.subscriptionPlan.update({
-      where: { id },
-      data: {
-        name: dto.name !== undefined ? dto.name : undefined,
-        billingPeriodValue: dto.billingPeriodValue !== undefined ? dto.billingPeriodValue : undefined,
-        billingPeriodUnit: dto.billingPeriodUnit !== undefined ? (dto.billingPeriodUnit as any) : undefined,
-        autoCloseLimit: dto.autoCloseLimit !== undefined ? dto.autoCloseLimit : undefined,
-        sequence: dto.sequence !== undefined ? dto.sequence : undefined,
-        isActive: dto.isActive !== undefined ? dto.isActive : undefined,
-      },
+    assertPlanValues(dto);
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.name !== undefined) await this.assertPlanNameFree(tx, companyId, dto.name.trim(), id);
+      return tx.subscriptionPlan.update({
+        where: { id },
+        data: {
+          name: dto.name !== undefined ? dto.name.trim() : undefined,
+          billingPeriodValue: dto.billingPeriodValue !== undefined ? dto.billingPeriodValue : undefined,
+          billingPeriodUnit: dto.billingPeriodUnit !== undefined ? (dto.billingPeriodUnit as any) : undefined,
+          autoCloseLimit: dto.autoCloseLimit !== undefined ? dto.autoCloseLimit : undefined,
+          sequence: dto.sequence !== undefined ? dto.sequence : undefined,
+          isActive: dto.isActive !== undefined ? dto.isActive : undefined,
+        },
+      });
     });
-
-    return updated;
   }
 
   async deletePlan(tenantId: string, companyId: string, id: string) {
@@ -149,13 +180,7 @@ export class SubscriptionsService {
   }
 
   private async seedDefaultPlans(tenantId: string, companyId: string) {
-    const defaults = [
-      { name: 'Bulanan (1 Bulan)', billingPeriodValue: 1, billingPeriodUnit: 'MONTH' as const, autoCloseLimit: 15, sequence: 10 },
-      { name: 'Triwulanan (3 Bulan)', billingPeriodValue: 3, billingPeriodUnit: 'MONTH' as const, autoCloseLimit: 15, sequence: 20 },
-      { name: 'Tahunan (12 Bulan)', billingPeriodValue: 1, billingPeriodUnit: 'YEAR' as const, autoCloseLimit: 30, sequence: 30 },
-    ];
-
-    for (const item of defaults) {
+    for (const item of DEFAULT_SUBSCRIPTION_PLANS) {
       await this.prisma.subscriptionPlan.create({
         data: {
           tenantId,
@@ -201,21 +226,19 @@ export class SubscriptionsService {
   }
 
   async createCloseReason(tenantId: string, companyId: string, dto: CreateSubscriptionCloseReasonDto) {
-    const existing = await this.prisma.subscriptionCloseReason.findFirst({
-      where: { companyId, name: dto.name },
-    });
-    if (existing) {
-      throw new ConflictException(`Close reason "${dto.name}" already exists`);
-    }
-
-    return this.prisma.subscriptionCloseReason.create({
-      data: {
-        tenantId,
-        companyId,
-        name: dto.name,
-        sequence: dto.sequence ?? 10,
-        isActive: dto.isActive !== undefined ? dto.isActive : true,
-      },
+    assertCloseReasonName(dto.name);
+    const name = dto.name.trim();
+    return this.prisma.$transaction(async (tx) => {
+      await this.assertCloseReasonNameFree(tx, companyId, name);
+      return tx.subscriptionCloseReason.create({
+        data: {
+          tenantId,
+          companyId,
+          name,
+          sequence: dto.sequence ?? 10,
+          isActive: dto.isActive !== undefined ? dto.isActive : true,
+        },
+      });
     });
   }
 
@@ -224,14 +247,18 @@ export class SubscriptionsService {
       where: { id, tenantId, companyId },
     });
     if (!existing) throw new NotFoundException(`Close reason not found`);
+    if (dto.name !== undefined) assertCloseReasonName(dto.name);
 
-    return this.prisma.subscriptionCloseReason.update({
-      where: { id },
-      data: {
-        name: dto.name !== undefined ? dto.name : undefined,
-        sequence: dto.sequence !== undefined ? dto.sequence : undefined,
-        isActive: dto.isActive !== undefined ? dto.isActive : undefined,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.name !== undefined) await this.assertCloseReasonNameFree(tx, companyId, dto.name.trim(), id);
+      return tx.subscriptionCloseReason.update({
+        where: { id },
+        data: {
+          name: dto.name !== undefined ? dto.name.trim() : undefined,
+          sequence: dto.sequence !== undefined ? dto.sequence : undefined,
+          isActive: dto.isActive !== undefined ? dto.isActive : undefined,
+        },
+      });
     });
   }
 
@@ -253,15 +280,7 @@ export class SubscriptionsService {
   }
 
   private async seedDefaultCloseReasons(tenantId: string, companyId: string) {
-    const defaults = [
-      { name: 'Terlalu mahal / Penghematan anggaran', sequence: 10 },
-      { name: 'Fitur kurang lengkap', sequence: 20 },
-      { name: 'Pindah ke kompetitor', sequence: 30 },
-      { name: 'Bisnis tutup / Berhenti beroperasi', sequence: 40 },
-      { name: 'Tidak lagi dibutuhkan', sequence: 50 },
-    ];
-
-    for (const item of defaults) {
+    for (const item of DEFAULT_CLOSE_REASONS) {
       await this.prisma.subscriptionCloseReason.create({
         data: {
           tenantId,
@@ -672,6 +691,14 @@ export class SubscriptionsService {
       throw new BadRequestException('Cannot generate recurring invoice for non-active subscriptions');
     }
 
+    if (!order.nextInvoiceDate || order.nextInvoiceDate > new Date()) {
+      throw new ConflictException(
+        order.nextInvoiceDate
+          ? `The current period is already invoiced: the next period starts on ${order.nextInvoiceDate.toISOString().slice(0, 10)}`
+          : 'This subscription has no period to invoice',
+      );
+    }
+
     const { result, nextInvoiceDate } = await this.invoicePeriod(order, actor);
     return {
       invoice: result.invoice,
@@ -681,28 +708,19 @@ export class SubscriptionsService {
   }
 
   /**
-   * Invoices the period that `nextInvoiceDate` opens, then moves `nextInvoiceDate` to the next one. The invoice is keyed by
-   * order + period, so a repeated or concurrent call for the same period returns the same invoice, and the date moves once
-   * (a conditional update on the date that was read): a period is never billed twice and never skipped. If the process stops
-   * between the two steps, the next run finds the invoice of that period, does not create another, and moves the date.
+   * Invoices the period that `nextInvoiceDate` opens (the first one starts at the subscription start date) and moves
+   * `nextInvoiceDate` to the next period, both in one transaction guarded by the date that was read: a repeated or concurrent
+   * call is refused with a 409, a period is never billed twice and never skipped.
    */
   private async invoicePeriod(
-    order: { id: string; tenantId: string; companyId: string; nextInvoiceDate: Date | null; subscriptionPlan: { billingPeriodValue: number; billingPeriodUnit: string } | null },
+    order: { id: string; nextInvoiceDate: Date | null; subscriptionPlan: { billingPeriodValue: number; billingPeriodUnit: string } | null },
     actor: any,
   ) {
-    const periodStart = order.nextInvoiceDate ?? new Date();
-    const result = await this.orderInvoicingService.recurringFromSalesOrder(actor, order.id, periodStart.toISOString().slice(0, 10));
-
+    const start = order.nextInvoiceDate!;
     const plan = order.subscriptionPlan;
-    const advanced = plan
-      ? computeNextInvoiceDate(periodStart, plan.billingPeriodValue, plan.billingPeriodUnit as BillingPeriodUnit)
-      : computeNextInvoiceDate(periodStart, 1, 'MONTH');
-    await this.prisma.salesOrder.updateMany({
-      where: { id: order.id, tenantId: order.tenantId, companyId: order.companyId, nextInvoiceDate: order.nextInvoiceDate },
-      data: { nextInvoiceDate: advanced },
-    });
-    const current = await this.prisma.salesOrder.findUnique({ where: { id: order.id }, select: { nextInvoiceDate: true } });
-    return { result, nextInvoiceDate: current?.nextInvoiceDate ?? advanced };
+    const next = computeNextInvoiceDate(start, plan?.billingPeriodValue ?? 1, (plan?.billingPeriodUnit ?? 'MONTH') as BillingPeriodUnit);
+    const result = await this.orderInvoicingService.recurringFromSalesOrder(actor, order.id, { start, next });
+    return { result, nextInvoiceDate: next };
   }
 
   /**

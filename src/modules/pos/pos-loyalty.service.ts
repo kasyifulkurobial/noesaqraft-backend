@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { countProgramUses } from '../../common/loyalty-usage';
+import { programDateIso, programDayProblem, programToday } from '../../common/loyalty-program-days';
 import type {
   CalculateRewardsResultDto,
   CouponValidationResultDto,
@@ -10,6 +12,9 @@ import { CalculateRewardsDto, ValidateCouponDto } from './dto/pos.dto';
 // Defaults when the company has no active LOYALTY_CARD program: 1 point = Rp 1,000, 1 point per Rp 10,000 spent
 export const POINT_REDEMPTION_VALUE_IDR = 1000;
 export const SPEND_PER_POINT_IDR = 10000;
+
+/** DD/MM/YYYY of a YYYY-MM-DD day, as the messages have always shown it */
+const formatDay = (day: string) => day.split('-').reverse().join('/');
 
 export interface LoyaltyRates {
   spendPerPoint: number;
@@ -26,30 +31,18 @@ export class PosLoyaltyService {
     return { spendPerPoint: card ? Number(card.spendPerPoint) : SPEND_PER_POINT_IDR, pointValue: card ? Number(card.pointValue) : POINT_REDEMPTION_VALUE_IDR };
   }
 
-  /** Completed or pending sales that used the program (cancelled ones free the code again). */
+  /** Completed or pending POS sales and confirmed Sales orders that used the program (cancelled ones free the code again). */
   private async uses(programId: string, customerId?: string | null): Promise<number> {
-    return this.prisma.posOrder.count({ where: { loyaltyProgramId: programId, status: { not: 'CANCELLED' }, ...(customerId ? { customerId } : {}) } });
+    return countProgramUses(this.prisma, programId, customerId);
   }
 
   /**
    * List active loyalty programs for the company (promotions, coupons, loyalty point cards).
    */
   async getPrograms(tenantId: string, companyId: string): Promise<PosLoyaltyProgramDto[]> {
-    const now = new Date();
-    const programs = await this.prisma.loyaltyProgram.findMany({
-      where: {
-        tenantId,
-        companyId,
-        isActive: true,
-        OR: [
-          { startDate: null, endDate: null },
-          { startDate: { lte: now }, endDate: null },
-          { startDate: null, endDate: { gte: now } },
-          { startDate: { lte: now }, endDate: { gte: now } },
-        ],
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const today = programToday();
+    const active = await this.prisma.loyaltyProgram.findMany({ where: { tenantId, companyId, isActive: true }, orderBy: { createdAt: 'desc' } });
+    const programs = active.filter((p) => !programDayProblem(p, today));
 
     return programs.map((p) => ({
       id: p.id,
@@ -60,8 +53,8 @@ export class PosLoyaltyService {
       minPurchase: Number(p.minPurchase),
       promoCode: p.promoCode,
       isActive: p.isActive,
-      startDate: p.startDate?.toISOString() ?? null,
-      endDate: p.endDate?.toISOString() ?? null,
+      startDate: programDateIso(p.startDate),
+      endDate: programDateIso(p.endDate),
     }));
   }
 
@@ -74,7 +67,6 @@ export class PosLoyaltyService {
     dto: ValidateCouponDto,
   ): Promise<CouponValidationResultDto> {
     const code = dto.promoCode.trim().toUpperCase();
-    const now = new Date();
 
     const program = await this.prisma.loyaltyProgram.findFirst({
       where: {
@@ -92,18 +84,12 @@ export class PosLoyaltyService {
       };
     }
 
-    if (program.startDate && program.startDate > now) {
-      return {
-        valid: false,
-        message: `Voucher "${code}" is not valid yet (starts ${program.startDate.toLocaleDateString('en-GB')}).`,
-      };
+    const dayProblem = programDayProblem(program, programToday());
+    if (dayProblem?.reason === 'upcoming') {
+      return { valid: false, message: `Voucher "${code}" is not valid yet (starts ${formatDay(dayProblem.on)}).` };
     }
-
-    if (program.endDate && program.endDate < now) {
-      return {
-        valid: false,
-        message: `Voucher "${code}" expired on ${program.endDate.toLocaleDateString('en-GB')}.`,
-      };
+    if (dayProblem?.reason === 'expired') {
+      return { valid: false, message: `Voucher "${code}" expired on ${formatDay(dayProblem.on)}.` };
     }
 
     if (program.usageLimit !== null && (await this.uses(program.id)) >= program.usageLimit) {

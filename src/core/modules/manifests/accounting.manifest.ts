@@ -9,7 +9,7 @@ export const accountingManifest: ModuleManifest = {
   summary: 'Chart of accounts, general journal, general ledger, basic financial reports, bank reconciliation and three-way matching',
   description:
     'Double-entry accounting on top of the Invoicing ledger: manual journal entries, locked periods, general ledger, trial balance, profit and loss, balance sheet, manual bank reconciliation and PO–receipt–bill matching. Reports are not certified.',
-  author: 'Nusa ERP Finance Team',
+  author: 'Noesa Craft Finance Team',
   edition: 'community',
   category: 'finance',
   sequence: 70,

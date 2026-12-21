@@ -6,7 +6,7 @@ export const contactsManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Central directory of customers, business partners and vendors',
   description: 'Manage the company address book, B2B/B2C customer profiles and business partner relationships in one place.',
-  author: 'Nusa ERP Core Team',
+  author: 'Noesa Craft Core Team',
   edition: 'community',
   category: 'core',
   sequence: 10,

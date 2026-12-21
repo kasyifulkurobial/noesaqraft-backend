@@ -6,7 +6,7 @@ export const salesManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Quotations, sales orders and commercial invoicing',
   description: 'An integrated sales flow from quotation to sales order.',
-  author: 'Nusa ERP Commercial Team',
+  author: 'Noesa Craft Commercial Team',
   edition: 'community',
   category: 'sales',
   sequence: 30,
@@ -86,7 +86,7 @@ export const salesManifest: ModuleManifest = {
         },
         {
           id: 'sales-orders',
-          label: 'Sales Orders',
+          label: 'Sales Order',
           icon: 'mdi-clipboard-list-outline',
           path: '/sales/orders',
           order: 20,
@@ -275,6 +275,32 @@ export const salesManifest: ModuleManifest = {
           path: '/sales/subscription-plans',
           order: 35,
           permissions: ['sales.manage'],
+        },
+        {
+          // Section heading (no path), like Odoo's Configuration > Activities
+          id: 'sales-config-activities-section',
+          label: 'Activities',
+          icon: 'mdi-format-list-checks',
+          path: '',
+          order: 38,
+          children: [
+            {
+              id: 'sales-config-activity-types',
+              label: 'Activity Types',
+              icon: 'mdi-format-list-checks',
+              path: '/sales/activity-types',
+              order: 10,
+              permissions: ['sales.manage'],
+            },
+            {
+              id: 'sales-config-activity-plans',
+              label: 'Activity Plans',
+              icon: 'mdi-clipboard-list-outline',
+              path: '/crm/activity-plans',
+              order: 20,
+              permissions: ['crm.manage'],
+            },
+          ],
         },
         {
           id: 'sales-config-subscription-close-reasons',

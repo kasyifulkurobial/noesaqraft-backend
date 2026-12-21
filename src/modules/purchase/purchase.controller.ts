@@ -22,6 +22,7 @@ import {
   UpdatePurchaseOrderDto,
   ConfirmPurchaseOrderDto,
   CancelPurchaseOrderDto,
+  SendPurchaseOrderEmailDto,
   PurchaseSettingsDto,
   PurchaseBulkActionDto,
   CreateAlternativeRfqDto,
@@ -194,6 +195,16 @@ export class PurchaseController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.purchaseService.markAsSent(user.tenantId, companyId, user.userId, id);
+  }
+
+  @Post('orders/:id/send-email')
+  @RequirePermissions('purchase.update')
+  async sendOrderEmail(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: SendPurchaseOrderEmailDto,
+  ) {
+    return this.purchaseService.sendOrderEmail(user.tenantId, this.getActiveCompanyId(user), user.userId, id, dto);
   }
 
   @Post('orders/:id/confirm')

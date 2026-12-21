@@ -12,6 +12,7 @@ import {
   IsUUID,
   IsBoolean,
   IsObject,
+  IsEmail,
   ArrayMinSize,
   ArrayMaxSize,
   MaxLength,
@@ -222,6 +223,36 @@ export class CancelPurchaseOrderDto {
   @IsString()
   @MaxLength(255, { message: 'The cancellation reason is too long (255 characters at most)' })
   reason: string;
+}
+
+/** Every field is optional: the recipient defaults to the vendor email, the subject and the body to the standard wording for an RFQ or an order */
+export class SendPurchaseOrderEmailDto {
+  @IsOptional()
+  @IsEmail({}, { message: 'Recipient email is not a valid email address' })
+  @MaxLength(255, { message: 'Recipient email is too long' })
+  recipientEmail?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Recipient name is too long' })
+  recipientName?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty({ message: 'Subject cannot be empty' })
+  @MaxLength(255, { message: 'Subject is too long' })
+  @Matches(/^[^\r\n]*$/, { message: 'Subject must be a single line' })
+  subject?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty({ message: 'Email body cannot be empty' })
+  @MaxLength(10_000, { message: 'Email body is too long' })
+  bodyText?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  attachPdf?: boolean;
 }
 
 export class CreateAlternativeRfqDto {

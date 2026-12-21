@@ -1,4 +1,4 @@
-import { validateDistribution, distributionJson } from '../../core/analytics/analytic-distribution';
+import { validateDistribution, distributionJson, readDistribution } from '../../core/analytics/analytic-distribution';
 import {
   Injectable,
   NotFoundException,
@@ -12,7 +12,7 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { addressLine, pickAddress } from '../../common/contact-address';
 import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { AuditService } from '../../core/audit/audit.service';
-import { SalesRepository } from './sales.repository';
+import { SalesOrderStatusCountsDto, SalesRepository } from './sales.repository';
 import {
   CreateSalesOrderDto,
   UpdateSalesOrderDto,
@@ -23,7 +23,6 @@ import {
 } from './dto/sales.dto';
 import {
   calculateMrr,
-  computeNextInvoiceDate,
   SalesOrderDetailDto,
   PaginatedSalesOrdersResponse,
   SalesDashboardMetricsDto,
@@ -37,17 +36,23 @@ import { DomainEventsService } from '../../core/events/domain-events.service';
 import { OrderLineChange, PostingHooksService, SalesOrderConfirmContext } from '../../core/events/posting-hooks.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { TaxesService } from '../../core/taxes/taxes.service';
-import { documentTotals, taxFieldsOf, taxedLine } from '../../core/taxes/tax-amounts';
+import { lineUntaxed, taxFieldsOf, taxedLine } from '../../core/taxes/tax-amounts';
+import { ComputedOrderLine, clampMarginPercent, orderTotalsOf } from './sales-totals';
+import { REWARD_NAME_PREFIX, SalesRewardsService } from './sales-rewards.service';
 import { taxRowsFor } from '../../common/pdf/pdf.service.js';
-import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
+import { endOfLocalDay, jakartaDay, startOfLocalDay } from '../../common/date-range';
 
-/** largest amount a Decimal(15,2) column holds */
-const AMOUNT_LIMIT = new Prisma.Decimal('9999999999999.99');
-
-/** margin percent columns are Decimal(5,2): a sale far below cost (e.g. 10 against a cost of 500) must not overflow them */
-const MARGIN_PERCENT_LIMIT = new Prisma.Decimal('999.99');
-function clampMarginPercent(value: Prisma.Decimal): Prisma.Decimal {
-  return Prisma.Decimal.max(MARGIN_PERCENT_LIMIT.neg(), Prisma.Decimal.min(MARGIN_PERCENT_LIMIT, value)).toDecimalPlaces(2);
+/** Why a price list cannot price a document dated `refDay` (YYYY-MM-DD), or null when it can */
+function priceListProblem(
+  list: { name: string; isActive?: boolean; startDate: Date | null; endDate: Date | null },
+  refDay: string,
+): string | null {
+  if (list.isActive === false) return `The price list "${list.name}" is inactive: choose an active one`;
+  const startDay = list.startDate ? list.startDate.toISOString().slice(0, 10) : null;
+  const endDay = list.endDate ? list.endDate.toISOString().slice(0, 10) : null;
+  if (startDay && refDay < startDay) return `The price list "${list.name}" is valid from ${startDay}, not on ${refDay}`;
+  if (endDay && refDay > endDay) return `The price list "${list.name}" expired on ${endDay}: choose another one`;
+  return null;
 }
 
 @Injectable()
@@ -64,6 +69,7 @@ export class SalesService {
     private readonly companyProfile: CompanyProfileService,
     private readonly taxes: TaxesService,
     private readonly hooks: PostingHooksService,
+    private readonly rewards: SalesRewardsService,
   ) {}
 
   // -------------------------------------------------------------
@@ -94,6 +100,16 @@ export class SalesService {
       'DRAFT',
       'SENT',
     ]);
+  }
+
+  async quotationStatusCounts(tenantId: string, companyId: string, query: QuerySalesOrderDto): Promise<SalesOrderStatusCountsDto> {
+    await this.assertModuleActive(tenantId);
+    return this.salesRepository.statusCounts(tenantId, companyId, query, ['DRAFT', 'SENT']);
+  }
+
+  async orderStatusCounts(tenantId: string, companyId: string, query: QuerySalesOrderDto): Promise<SalesOrderStatusCountsDto> {
+    await this.assertModuleActive(tenantId);
+    return this.salesRepository.statusCounts(tenantId, companyId, query, ['CONFIRMED', 'CANCELLED']);
   }
 
   async findOrders(
@@ -135,6 +151,46 @@ export class SalesService {
     return this.salesRepository.getDashboardMetrics(tenantId, companyId, query);
   }
 
+  /** Price lists a quotation may use on `date` (today by default): active, started and not ended */
+  async findAvailablePriceLists(tenantId: string, companyId: string, date?: string) {
+    await this.assertModuleActive(tenantId);
+    const day = date ? new Date(date) : new Date();
+    if (Number.isNaN(day.getTime())) throw new BadRequestException('The date is not a valid date');
+    const refDay = day.toISOString().slice(0, 10);
+    const lists = await this.prisma.priceList.findMany({
+      where: { tenantId, companyId, isActive: true },
+      select: { id: true, name: true, currencyCode: true, startDate: true, endDate: true },
+      orderBy: [{ priority: 'desc' }, { name: 'asc' }],
+    });
+    return lists
+      .filter((l) => !priceListProblem(l, refDay))
+      .map((l) => ({
+        id: l.id,
+        name: l.name,
+        currencyCode: l.currencyCode,
+        startDate: l.startDate ? l.startDate.toISOString().slice(0, 10) : null,
+        endDate: l.endDate ? l.endDate.toISOString().slice(0, 10) : null,
+      }));
+  }
+
+  /**
+   * The items of the price list of a document on its date. A list that is inactive or outside its dates is refused (strict), so a
+   * price taken from it can never be saved on the document; a confirmed order being edited only stops using it.
+   */
+  private async priceListItemsFor(tenantId: string, companyId: string, priceListId: string, orderDate: Date | null | undefined, strict: boolean) {
+    const priceList = await this.prisma.priceList.findFirst({ where: { id: priceListId, tenantId, companyId }, include: { items: true } });
+    if (!priceList) {
+      if (strict) throw new BadRequestException('The price list was not found in the active company');
+      return [];
+    }
+    const problem = priceListProblem(priceList, (orderDate ?? new Date()).toISOString().slice(0, 10));
+    if (problem) {
+      if (strict) throw new BadRequestException(problem);
+      return [];
+    }
+    return priceList.items;
+  }
+
   // -------------------------------------------------------------
   // CREATE QUOTATION / SALES ORDER
   // -------------------------------------------------------------
@@ -147,7 +203,8 @@ export class SalesService {
   ): Promise<SalesOrderDetailDto> {
     await this.assertModuleActive(tenantId);
 
-    let lines = [...dto.lines];
+    // A reward line is the server's: whatever the client sends of it is ignored
+    let lines = dto.lines.filter((l) => l.lineType !== 'REWARD');
     let expirationDate = dto.expirationDate ? new Date(dto.expirationDate) : null;
     let termsAndConditions = dto.termsAndConditions || null;
     let notes = dto.notes || null;
@@ -471,6 +528,10 @@ export class SalesService {
       utmSource: [dto.utmSourceId],
     });
 
+    if (dto.priceListId && dto.priceListId !== existing.priceListId) {
+      await this.priceListItemsFor(tenantId, companyId, dto.priceListId, dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate, true);
+    }
+
     // Execute atomic update
     await this.prisma.$transaction(async (tx) => {
       // The status and lock were checked on a copy read before this transaction: claim the row on exactly that state, so a
@@ -496,12 +557,21 @@ export class SalesService {
       const priceListIdToUse = dto.priceListId !== undefined ? dto.priceListId : existing.priceListId;
 
       if (dto.lines) {
-        if (dto.lines.length === 0) {
+        const userLines = dto.lines.filter((l) => l.lineType !== 'REWARD');
+        if (userLines.length === 0) {
           throw new BadRequestException('A sales document needs at least one line');
         }
 
         const effectiveDate = dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate;
-        const comp = await this.computeOrderLines(tenantId, companyId, dto.lines, priceListIdToUse, effectiveDate);
+        // The rewards of the order are worked out again on the new lines: the ones it no longer qualifies for are dropped
+        const rewardFacts = {
+          tenantId,
+          companyId,
+          day: jakartaDay(effectiveDate).toISOString().slice(0, 10),
+          isSubscription: Boolean((dto.isSubscription !== undefined ? dto.isSubscription : existing.isSubscription) || (dto.subscriptionPlanId !== undefined ? dto.subscriptionPlanId : existing.subscriptionPlanId)),
+        };
+        const rewardProgramIds = await this.rewards.appliedProgramIds(tx, id);
+        const comp = await this.computeOrderLines(tenantId, companyId, userLines, priceListIdToUse, effectiveDate, true, (productLines) => this.rewards.rebuild(tx, rewardFacts, rewardProgramIds, productLines));
         docSubtotal = comp.docSubtotal;
         docDiscountTotal = comp.docDiscountTotal;
         docTaxTotal = comp.docTaxTotal;
@@ -537,6 +607,7 @@ export class SalesService {
             subtotal: line.subtotal,
             discountAmount: line.discountAmount,
             totalAmount: line.totalAmount,
+            loyaltyProgramId: line.loyaltyProgramId ?? null,
             analyticDistribution: distributionJson(line.analyticDistribution),
             ...taxFieldsOf(line),
           })),
@@ -641,18 +712,24 @@ export class SalesService {
       }
     }
 
-    const current = await this.prisma.salesOrderLine.findMany({ where: { salesOrderId: id }, orderBy: { sequence: 'asc' } });
+    // The rewards of the order are the server's: they are not part of what the form edits and stay as they were given
+    const allLines = await this.prisma.salesOrderLine.findMany({ where: { salesOrderId: id }, orderBy: { sequence: 'asc' } });
+    const current = allLines.filter((l) => l.lineType !== 'REWARD');
+    const keptRewards = allLines.filter((l) => l.lineType === 'REWARD');
+    const userLines = dto.lines?.filter((l) => l.lineType !== 'REWARD');
     let changes: OrderLineChange[] = [];
     let comp: Awaited<ReturnType<SalesService['computeOrderLines']>> | null = null;
+    let totals: ReturnType<typeof orderTotalsOf> | null = null;
     const byId = new Map(current.map((l) => [l.id, l]));
-    if (dto.lines) {
-      if (dto.lines.length === 0) throw new BadRequestException('A sales document needs at least one line');
-      for (const l of dto.lines) {
+    if (userLines) {
+      if (userLines.length === 0) throw new BadRequestException('A sales document needs at least one line');
+      for (const l of userLines) {
         if (l.id && !byId.has(l.id)) throw new BadRequestException('A line to edit does not belong to this order');
       }
-      const ids = dto.lines.map((l) => l.id).filter(Boolean);
+      const ids = userLines.map((l) => l.id).filter(Boolean);
       if (new Set(ids).size !== ids.length) throw new BadRequestException('A line is listed twice');
-      comp = await this.computeOrderLines(tenantId, companyId, dto.lines, existing.priceListId, existing.quotationDate);
+      comp = await this.computeOrderLines(tenantId, companyId, userLines, existing.priceListId, existing.quotationDate, false);
+      totals = orderTotalsOf([...comp.computedLines, ...keptRewards]);
 
       const kept = new Set(ids);
       for (const old of current) {
@@ -660,7 +737,7 @@ export class SalesService {
         changes.push({ lineId: old.id, oldQuantity: old.quantity.toString(), newQuantity: null, removed: true, productChanged: false, priceChanged: false, productName: old.productNameSnapshot || old.description || 'line' });
       }
       comp.computedLines.forEach((line, idx) => {
-        const old = dto.lines![idx]!.id ? byId.get(dto.lines![idx]!.id!) : undefined;
+        const old = userLines![idx]!.id ? byId.get(userLines![idx]!.id!) : undefined;
         // An optional line is an offer of the quotation (not delivered, not invoiced, not in the total). Making a line of a confirmed order
         // optional would drop a delivered or invoiced line out of the total and every quantity guard (and the floor hook never sees it)
         if (old && old.lineType === 'PRODUCT' && old.isOptional !== Boolean(line.isOptional)) {
@@ -686,7 +763,7 @@ export class SalesService {
       companyId,
       documentId: id,
       customerId: existing.customerId,
-      orderAmount: comp ? comp.docTotalAmount.toString() : existing.totalAmount.toString(),
+      orderAmount: totals ? totals.docTotalAmount.toString() : existing.totalAmount.toString(),
       userId,
       overrideCreditLimit,
       isEdit: true,
@@ -705,7 +782,7 @@ export class SalesService {
         const removedIds = changes.filter((c) => c.removed).map((c) => c.lineId);
         if (removedIds.length > 0) await tx.salesOrderLine.deleteMany({ where: { id: { in: removedIds } } });
         for (const [idx, line] of comp.computedLines.entries()) {
-          const lineId = dto.lines![idx]!.id;
+          const lineId = userLines![idx]!.id;
           const data = {
             sequence: line.sequence ?? (idx + 1) * 10,
             lineType: line.lineType || 'PRODUCT',
@@ -735,14 +812,14 @@ export class SalesService {
       await tx.salesOrder.update({
         where: { id },
         data: {
-          ...(comp
+          ...(totals
             ? {
-                subtotal: comp.docSubtotal,
-                discountTotal: comp.docDiscountTotal,
-                taxTotal: comp.docTaxTotal,
-                totalAmount: comp.docTotalAmount,
-                margin: comp.docMargin,
-                marginPercent: comp.docMarginPercent,
+                subtotal: totals.docSubtotal,
+                discountTotal: totals.docDiscountTotal,
+                taxTotal: totals.docTaxTotal,
+                totalAmount: totals.docTotalAmount,
+                margin: totals.docMargin,
+                marginPercent: totals.docMarginPercent,
               }
             : {}),
           customerReference: dto.customerReference !== undefined ? dto.customerReference : existing.customerReference,
@@ -755,7 +832,7 @@ export class SalesService {
       });
       // Raising the amount of a confirmed order is a new commitment of the customer: the credit limit is checked as at confirmation.
       // Lowering it, or editing without a change of amount, never needs it (a customer already over the limit can still correct an order down)
-      if (comp && comp.docTotalAmount.gt(existing.totalAmount)) {
+      if (totals && totals.docTotalAmount.gt(existing.totalAmount)) {
         await this.hooks.run('sales-order.before-confirm', tx, creditCheck);
       }
     }, { maxWait: 15_000, timeout: 30_000 });
@@ -794,6 +871,126 @@ export class SalesService {
     }
 
     return this.findById(tenantId, companyId, id);
+  }
+
+  // -------------------------------------------------------------
+  // DUPLICATE / DELETE
+  // -------------------------------------------------------------
+
+  /** A new draft with the customer, terms and lines of the document: new number, today's dates, no link to deliveries or invoices */
+  async duplicateOrder(tenantId: string, companyId: string, userId: string, id: string): Promise<SalesOrderDetailDto & { skippedRewards: string[] }> {
+    await this.assertModuleActive(tenantId);
+    const source = await this.prisma.salesOrder.findFirst({
+      where: { id, tenantId, companyId },
+      include: { lines: { orderBy: { sequence: 'asc' } }, tags: true },
+    });
+    if (!source) throw new NotFoundException('Sales document not found');
+
+    const today = new Date();
+    const validityMs = source.expirationDate ? source.expirationDate.getTime() - source.quotationDate.getTime() : null;
+    // The price list is kept only while it can still price a document of today; the line prices are copied as they are anyway
+    let priceListId = source.priceListId;
+    if (priceListId) {
+      const list = await this.prisma.priceList.findFirst({ where: { id: priceListId, tenantId, companyId } });
+      if (!list || priceListProblem(list, today.toISOString().slice(0, 10))) priceListId = null;
+    }
+
+    const created = await this.createSalesOrder(tenantId, companyId, userId, {
+      customerId: source.customerId,
+      salespersonId: source.salespersonId,
+      teamId: source.teamId,
+      paymentTermId: source.paymentTermId,
+      priceListId,
+      warehouseId: source.warehouseId,
+      currencyCode: source.currencyCode,
+      quotationDate: today.toISOString(),
+      expirationDate: validityMs !== null && validityMs > 0 ? new Date(today.getTime() + validityMs).toISOString() : null,
+      notes: source.notes,
+      termsAndConditions: source.termsAndConditions,
+      tagIds: source.tags.map((t) => t.tagId),
+      isSubscription: source.isSubscription,
+      subscriptionPlanId: source.subscriptionPlanId,
+      // Reward lines are not copied: carryOver works them out again below, for the copy's own date and lines
+      lines: source.lines.filter((l) => l.lineType !== 'REWARD').map((l) => ({
+        sequence: l.sequence,
+        lineType: l.lineType,
+        isOptional: l.isOptional,
+        productId: l.productId,
+        productNameSnapshot: l.productNameSnapshot,
+        description: l.description,
+        quantity: Number(l.quantity),
+        uomId: l.uomId,
+        unitPrice: Number(l.unitPrice),
+        discountPercent: Number(l.discountPercent),
+        taxCodeId: l.taxCodeId,
+        analyticDistribution: readDistribution(l.analyticDistribution),
+      })),
+    });
+
+    await this.auditService.log({
+      tenantId,
+      companyId,
+      userId,
+      action: 'sales.order.duplicated',
+      entity: 'SalesOrder',
+      entityId: created.id,
+      payload: { documentNumber: created.documentNumber, sourceId: source.id, sourceDocumentNumber: source.documentNumber },
+    });
+    const programIds = await this.rewards.appliedProgramIds(this.prisma, source.id);
+    if (programIds.length === 0) return { ...created, skippedRewards: [] };
+    const skippedRewards = await this.rewards.carryOver({ tenantId, companyId, userId }, created.id, programIds);
+    return { ...(await this.findById(tenantId, companyId, created.id)), skippedRewards };
+  }
+
+  /** Odoo unlinks only draft and cancelled orders, and never one that left deliveries or invoices behind */
+  async deleteOrder(tenantId: string, companyId: string, userId: string, id: string): Promise<{ deleted: true }> {
+    await this.assertModuleActive(tenantId);
+    const order = await this.prisma.salesOrder.findFirst({
+      where: { id, tenantId, companyId },
+      select: {
+        id: true,
+        documentNumber: true,
+        status: true,
+        totalAmount: true,
+        _count: { select: { invoices: true, stockOperations: { where: { status: { not: 'CANCELLED' } } } } },
+      },
+    });
+    if (!order) throw new NotFoundException('Sales document not found');
+    if (order.status !== 'DRAFT' && order.status !== 'CANCELLED') {
+      throw new ConflictException('Only a draft or a cancelled document can be deleted: cancel it first');
+    }
+    if (order._count.invoices > 0 || order._count.stockOperations > 0) {
+      throw new ConflictException(`${order.documentNumber} has deliveries or invoices and cannot be deleted`);
+    }
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        // The delivery documents the cancellation left behind never moved goods
+        await tx.stockOperationLine.deleteMany({ where: { operation: { salesOrderId: id, status: 'CANCELLED' } } });
+        await tx.stockOperation.deleteMany({ where: { salesOrderId: id, status: 'CANCELLED' } });
+        const where = { tenantId, companyId, documentType: 'SALES_ORDER', documentId: id };
+        await tx.chatterAttachment.deleteMany({ where });
+        await tx.chatterMessage.deleteMany({ where });
+        await tx.recordActivity.deleteMany({ where });
+        const gone = await tx.salesOrder.deleteMany({ where: { id, tenantId, companyId, status: order.status } });
+        if (gone.count === 0) throw new ConflictException('This document was changed by another user. Reload and try again');
+        await this.auditService.logIn(tx, {
+          tenantId,
+          companyId,
+          userId,
+          action: 'sales.order.deleted',
+          entity: 'SalesOrder',
+          entityId: id,
+          payload: { documentNumber: order.documentNumber, status: order.status, totalAmount: order.totalAmount.toString() },
+        });
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+        throw new ConflictException(`${order.documentNumber} is used by another document and cannot be deleted`);
+      }
+      throw err;
+    }
+    return { deleted: true };
   }
 
   // -------------------------------------------------------------
@@ -882,6 +1079,9 @@ export class SalesService {
     if (billableLines.length === 0) {
       throw new BadRequestException('An order cannot be confirmed without at least one billable product line');
     }
+    if (existing.priceListId) {
+      await this.priceListItemsFor(tenantId, companyId, existing.priceListId, existing.quotationDate, true);
+    }
 
     const isSubOrder = Boolean(existing.isSubscription || existing.subscriptionPlanId);
     let initialInvoiceStatus: 'TO_INVOICE' | 'NOTHING' = 'TO_INVOICE';
@@ -910,16 +1110,13 @@ export class SalesService {
       subscriptionStateUpdate = 'IN_PROGRESS';
       const startDate = existing.subscriptionStartDate || new Date();
       subscriptionStartDateUpdate = startDate;
+      // The first period starts at the start date: it is the first one to invoice (Odoo sale_subscription)
+      nextInvoiceDateUpdate = startDate;
       if (existing.subscriptionPlanId) {
         const plan = await this.prisma.subscriptionPlan.findFirst({
           where: { id: existing.subscriptionPlanId, tenantId, companyId },
         });
         if (plan) {
-          nextInvoiceDateUpdate = computeNextInvoiceDate(
-            startDate,
-            plan.billingPeriodValue,
-            plan.billingPeriodUnit,
-          );
           const mrr = calculateMrr(
             Number(existing.subtotal),
             plan.billingPeriodValue,
@@ -949,6 +1146,7 @@ export class SalesService {
         existing.customerId,
         'The customer is inactive or has been archived',
       );
+      await this.rewards.assertConfirmable(tx, existing);
       const updated = await tx.salesOrder.updateMany({
         where: {
           id,
@@ -1087,6 +1285,8 @@ export class SalesService {
     lines: CreateSalesOrderLineDto[],
     priceListId?: string | null,
     orderDate?: Date | null,
+    strictPriceList = true,
+    rewards?: (productLines: ComputedOrderLine[]) => Promise<ComputedOrderLine[]>,
   ) {
     const taxCodes = await this.taxes.resolveForLines(
       this.prisma,
@@ -1098,24 +1298,7 @@ export class SalesService {
 
     const distributions = await Promise.all(lines.map((l) => validateDistribution(this.prisma, tenantId, companyId, l.analyticDistribution)));
 
-    let priceListItems: any[] = [];
-    if (priceListId) {
-      const priceList = await this.prisma.priceList.findFirst({
-        where: { id: priceListId, tenantId, companyId, isActive: true },
-        include: { items: true },
-      });
-      if (priceList) {
-        const refDay = (orderDate ?? new Date()).toISOString().slice(0, 10);
-        const startDay = priceList.startDate ? priceList.startDate.toISOString().slice(0, 10) : null;
-        const endDay = priceList.endDate ? priceList.endDate.toISOString().slice(0, 10) : null;
-        const withinRange =
-          (!startDay || refDay >= startDay) &&
-          (!endDay || refDay <= endDay);
-        if (withinRange) {
-          priceListItems = priceList.items;
-        }
-      }
-    }
+    const priceListItems = priceListId ? await this.priceListItemsFor(tenantId, companyId, priceListId, orderDate, strictPriceList) : [];
 
     // The products and units of every line are read once, not once per line (a 500-line order was ~1000 queries)
     const productIds = [...new Set(lines.filter((l) => (l.lineType || 'PRODUCT') === 'PRODUCT' && l.productId).map((l) => l.productId as string))];
@@ -1135,14 +1318,17 @@ export class SalesService {
       (uomIds.size > 0 ? await this.prisma.uom.findMany({ where: { id: { in: [...uomIds] }, tenantId, isActive: true } }) : []).map((u) => [u.id, u]),
     );
 
-    const computedLines = [];
+    const computedLines: ComputedOrderLine[] = [];
 
     for (const [lineIndex, line] of lines.entries()) {
       const lineType = line.lineType || 'PRODUCT';
       const isOptional = Boolean(line.isOptional);
 
       if (lineType === 'SECTION' || lineType === 'NOTE') {
-        const title = line.productNameSnapshot || line.description || (lineType === 'SECTION' ? 'Section' : 'Note');
+        const title = (line.productNameSnapshot?.trim() || line.description?.trim() || '').slice(0, 255);
+        if (!title) {
+          throw new BadRequestException(`Line ${lineIndex + 1}: enter the text of the ${lineType === 'SECTION' ? 'section' : 'note'}`);
+        }
         computedLines.push({
           sequence: line.sequence,
           lineType,
@@ -1175,9 +1361,12 @@ export class SalesService {
         continue;
       }
 
-      let productName = line.productNameSnapshot || 'Custom service item';
+      if (!line.productId) {
+        throw new BadRequestException(`Line ${lineIndex + 1}: choose a product`);
+      }
+      let productName = '';
       let productSku: string | null = null;
-      let uomName = 'Unit';
+      let uomName = '';
       let resolvedUomId = line.uomId || null;
 
       let resolvedPrice: Prisma.Decimal | null =
@@ -1191,91 +1380,73 @@ export class SalesService {
           ? new Prisma.Decimal(line.discountPercent)
           : new Prisma.Decimal(0);
 
-      // 1. Validate Product if specified
-      let fetchedProduct: any = null;
-      if (line.productId) {
-        const product = productById.get(line.productId);
-        fetchedProduct = product;
-        if (!product) {
-          throw new BadRequestException(
-            `Product "${line.productId}" not found or inactive`,
-          );
-        }
-
-        if (!product.canBeSold) {
-          throw new BadRequestException(
-            `Product "${product.name}" cannot be sold (canBeSold = false)`,
-          );
-        }
-
-        resolvedUomId = line.uomId || product.baseUomId;
-
-        // Validate UoM Category compatibility before pricelist tier check (tiers are in product base UoM)
-        const selectedUom = uomById.get(resolvedUomId as string);
-        if (!selectedUom) {
-          throw new BadRequestException('The unit of measure is invalid or inactive');
-        }
-
-        if (selectedUom.categoryId !== product.baseUom.categoryId) {
-          throw new BadRequestException(
-            `Unit "${selectedUom.name}" is not compatible with the unit category of product "${product.name}"`,
-          );
-        }
-        // One line unit is worth this many units of the product (a dozen of a product priced per piece = 12)
-        uomRatio = new Prisma.Decimal(selectedUom.conversionFactor).div(product.baseUom.conversionFactor);
-        const baseQuantity = new Prisma.Decimal(line.quantity ?? 1).mul(uomRatio);
-
-        // Check pricelist item matching converted base quantity >= minQuantity
-        const matchingItems = priceListItems.filter(
-          (i) =>
-            (i.productId === line.productId ||
-              (product.templateId && i.templateId === product.templateId)) &&
-            baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1)),
+      // 1. Validate the product
+      const product = productById.get(line.productId);
+      if (!product) {
+        throw new BadRequestException(
+          `Product "${line.productId}" not found or inactive`,
         );
-        matchingItems.sort((a, b) => {
-          const aProd = a.productId ? 1 : 0;
-          const bProd = b.productId ? 1 : 0;
-          if (aProd !== bProd) return bProd - aProd;
-          return Number(b.minQuantity || 1) - Number(a.minQuantity || 1);
-        });
-        const pli = matchingItems[0];
-        if (pli) {
-          if (pli.fixedPrice !== null && (line.unitPrice === undefined || line.unitPrice === null)) {
-            resolvedPrice = new Prisma.Decimal(pli.fixedPrice);
-          } else if (pli.discountPercent !== null) {
-            if (line.unitPrice === undefined || line.unitPrice === null) {
-              resolvedPrice = new Prisma.Decimal(product.salePrice);
-            }
-            if (line.discountPercent === undefined || line.discountPercent === null) {
-              resolvedDiscount = new Prisma.Decimal(pli.discountPercent);
-            }
+      }
+
+      if (!product.canBeSold) {
+        throw new BadRequestException(
+          `Product "${product.name}" cannot be sold (canBeSold = false)`,
+        );
+      }
+
+      resolvedUomId = line.uomId || product.baseUomId;
+
+      // Validate UoM Category compatibility before pricelist tier check (tiers are in product base UoM)
+      const selectedUom = uomById.get(resolvedUomId as string);
+      if (!selectedUom) {
+        throw new BadRequestException('The unit of measure is invalid or inactive');
+      }
+
+      if (selectedUom.categoryId !== product.baseUom.categoryId) {
+        throw new BadRequestException(
+          `Unit "${selectedUom.name}" is not compatible with the unit category of product "${product.name}"`,
+        );
+      }
+      // One line unit is worth this many units of the product (a dozen of a product priced per piece = 12)
+      uomRatio = new Prisma.Decimal(selectedUom.conversionFactor).div(product.baseUom.conversionFactor);
+      const baseQuantity = new Prisma.Decimal(line.quantity ?? 1).mul(uomRatio);
+
+      // Check pricelist item matching converted base quantity >= minQuantity
+      const matchingItems = priceListItems.filter(
+        (i) =>
+          (i.productId === line.productId ||
+            (product.templateId && i.templateId === product.templateId)) &&
+          baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1)),
+      );
+      matchingItems.sort((a, b) => {
+        const aProd = a.productId ? 1 : 0;
+        const bProd = b.productId ? 1 : 0;
+        if (aProd !== bProd) return bProd - aProd;
+        return Number(b.minQuantity || 1) - Number(a.minQuantity || 1);
+      });
+      const pli = matchingItems[0];
+      if (pli) {
+        if (pli.fixedPrice !== null && (line.unitPrice === undefined || line.unitPrice === null)) {
+          resolvedPrice = new Prisma.Decimal(pli.fixedPrice);
+        } else if (pli.discountPercent !== null) {
+          if (line.unitPrice === undefined || line.unitPrice === null) {
+            resolvedPrice = new Prisma.Decimal(product.salePrice);
           }
-        }
-
-        if (resolvedPrice === null) {
-          resolvedPrice = new Prisma.Decimal(product.salePrice);
-        }
-
-        productName = product.name;
-        productSku = product.internalReference;
-        uomName = selectedUom.name;
-      } else {
-        // Free-text service line
-        if (!resolvedUomId) {
-          throw new BadRequestException('The unit of measure is required for product lines');
-        }
-        const selectedUom = uomById.get(resolvedUomId);
-        if (!selectedUom) {
-          throw new BadRequestException('Invalid unit of measure');
-        }
-        productName = line.productNameSnapshot || line.description || 'Non-catalog service';
-        uomName = selectedUom.name;
-        if (resolvedPrice === null) {
-          resolvedPrice = new Prisma.Decimal(0);
+          if (line.discountPercent === undefined || line.discountPercent === null) {
+            resolvedDiscount = new Prisma.Decimal(pli.discountPercent);
+          }
         }
       }
 
-      if (priceFromCatalog && fetchedProduct) resolvedPrice = resolvedPrice.mul(uomRatio).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (resolvedPrice === null) {
+        resolvedPrice = new Prisma.Decimal(product.salePrice);
+      }
+
+      productName = product.name;
+      productSku = product.internalReference;
+      uomName = selectedUom.name;
+
+      if (priceFromCatalog) resolvedPrice = resolvedPrice.mul(uomRatio).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
       // Calculations with explicit Decimal precision
       const qty = new Prisma.Decimal(line.quantity ?? 1);
@@ -1299,19 +1470,18 @@ export class SalesService {
       let lineCostPrice = new Prisma.Decimal(0);
       if (line.costPrice !== undefined && line.costPrice !== null) {
         lineCostPrice = new Prisma.Decimal(line.costPrice);
-      } else if (fetchedProduct) {
+      } else if (product.averageCost && Number(product.averageCost) > 0) {
         // The cost of the product is per product unit: per line unit it is multiplied by the same ratio as the price
-        if (fetchedProduct.averageCost && Number(fetchedProduct.averageCost) > 0) {
-          lineCostPrice = new Prisma.Decimal(fetchedProduct.averageCost).mul(uomRatio);
-        } else if (fetchedProduct.purchasePrice) {
-          lineCostPrice = new Prisma.Decimal(fetchedProduct.purchasePrice).mul(uomRatio);
-        }
+        lineCostPrice = new Prisma.Decimal(product.averageCost).mul(uomRatio);
+      } else if (product.purchasePrice) {
+        lineCostPrice = new Prisma.Decimal(product.purchasePrice).mul(uomRatio);
       }
 
-      const lineTotalCost = lineCostPrice.mul(qty);
-      const lineMargin = amounts.subtotal.sub(lineTotalCost);
+      // Margin = untaxed amount after the discount minus the cost (Odoo sale_margin: price_subtotal - purchase_price * qty)
+      const lineNet = lineUntaxed(amounts);
+      const lineMargin = lineNet.sub(lineCostPrice.mul(qty));
       const lineMarginPercent = clampMarginPercent(
-        amounts.subtotal.gt(0) ? lineMargin.div(amounts.subtotal).mul(100) : new Prisma.Decimal(0),
+        lineNet.gt(0) ? lineMargin.div(lineNet).mul(100) : new Prisma.Decimal(0),
       );
 
       computedLines.push({
@@ -1335,34 +1505,9 @@ export class SalesService {
       });
     }
 
-    const billableLines = computedLines.filter(
-      (l) => !l.isOptional && l.lineType !== 'SECTION' && l.lineType !== 'NOTE',
-    );
-    const totals = documentTotals(billableLines);
-    // Amount columns are Decimal(15,2): a line or a document above that is refused here instead of failing in the database (500)
-    for (const l of computedLines) {
-      if (new Prisma.Decimal(l.subtotal).abs().gt(AMOUNT_LIMIT) || new Prisma.Decimal(l.totalAmount).abs().gt(AMOUNT_LIMIT) || new Prisma.Decimal(l.margin).abs().gt(AMOUNT_LIMIT)) {
-        throw new BadRequestException('The amount of a line is too large: reduce the quantity or the unit price');
-      }
-    }
-    if ([totals.subtotal, totals.discountTotal, totals.taxTotal, totals.totalAmount].some((v) => new Prisma.Decimal(v).abs().gt(AMOUNT_LIMIT))) {
-      throw new BadRequestException('The total of the document is too large: reduce the quantities or the unit prices');
-    }
-    const totalMargin = billableLines.reduce((acc, l) => acc.add(l.margin), new Prisma.Decimal(0));
-    const totalUntaxed = totals.subtotal;
-    const totalMarginPercent = clampMarginPercent(
-      totalUntaxed.gt(0) ? totalMargin.div(totalUntaxed).mul(100) : new Prisma.Decimal(0),
-    );
-
-    return {
-      computedLines,
-      docSubtotal: totals.subtotal,
-      docDiscountTotal: totals.discountTotal,
-      docTaxTotal: totals.taxTotal,
-      docTotalAmount: totals.totalAmount,
-      docMargin: totalMargin,
-      docMarginPercent: totalMarginPercent,
-    };
+    // The rewards of the order are worked out on the product lines just computed (the server owns them)
+    const allLines = rewards ? [...computedLines, ...(await rewards(computedLines))] : computedLines;
+    return { computedLines: allLines, ...orderTotalsOf(allLines) };
   }
 
   async generateOrderPdf(
@@ -1416,11 +1561,13 @@ export class SalesService {
         phone: order.customerPhoneSnapshot,
         email: order.customerEmailSnapshot,
       },
-      creatorName: order.creatorName,
+      creatorName: order.salespersonName || order.creatorName,
+      paymentTermName: order.paymentTermName,
       currencyCode: order.currencyCode,
       lines: order.lines.map((l) => ({
+        lineType: l.lineType,
         sequence: l.sequence,
-        productName: l.lineType === 'SECTION' ? `[ ${l.productNameSnapshot} ]` : l.productNameSnapshot,
+        productName: l.lineType === 'REWARD' ? l.productNameSnapshot.replace(REWARD_NAME_PREFIX, 'Diskon - ') : l.productNameSnapshot,
         sku: l.lineType === 'SECTION' || l.lineType === 'NOTE' ? '' : (l.productSkuSnapshot || ''),
         description: l.description,
         quantity: Number(l.quantity),
@@ -1663,6 +1810,19 @@ export class SalesService {
       },
     );
 
+    // The history of the document shows who sent what to whom (the mail log alone is not part of the history)
+    await this.prisma.chatterMessage.create({
+      data: {
+        tenantId,
+        companyId,
+        documentType: 'SALES_ORDER',
+        documentId: id,
+        messageType: 'MESSAGE',
+        body: `${order.status === 'CONFIRMED' ? 'Sales order' : 'Quotation'} sent by email to ${dto.recipientName || order.customerName} <${dto.recipientEmail}>\nSubject: ${dto.subject}\nRecipients: ${dto.recipientEmail}${attachment ? `\nAttachment: ${attachment.filename}` : ''}`,
+        authorId: userId,
+      },
+    });
+
     // Advance DRAFT quotation to SENT
     // Conditional on DRAFT: the PDF and the mail took time, and an order confirmed meanwhile must not go back to SENT
     if (order.status === 'DRAFT') {
@@ -1765,40 +1925,18 @@ export class SalesService {
     return this.salesRepository.findLoyaltyPrograms(tenantId, companyId, query);
   }
 
-  async createLoyaltyProgram(
-    tenantId: string,
-    companyId: string,
-    userId: string,
-    data: any,
-  ) {
-    await this.assertModuleActive(tenantId);
-    // The same rows are the promotions and vouchers the Point of Sale applies to every sale: hold them to the same rules as its own admin
-    if (data.rewardType === 'PERCENT' && Number(data.rewardValue) > 100) throw new BadRequestException('A percentage reward cannot be more than 100');
-    const start = data.startDate ? new Date(data.startDate) : null;
-    const end = data.endDate ? new Date(data.endDate) : null;
-    if ((start && Number.isNaN(start.getTime())) || (end && Number.isNaN(end.getTime()))) throw new BadRequestException('The start and end dates must be valid dates');
-    if (start && end && end < start) throw new BadRequestException('The end date cannot be before the start date');
-    const created = await this.salesRepository.createLoyaltyProgram(tenantId, companyId, data);
-    await this.auditService.log({
-      tenantId,
-      companyId,
-      userId,
-      action: 'sales.loyalty_program.created',
-      entity: 'LoyaltyProgram',
-      entityId: created?.id ?? null,
-      payload: { name: data.name, programType: data.programType, rewardType: data.rewardType, rewardValue: String(data.rewardValue), promoCode: data.promoCode ?? null },
-    });
-    return created;
-  }
-
   async deleteLoyaltyProgram(tenantId: string, companyId: string, userId: string, id: string) {
     await this.assertModuleActive(tenantId);
     const program = await this.prisma.loyaltyProgram.findFirst({ where: { id, tenantId, companyId } });
     if (!program) throw new NotFoundException('Loyalty program not found');
     // A program that discounted sales is part of their history (which promotion, how often a voucher was used): it is deactivated, not erased
-    const used = await this.prisma.posOrder.count({ where: { tenantId, companyId, loyaltyProgramId: id } });
-    if (used > 0) {
-      throw new BadRequestException(`This program was used on ${used} POS order${used === 1 ? '' : 's'}. Deactivate it instead of deleting it, to keep their history`);
+    const [used, onOrders] = await Promise.all([
+      this.prisma.posOrder.count({ where: { tenantId, companyId, loyaltyProgramId: id } }),
+      this.prisma.salesOrder.count({ where: { tenantId, companyId, lines: { some: { loyaltyProgramId: id } } } }),
+    ]);
+    if (used + onOrders > 0) {
+      const where = [used > 0 ? `${used} POS order${used === 1 ? '' : 's'}` : '', onOrders > 0 ? `${onOrders} sales document${onOrders === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+      throw new BadRequestException(`This program was used on ${where}. Deactivate it instead of deleting it, to keep their history`);
     }
     await this.prisma.$transaction(async (tx) => {
       await tx.loyaltyProgram.deleteMany({ where: { id, tenantId, companyId } });

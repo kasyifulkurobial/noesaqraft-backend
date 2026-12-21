@@ -11,7 +11,7 @@ import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { AuditService } from '../../core/audit/audit.service';
 import { InvoicingRepository, invoiceRefSelect, toRef } from './invoicing.repository';
 import { LedgerService, PostingLine } from './ledger.service';
-import { AccountRole, DOCUMENT_TYPES, ZERO, creditNoteTypeFor, formatIdr, lineUntaxed, money, sum, taxedLineAmounts } from './invoicing.constants';
+import { AccountRole, DOCUMENT_TYPES, ONE, ZERO, creditNoteTypeFor, formatIdr, lineUntaxed, money, sum, taxedLineAmounts } from './invoicing.constants';
 import { TaxesService, taxRuleOfLine, taxSnapshotOf, withholdingRuleOfLine } from '../../core/taxes/taxes.service';
 import { documentTotals } from '../../core/taxes/tax-amounts';
 import { ApplyCreditDto, CancelDto, CreateInvoiceDto, InvoiceLineDto, QueryInvoicesDto, UpdateInvoiceDto } from './dto/invoicing.dto';
@@ -171,7 +171,8 @@ export class InvoicesService {
 
     let lines: LineCreate[] | undefined;
     if (dto.lines) {
-      lines = isLinked ? await this.applyLinkedLineEdits(actor, existing.lines, dto.lines, meta.side) : await this.buildManualLines(actor, dto.lines, meta.side);
+      const givenBack = isLinked && existing.reversedInvoiceId ? await this.deductionsGivenBack(existing, dto.lines) : undefined;
+      lines = isLinked ? await this.applyLinkedLineEdits(actor, existing.lines, dto.lines, meta.side, givenBack) : await this.buildManualLines(actor, dto.lines, meta.side);
       assertAmountsFit(lines);
     }
 
@@ -690,17 +691,25 @@ export class InvoicesService {
    * Generated documents keep their product, unit and source links; only quantity, price,
    * discount and description may change. Down-payment deductions are server-controlled.
    */
-  private async applyLinkedLineEdits(actor: InvoicingActor, existing: InvoiceLine[], input: InvoiceLineDto[], side: 'CUSTOMER' | 'VENDOR'): Promise<LineCreate[]> {
+  private async applyLinkedLineEdits(
+    actor: InvoicingActor,
+    existing: InvoiceLine[],
+    input: InvoiceLineDto[],
+    side: 'CUSTOMER' | 'VENDOR',
+    givenBack?: Map<number, boolean>,
+  ): Promise<LineCreate[]> {
     if (input.length !== existing.length) {
       throw new BadRequestException('Lines of a document created from an order or an origin invoice cannot be added or removed');
     }
     const scope = side === 'CUSTOMER' ? 'SALE' : 'PURCHASE';
     // An unchanged code keeps the line's snapshot (credit notes reverse the original tax even if the code is archived)
     // Down-payment and deduction lines keep the tax the server set (input ignored)
-    const wantedTax = (i: number) => (existing[i]!.lineKind === 'PRODUCT' ? input[i]!.taxCodeId ?? null : existing[i]!.taxCodeId);
+    // A discount line (a loyalty reward of the order) keeps its price and tax too: only its quantity can be changed
+    const isDiscount = (l: InvoiceLine) => l.lineKind === 'PRODUCT' && l.unitPrice.lt(0);
+    const wantedTax = (i: number) => (existing[i]!.lineKind === 'PRODUCT' && !isDiscount(existing[i]!) ? input[i]!.taxCodeId ?? null : existing[i]!.taxCodeId);
     const changedTax = existing.flatMap((l, i) => (wantedTax(i) && wantedTax(i) !== l.taxCodeId ? [wantedTax(i)!] : []));
     const wantedWht = (i: number) =>
-      existing[i]!.lineKind === 'PRODUCT'
+      existing[i]!.lineKind === 'PRODUCT' && !isDiscount(existing[i]!)
         ? input[i]!.withholdingTaxCodeId !== undefined
           ? input[i]!.withholdingTaxCodeId
           : existing[i]!.withholdingTaxCodeId
@@ -723,9 +732,10 @@ export class InvoicesService {
     return existing.map((line, i) => {
       const edit = input[i]!;
       const keep = line.lineKind === 'DOWN_PAYMENT_DEDUCTION';
-      const quantity = keep ? line.quantity : new Prisma.Decimal(edit.quantity);
-      const unitPrice = keep ? line.unitPrice : new Prisma.Decimal(edit.unitPrice);
-      const discountPercent = keep ? line.discountPercent : new Prisma.Decimal(edit.discountPercent ?? 0);
+      const quantity = keep ? (givenBack ? (givenBack.get(i) ? ONE : ZERO) : line.quantity) : new Prisma.Decimal(edit.quantity);
+      const fixedPrice = keep || isDiscount(line);
+      const unitPrice = fixedPrice ? line.unitPrice : new Prisma.Decimal(edit.unitPrice);
+      const discountPercent = fixedPrice ? line.discountPercent : new Prisma.Decimal(edit.discountPercent ?? 0);
       const { id: _id, invoiceId: _inv, accountId: _acc, analyticDistribution: keptDistribution, ...rest } = line;
       const wantT = wantedTax(i);
       const wantW = wantedWht(i);
@@ -771,6 +781,28 @@ export class InvoicesService {
         ...taxedLineAmounts(quantity, unitPrice, discountPercent, taxRuleOfLine(tax), withholdingRuleOfLine(tax)),
       };
     });
+  }
+
+  /**
+   * Which down payment deduction lines of a credit note draft are given back. Odoo reverses the deduction with the invoice, so by
+   * default it is given back by the credit note that completes the credit of every quantity as invoiced (a full credit note, or the
+   * last of several), once. A partial credit note leaves the down payment deducted unless the line is selected (`reverseDownPayment`).
+   */
+  private async deductionsGivenBack(creditNote: Invoice & { lines: InvoiceLine[] }, input: InvoiceLineDto[]): Promise<Map<number, boolean>> {
+    const origin = await this.prisma.invoice.findUniqueOrThrow({ where: { id: creditNote.reversedInvoiceId! }, include: { lines: { orderBy: { sequence: 'asc' } } } });
+    const earlier = await this.prisma.invoice.findMany({ where: { reversedInvoiceId: origin.id, status: 'POSTED' }, include: { lines: true } });
+    const earlierQuantity = (sequence: number) => earlier.reduce((sum, other) => sum.add(other.lines.find((l) => l.sequence === sequence)?.quantity ?? ZERO), ZERO);
+    const completes = creditNote.lines.every((l, i) => {
+      const source = origin.lines[i];
+      return l.lineKind !== 'PRODUCT' || (source !== undefined && input[i] !== undefined && earlierQuantity(source.sequence).add(input[i]!.quantity).eq(source.quantity));
+    });
+    const result = new Map<number, boolean>();
+    creditNote.lines.forEach((l, i) => {
+      if (l.lineKind !== 'DOWN_PAYMENT_DEDUCTION') return;
+      const alreadyGivenBack = earlier.some((other) => (other.lines.find((x) => x.sequence === origin.lines[i]?.sequence)?.quantity ?? ZERO).gt(0));
+      result.set(i, input[i]?.reverseDownPayment ?? (completes && !alreadyGivenBack));
+    });
+    return result;
   }
 
   /**
@@ -1058,15 +1090,15 @@ export class InvoicesService {
     const earlier = await tx.invoice.findMany({ where: { reversedInvoiceId: original.id, status: 'POSTED', id: { not: cn.id } }, include: { lines: { orderBy: { sequence: 'asc' } } } });
     const mine = [...cn.lines].sort((a, b) => a.sequence - b.sequence);
     if (mine.length !== original.lines.length) throw new BadRequestException('The lines of a credit note have to match the lines of its origin document');
-    // The deduction of a down payment is a fixed amount on the invoice and is copied whole onto the credit note: a partial credit note
-    // would hand the whole deduction back for part of the goods (and a second one would hand it back again). So an invoice that
-    // deducted a down payment is credited in full, once.
-    if (original.lines.some((l) => l.lineKind === 'DOWN_PAYMENT_DEDUCTION')) {
-      const partial = mine.some((line, i) => line.lineKind === 'PRODUCT' && !line.quantity.eq(original.lines[i]!.quantity));
-      if (partial || earlier.length > 0) {
-        throw new BadRequestException('An invoice that deducted a down payment can only be credited in full: all quantities as invoiced, in one credit note');
+    // The deduction of a down payment is a fixed amount: a credit note gives it back whole or not at all, and only once across all credit notes
+    mine.forEach((line, i) => {
+      if (line.lineKind !== 'DOWN_PAYMENT_DEDUCTION' || line.quantity.isZero()) return;
+      const sameLine = (l: InvoiceLine) => l.sequence === original.lines[i]!.sequence;
+      if (!line.quantity.eq(1)) throw new BadRequestException(`Line ${i + 1} of the credit note has to give the down payment deduction back whole or not at all`);
+      if (earlier.some((other) => other.lines.some((l) => sameLine(l) && !l.quantity.isZero()))) {
+        throw new BadRequestException(`An earlier credit note of this invoice already gave the down payment deduction back (line ${i + 1})`);
       }
-    }
+    });
     mine.forEach((line, i) => {
       const origin = original.lines[i]!;
       if (line.lineKind !== 'PRODUCT') return;

@@ -395,7 +395,7 @@ export class LicensingService implements OnModuleInit {
       this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } }),
     ]);
     const request = [
-      'NUSA ERP - LICENSE ACTIVATION REQUEST',
+      'NOESA CRAFT - LICENSE ACTIVATION REQUEST',
       `Deployment ID: ${snap.deploymentId}`,
       `Organization: ${tenant?.name ?? '-'}`,
       `Created: ${new Date().toISOString()}`,

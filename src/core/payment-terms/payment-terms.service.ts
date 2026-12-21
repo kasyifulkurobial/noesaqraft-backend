@@ -4,6 +4,8 @@ import type { PaymentTermDto, PaymentTermLineDto } from '@nusa-erp/core-manifest
 import type { CreatePaymentTermDto, UpdatePaymentTermDto } from './dto/payment-term.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, providedFields } from '../audit/audit.service';
+import { assertPaymentTermLines } from './payment-term-rules';
+import { lockNames, sameName } from '../../common/unique-name';
 
 export interface CommercialActor {
   tenantId: string;
@@ -137,39 +139,43 @@ export class PaymentTermsService {
     return toDto(row);
   }
 
+  private async assertNameFree(tx: Prisma.TransactionClient, companyId: string, name: string, exceptId?: string) {
+    await lockNames(tx, 'payment-term', companyId);
+    const existing = await tx.paymentTerm.findFirst({ where: { companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } });
+    if (existing) throw new ConflictException(`Payment term "${name}" already exists`);
+  }
+
   async create(actor: CommercialActor, dto: CreatePaymentTermDto): Promise<PaymentTermDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Payment term name is required');
     if (!dto.lines || dto.lines.length === 0) {
       throw new BadRequestException('Payment term must have at least one line');
     }
+    assertPaymentTermLines(dto.lines);
 
-    const existing = await this.prisma.paymentTerm.findFirst({
-      where: { companyId: actor.companyId, name },
-      select: { id: true },
-    });
-    if (existing) throw new ConflictException(`Payment term "${name}" already exists`);
-
-    const created = await this.prisma.paymentTerm.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        name,
-        note: dto.note?.trim() || null,
-        sequence: dto.sequence ?? 10,
-        isActive: dto.isActive ?? true,
-        createdById: actor.userId,
-        lines: {
-          create: dto.lines.map((l, idx) => ({
-            valueType: l.valueType,
-            value: new Prisma.Decimal(l.value || 0),
-            days: l.days || 0,
-            endOfMonth: Boolean(l.endOfMonth),
-            sequence: l.sequence ?? (idx + 1) * 10,
-          })),
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertNameFree(tx, actor.companyId, name);
+      return tx.paymentTerm.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          name,
+          note: dto.note?.trim() || null,
+          sequence: dto.sequence ?? 10,
+          isActive: dto.isActive ?? true,
+          createdById: actor.userId,
+          lines: {
+            create: dto.lines.map((l, idx) => ({
+              valueType: l.valueType,
+              value: new Prisma.Decimal(l.value || 0),
+              days: l.days || 0,
+              endOfMonth: Boolean(l.endOfMonth),
+              sequence: l.sequence ?? (idx + 1) * 10,
+            })),
+          },
         },
-      },
-      include: { lines: { orderBy: { sequence: 'asc' } } },
+        include: { lines: { orderBy: { sequence: 'asc' } } },
+      });
     });
 
     await this.audit.log({
@@ -192,16 +198,10 @@ export class PaymentTermsService {
     });
     if (!term) throw new NotFoundException(`Payment term with id ${id} not found`);
 
-    if (dto.name) {
-      const name = dto.name.trim();
-      const existing = await this.prisma.paymentTerm.findFirst({
-        where: { companyId: actor.companyId, name, NOT: { id } },
-        select: { id: true },
-      });
-      if (existing) throw new ConflictException(`Payment term "${name}" already exists`);
-    }
+    if (dto.lines) assertPaymentTermLines(dto.lines);
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.name) await this.assertNameFree(tx, actor.companyId, dto.name.trim(), id);
       if (dto.lines) {
         await tx.paymentTermLine.deleteMany({ where: { paymentTermId: id } });
         await tx.paymentTermLine.createMany({

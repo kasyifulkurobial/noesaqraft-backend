@@ -566,10 +566,30 @@ export class StockOperationsService {
           lines: { some: { productId: { in: productIds } } },
         },
         orderBy: [{ reservationRequestedAt: 'asc' }, { createdAt: 'asc' }],
-        select: { id: true },
+        select: { id: true, sourceLocationId: true, lines: { select: { productId: true } } },
         take: 50,
       });
+      const productsAt = new Map<string, Set<string>>();
       for (const w of waiting) {
+        const set = productsAt.get(w.sourceLocationId) ?? new Set<string>();
+        w.lines.forEach((l) => set.add(l.productId));
+        productsAt.set(w.sourceLocationId, set);
+      }
+      // Free stock per location and product: an operation can only gain a reservation where some is left
+      const freeAt = new Map<string, Map<string, Prisma.Decimal>>();
+      const refreshFree = async (locationId: string, products: string[]) => {
+        const [onHand, reserved] = await Promise.all([
+          this.ledger.onHandAtLocation(this.prisma, actor.companyId, locationId, products),
+          this.ledger.reservedAtLocation(this.prisma, actor.companyId, locationId, products),
+        ]);
+        const free = freeAt.get(locationId) ?? new Map<string, Prisma.Decimal>();
+        for (const p of products) free.set(p, (onHand.get(p) ?? ZERO).sub(reserved.get(p) ?? ZERO));
+        freeAt.set(locationId, free);
+      };
+      for (const [locationId, products] of productsAt) await refreshFree(locationId, Array.from(products));
+      for (const w of waiting) {
+        const wanted = Array.from(new Set(w.lines.map((l) => l.productId)));
+        if (wanted.every((p) => (freeAt.get(w.sourceLocationId)?.get(p) ?? ZERO).lte(0))) continue;
         await this.prisma.$transaction(async (tx) => {
           await this.ledger.lockOperation(tx, actor.tenantId, actor.companyId, w.id);
           const op = await tx.stockOperation.findFirst({ where: { id: w.id, companyId: actor.companyId, status: 'DRAFT', reservationRequestedAt: { not: null } }, select: { id: true } });
@@ -585,6 +605,7 @@ export class StockOperationsService {
             });
           }
         }, TX_OPTIONS).catch((err) => this.logger.warn(`Could not reserve waiting operation ${w.id}: ${err instanceof Error ? err.message : String(err)}`));
+        await refreshFree(w.sourceLocationId, wanted);
       }
     } catch (err) {
       this.logger.warn(`Could not look for waiting operations: ${err instanceof Error ? err.message : String(err)}`);

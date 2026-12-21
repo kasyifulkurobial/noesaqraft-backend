@@ -8,6 +8,7 @@ export const INVOICING_MODULE_ID = 'invoicing';
 /** IDR: 2 decimals, half-up (docs/phase-11-invoicing-plan.md §2). */
 export const MONEY_DECIMALS = 2;
 export const ZERO = new Prisma.Decimal(0);
+export const ONE = new Prisma.Decimal(1);
 
 export function money(value: Prisma.Decimal.Value): Prisma.Decimal {
   return new Prisma.Decimal(value).toDecimalPlaces(MONEY_DECIMALS, Prisma.Decimal.ROUND_HALF_UP);

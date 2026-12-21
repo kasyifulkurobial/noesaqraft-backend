@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -69,6 +70,11 @@ export class InvoiceLineDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid withholding tax code' })
   withholdingTaxCodeId?: string | null;
+
+  /** Only on the down payment deduction line of a credit note: give the deduction back (default: only when the credit note is full) */
+  @IsOptional()
+  @IsBoolean({ message: 'reverseDownPayment must be true or false' })
+  reverseDownPayment?: boolean;
 
   /** Analytic distribution { analyticAccountId: percent } (Phase 18.8); null clears it */
   @IsOptional()

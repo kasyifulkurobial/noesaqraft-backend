@@ -33,7 +33,49 @@ const invoiceInclude = {
 } satisfies Prisma.InvoiceInclude;
 
 type EfakturInvoice = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }>;
+type InvoiceLine = EfakturInvoice['lines'][number];
+/** What a discount line takes off one goods line: untaxed amount, DPP nilai lain and PPN (all positive amounts) */
+interface DiscountShare {
+  untaxed: Prisma.Decimal;
+  otherBase: Prisma.Decimal;
+  vat: Prisma.Decimal;
+}
 type Seller = { npwp: string | null; nitku: string | null; isPkp: boolean };
+
+const ZERO = new Prisma.Decimal(0);
+const cents = (v: Prisma.Decimal) => v.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+const isDiscount = (l: InvoiceLine) => l.lineKind === 'PRODUCT' && l.unitPrice.lt(0);
+const isGoods = (l: InvoiceLine) => l.lineKind === 'PRODUCT' && !l.unitPrice.lt(0);
+
+/**
+ * Coretax states a discount per goods line (TotalDiscount), so a discount line of the invoice (a loyalty reward) is spread over the
+ * goods lines that carry the same tax code, in proportion to their untaxed amount; the last line takes the rounding rest, so the
+ * file adds up to the ledger. Amounts are the ones stored on the lines, nothing is recomputed. `null` when a discount line has no
+ * goods line to go on, or takes a goods line below zero.
+ */
+function discountShares(lines: InvoiceLine[]): Map<string, DiscountShare> | null {
+  const shares = new Map<string, DiscountShare>();
+  for (const d of lines.filter((l) => isDiscount(l) && l.taxCodeId)) {
+    const goods = lines.filter((l) => isGoods(l) && l.taxCodeId === d.taxCodeId);
+    if (goods.length === 0) return null;
+    const total = goods.reduce((sum, g) => sum.add(lineUntaxed(g)), ZERO);
+    if (!total.gt(0)) return null;
+    const whole = { untaxed: lineUntaxed(d).neg(), otherBase: d.taxBase.neg(), vat: d.taxAmount.neg() };
+    const left = { ...whole };
+    goods.forEach((g, i) => {
+      const last = i === goods.length - 1;
+      const part = (key: keyof DiscountShare) => (last ? left[key] : cents(whole[key].mul(lineUntaxed(g)).div(total)));
+      const share = { untaxed: part('untaxed'), otherBase: part('otherBase'), vat: part('vat') };
+      for (const key of ['untaxed', 'otherBase', 'vat'] as const) left[key] = left[key].sub(share[key]);
+      const before = shares.get(g.id) ?? { untaxed: ZERO, otherBase: ZERO, vat: ZERO };
+      shares.set(g.id, { untaxed: before.untaxed.add(share.untaxed), otherBase: before.otherBase.add(share.otherBase), vat: before.vat.add(share.vat) });
+    });
+  }
+  for (const g of lines.filter(isGoods)) {
+    if (lineUntaxed(g).sub(shares.get(g.id)?.untaxed ?? ZERO).lte(0) && shares.has(g.id)) return null;
+  }
+  return shares;
+}
 
 const localDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(d);
 
@@ -214,13 +256,16 @@ export class EfakturService {
     if (inv.lines.some((l) => l.lineKind === 'DOWN_PAYMENT_DEDUCTION')) {
       error('Export does not support final invoices with a down payment deduction yet; create the final invoice in Coretax');
     }
-    const taxed = inv.lines.filter((l) => l.taxCodeId);
+    if (!discountShares(inv.lines)) {
+      error('A discount line (loyalty reward) has no goods line with the same PPN to be deducted from, or exceeds them; invoice the goods it applies to together with it, or create the invoice in Coretax');
+    }
+    const taxed = inv.lines.filter((l) => l.taxCodeId && !isDiscount(l));
     if (taxed.some((l) => !l.quantity.gt(0) || !lineUntaxed(l).gt(0))) error('A line with PPN has a zero or negative quantity or amount');
     const code = this.transactionCode(inv);
     const fullBase = (l: (typeof taxed)[number]) => l.taxDppNumerator === l.taxDppDenominator;
     if (code === '04' && taxed.some(fullBase)) error('Code 04 is only for lines with a DPP (other value); choose another code or split the invoice');
     if (code === '01' && taxed.some((l) => !fullBase(l))) error('Code 01 is for a full DPP; lines with a DPP (other value) use code 04');
-    if (taxed.length < inv.lines.length && !out.some((i) => i.level === 'error')) warn('Lines without PPN are not included in the e-Faktur');
+    if (inv.lines.some((l) => !l.taxCodeId) && !out.some((i) => i.level === 'error')) warn('Lines without PPN are not included in the e-Faktur');
     if (taxed.some((l) => !l.uom?.coretaxUnitCode)) warn('A unit has no Coretax code; UM.0033 (Lainnya) is used');
     if (inv.creditNotes.length) warn('There is a credit note; the buyer records the return in Coretax or the invoice is replaced');
     if (inv.efakturExportedAt && !inv.taxInvoiceNumber) warn('Already exported; uploading again can duplicate the invoice in Coretax');
@@ -230,6 +275,7 @@ export class EfakturService {
   private toCoretax(inv: EfakturInvoice, seller: Seller): CoretaxTaxInvoice {
     const type = inv.partnerTaxIdTypeSnapshot!;
     const id = inv.partnerTaxIdSnapshot!;
+    const shares = discountShares(inv.lines)!;
     // NPWP and NIK are both TINs in Coretax; other documents go with an empty TIN and their own number
     const asTin = type === 'NPWP' || type === 'NIK';
     return {
@@ -245,15 +291,16 @@ export class EfakturService {
       buyerAddress: (inv.partnerAddressSnapshot ?? '').replace(/\s*\n\s*/g, ', '),
       buyerEmail: inv.partner.email ?? '',
       buyerIdtku: asTin ? (inv.partnerNitkuSnapshot ?? `${id}000000`) : '000000',
-      lines: inv.lines.filter((l) => l.taxCodeId).map((l) => this.toGoodService(l)),
+      lines: inv.lines.filter((l) => l.taxCodeId && !isDiscount(l)).map((l) => this.toGoodService(l, shares.get(l.id))),
     };
   }
 
   /**
    * Price × Qty − TotalDiscount = TaxBase (the untaxed amount). Tax-included lines are restated without the tax:
-   * the unit price is rounded up to the cent and the difference shows as discount, so the amounts still add up.
+   * the unit price is rounded up to the cent and the difference shows as discount, so the amounts still add up. The share of an
+   * invoice discount line goes into the discount, and off the tax base and the PPN.
    */
-  private toGoodService(l: EfakturInvoice['lines'][number]): CoretaxGoodService {
+  private toGoodService(l: InvoiceLine, share: DiscountShare = { untaxed: ZERO, otherBase: ZERO, vat: ZERO }): CoretaxGoodService {
     const untaxed = lineUntaxed(l);
     let price = l.unitPrice;
     let discount = l.discountAmount;
@@ -262,6 +309,7 @@ export class EfakturService {
       price = grossUntaxed.div(l.quantity).toDecimalPlaces(2, Prisma.Decimal.ROUND_UP);
       discount = price.mul(l.quantity).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).sub(untaxed);
     }
+    discount = discount.add(share.untaxed);
     const desc = l.description?.trim();
     const name = desc && desc !== l.productNameSnapshot ? `${l.productNameSnapshot} — ${desc}` : l.productNameSnapshot;
     return {
@@ -272,10 +320,10 @@ export class EfakturService {
       price: price.toFixed(2),
       qty: l.quantity.toFixed(4),
       totalDiscount: discount.toFixed(2),
-      taxBase: untaxed.toFixed(2),
-      otherTaxBase: l.taxBase.toFixed(2),
+      taxBase: untaxed.sub(share.untaxed).toFixed(2),
+      otherTaxBase: l.taxBase.sub(share.otherBase).toFixed(2),
       vatRate: l.taxRate.toFixed(2),
-      vat: l.taxAmount.toFixed(2),
+      vat: l.taxAmount.sub(share.vat).toFixed(2),
     };
   }
 }

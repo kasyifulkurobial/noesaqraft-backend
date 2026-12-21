@@ -1336,6 +1336,8 @@ enum SalesOrderLineType {
   PRODUCT
   SECTION
   NOTE
+  /// Discount a Discount & Loyalty program gave on the order: a negative line the server owns, never a product
+  REWARD
 }
 
 model SalesOrderLine {
@@ -1376,10 +1378,13 @@ model SalesOrderLine {
   /// DPP nilai lain, whole Rupiah
   taxBase              Decimal            @default(0) @db.Decimal(15, 2)
   taxAmount            Decimal            @default(0) @db.Decimal(15, 2)
+  /// REWARD lines: the program that gave the discount (a program with sales on it is deactivated, never deleted)
+  loyaltyProgramId     String?
 
   tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
   salesOrder          SalesOrder           @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  loyaltyProgram      LoyaltyProgram?      @relation(fields: [loyaltyProgramId], references: [id], onDelete: Restrict)
   product             Product?             @relation(fields: [productId], references: [id], onDelete: SetNull)
   uom                 Uom?                 @relation(fields: [uomId], references: [id], onDelete: Restrict)
   stockOperationLines StockOperationLine[]
@@ -1399,6 +1404,7 @@ model SalesOrderLine {
   @@index([salesOrderId, sequence])
   @@index([tenantId, companyId])
   @@index([productId])
+  @@index([loyaltyProgramId])
   @@map("mod_sales_order_lines")
 }
 
@@ -3398,6 +3404,7 @@ model PriceListItem {
   /// Exactly one of productId / templateId (a template item covers every variant)
   productId       String?
   templateId      String?
+  /// A product or template may have several rows with different minimum quantities (quantity tiers)
   minQuantity     Decimal  @default(1) @db.Decimal(15, 4)
   /// Exactly one of fixedPrice / discountPercent
   fixedPrice      Decimal? @db.Decimal(15, 2)
@@ -3407,8 +3414,8 @@ model PriceListItem {
   product   Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
   template  ProductTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
 
-  @@unique([priceListId, productId])
-  @@unique([priceListId, templateId])
+  @@unique([priceListId, productId, minQuantity])
+  @@unique([priceListId, templateId, minQuantity])
   @@map("mod_retail_price_list_items")
 }
 
@@ -4323,6 +4330,7 @@ model LoyaltyProgram {
   tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
   posOrders PosOrder[]
+  salesOrderLines SalesOrderLine[]
 
   @@index([tenantId, companyId, isActive])
   @@index([tenantId, promoCode])

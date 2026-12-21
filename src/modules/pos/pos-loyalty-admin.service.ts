@@ -1,7 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PosLoyaltyProgramDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { assertPromoCodeFree, normalizePromoCode } from '../../common/loyalty-promo-code';
+import { salesUsesByProgram } from '../../common/loyalty-usage';
+import { programDateIso, programDateOf } from '../../common/loyalty-program-days';
 import { PosActor } from './pos-access';
 import { PosConfigService } from './pos-config.service';
 import { LoyaltyProgramDto } from './dto/pos.dto';
@@ -21,8 +24,8 @@ const toDto = (p: Row): PosLoyaltyProgramDto => ({
   spendPerPoint: Number(p.spendPerPoint),
   pointValue: Number(p.pointValue),
   isActive: p.isActive,
-  startDate: p.startDate?.toISOString() ?? null,
-  endDate: p.endDate?.toISOString() ?? null,
+  startDate: programDateIso(p.startDate),
+  endDate: programDateIso(p.endDate),
 });
 
 /** Configuration > Loyalty: create and change promotions, voucher codes and the loyalty card. */
@@ -36,8 +39,9 @@ export class PosLoyaltyAdminService {
   async list(actor: PosActor): Promise<Array<PosLoyaltyProgramDto & { uses: number }>> {
     const rows = await this.prisma.loyaltyProgram.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }] });
     const counts = await this.prisma.posOrder.groupBy({ by: ['loyaltyProgramId'], where: { tenantId: actor.tenantId, companyId: actor.companyId, loyaltyProgramId: { not: null }, status: { not: 'CANCELLED' } }, _count: { _all: true } });
+    const salesUses = await salesUsesByProgram(this.prisma, actor.tenantId, actor.companyId);
     const uses = new Map(counts.map((c) => [c.loyaltyProgramId, c._count._all]));
-    return rows.map((r) => ({ ...toDto(r), uses: uses.get(r.id) ?? 0 }));
+    return rows.map((r) => ({ ...toDto(r), uses: (uses.get(r.id) ?? 0) + (salesUses.get(r.id) ?? 0) }));
   }
 
   async get(actor: PosActor, id: string): Promise<PosLoyaltyProgramDto> {
@@ -47,16 +51,13 @@ export class PosLoyaltyAdminService {
   }
 
   async save(actor: PosActor, id: string | null, dto: LoyaltyProgramDto): Promise<PosLoyaltyProgramDto> {
-    const code = dto.promoCode?.trim() ? dto.promoCode.trim().toUpperCase() : null;
-    if (dto.programType === 'COUPON' && !code) throw new BadRequestException('A voucher needs a code');
-    if (dto.programType === 'LOYALTY_CARD' && code) throw new BadRequestException('A loyalty card has no code');
+    const code = normalizePromoCode(dto.promoCode, dto.programType);
     if (dto.rewardType === 'PERCENT' && dto.rewardValue > 100) throw new BadRequestException('A percentage reward cannot be more than 100');
-    if (dto.startDate && dto.endDate && new Date(dto.endDate) < new Date(dto.startDate)) throw new BadRequestException('The end date is before the start date');
+    const start = programDateOf(dto.startDate);
+    const end = programDateOf(dto.endDate);
+    if (start && end && end < start) throw new BadRequestException('The end date is before the start date');
     if (id) await this.get(actor, id);
-    if (code) {
-      const dup = await this.prisma.loyaltyProgram.findFirst({ where: { tenantId: actor.tenantId, companyId: actor.companyId, promoCode: { equals: code, mode: 'insensitive' }, ...(id ? { id: { not: id } } : {}) }, select: { id: true } });
-      if (dup) throw new ConflictException(`The code ${code} is already used by another program`);
-    }
+    if (code) await assertPromoCodeFree(this.prisma, actor.tenantId, actor.companyId, code, id ?? undefined);
     const data = {
       name: dto.name.trim(),
       programType: dto.programType,
@@ -68,8 +69,8 @@ export class PosLoyaltyAdminService {
       perCustomerLimit: dto.perCustomerLimit ?? null,
       ...(dto.spendPerPoint ? { spendPerPoint: dto.spendPerPoint } : {}),
       ...(dto.pointValue ? { pointValue: dto.pointValue } : {}),
-      startDate: dto.startDate ? new Date(dto.startDate) : null,
-      endDate: dto.endDate ? new Date(dto.endDate) : null,
+      startDate: start,
+      endDate: end,
       isActive: dto.isActive,
     };
     const row = id

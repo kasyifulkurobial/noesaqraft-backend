@@ -1,5 +1,12 @@
-import { IsString, IsNotEmpty, IsEnum, IsInt, IsNumber, IsOptional, IsBoolean, Max, Min, IsUUID, MaxLength, IsDateString } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsString, IsNotEmpty, IsEnum, IsInt, IsOptional, IsBoolean, Max, Min, IsUUID, MaxLength, IsDateString } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { ToNumber } from '../../../common/to-number';
+
+export const PLAN_NAME_MAX = 120;
+export const CLOSE_REASON_NAME_MAX = 150;
+export const BILLING_PERIOD_VALUE_MAX = 120;
+const INT_MAX = 2_000_000_000;
+const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export enum BillingPeriodUnitDto {
   WEEK = 'WEEK',
@@ -15,100 +22,82 @@ export enum SubscriptionStateDto {
   RENEWED = 'RENEWED',
 }
 
-export class CreateSubscriptionPlanDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(120, { message: 'Name is too long' })
-  name!: string;
-
-  @IsNumber()
-  @Min(1)
-  @Type(() => Number)
+class SubscriptionPlanFields {
   @IsOptional()
+  @ToNumber()
+  @IsInt({ message: 'Billing period must be a whole number' })
+  @Min(1, { message: 'Billing period must be at least 1' })
+  @Max(BILLING_PERIOD_VALUE_MAX, { message: `Billing period can be at most ${BILLING_PERIOD_VALUE_MAX}` })
   billingPeriodValue?: number;
 
-  @IsEnum(BillingPeriodUnitDto)
   @IsOptional()
+  @IsEnum(BillingPeriodUnitDto, { message: 'Billing period unit must be WEEK, MONTH or YEAR' })
   billingPeriodUnit?: BillingPeriodUnitDto;
 
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
   @IsOptional()
+  @ToNumber()
+  @IsInt({ message: 'Auto-close limit must be a whole number' })
+  @Min(0, { message: 'Auto-close limit cannot be negative' })
+  @Max(INT_MAX, { message: 'Auto-close limit is too large' })
   autoCloseLimit?: number;
 
-  @IsNumber()
-  @Type(() => Number)
   @IsOptional()
+  @ToNumber()
+  @IsInt({ message: 'Sequence must be a whole number' })
+  @Min(0, { message: 'Sequence cannot be negative' })
+  @Max(INT_MAX, { message: 'Sequence is too large' })
   sequence?: number;
 
-  @IsBoolean()
   @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
-export class UpdateSubscriptionPlanDto {
+export class CreateSubscriptionPlanDto extends SubscriptionPlanFields {
+  @Transform(trim)
   @IsString()
-  @IsOptional()
-  @MaxLength(120, { message: 'Name is too long' })
-  name?: string;
-
-  @IsNumber()
-  @Min(1)
-  @Type(() => Number)
-  @IsOptional()
-  billingPeriodValue?: number;
-
-  @IsEnum(BillingPeriodUnitDto)
-  @IsOptional()
-  billingPeriodUnit?: BillingPeriodUnitDto;
-
-  @IsNumber()
-  @Min(0)
-  @Type(() => Number)
-  @IsOptional()
-  autoCloseLimit?: number;
-
-  @IsNumber()
-  @Type(() => Number)
-  @IsOptional()
-  sequence?: number;
-
-  @IsBoolean()
-  @IsOptional()
-  isActive?: boolean;
-}
-
-export class CreateSubscriptionCloseReasonDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(150, { message: 'Name is too long' })
+  @IsNotEmpty({ message: 'Plan name is required' })
+  @MaxLength(PLAN_NAME_MAX, { message: `Plan name must be at most ${PLAN_NAME_MAX} characters` })
   name!: string;
+}
 
-  @IsNumber()
-  @Type(() => Number)
+export class UpdateSubscriptionPlanDto extends SubscriptionPlanFields {
   @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Plan name is required' })
+  @MaxLength(PLAN_NAME_MAX, { message: `Plan name must be at most ${PLAN_NAME_MAX} characters` })
+  name?: string;
+}
+
+class SubscriptionCloseReasonFields {
+  @IsOptional()
+  @ToNumber()
+  @IsInt({ message: 'Sequence must be a whole number' })
+  @Min(0, { message: 'Sequence cannot be negative' })
+  @Max(INT_MAX, { message: 'Sequence is too large' })
   sequence?: number;
 
-  @IsBoolean()
   @IsOptional()
+  @IsBoolean()
   isActive?: boolean;
 }
 
-export class UpdateSubscriptionCloseReasonDto {
+export class CreateSubscriptionCloseReasonDto extends SubscriptionCloseReasonFields {
+  @Transform(trim)
   @IsString()
+  @IsNotEmpty({ message: 'Close reason name is required' })
+  @MaxLength(CLOSE_REASON_NAME_MAX, { message: `Close reason name must be at most ${CLOSE_REASON_NAME_MAX} characters` })
+  name!: string;
+}
+
+export class UpdateSubscriptionCloseReasonDto extends SubscriptionCloseReasonFields {
   @IsOptional()
-  @MaxLength(150, { message: 'Name is too long' })
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Close reason name is required' })
+  @MaxLength(CLOSE_REASON_NAME_MAX, { message: `Close reason name must be at most ${CLOSE_REASON_NAME_MAX} characters` })
   name?: string;
-
-  @IsNumber()
-  @Type(() => Number)
-  @IsOptional()
-  sequence?: number;
-
-  @IsBoolean()
-  @IsOptional()
-  isActive?: boolean;
 }
 
 export class QuerySubscriptionsDto {

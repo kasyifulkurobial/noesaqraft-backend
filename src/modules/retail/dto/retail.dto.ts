@@ -1,7 +1,10 @@
 import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
+const QUANTITY = { maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false };
+const AMOUNT_MAX = 9_999_999_999_999.99;
+const QUANTITY_MAX = 99_999_999_999;
 
 export class PriceListItemInputDto {
   @IsOptional()
@@ -14,14 +17,16 @@ export class PriceListItemInputDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({}, { message: 'The minimum quantity must be a number' })
+  @IsNumber(QUANTITY, { message: 'The minimum quantity must be a number (max. 4 decimals)' })
   @Min(0.0001, { message: 'The minimum quantity must be greater than 0' })
+  @Max(QUANTITY_MAX, { message: 'The minimum quantity is too large' })
   minQuantity?: number | null;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(MONEY, { message: 'The fixed price must be a number (max. 2 decimals)' })
   @Min(0, { message: 'The fixed price cannot be negative' })
+  @Max(AMOUNT_MAX, { message: 'The fixed price is too large' })
   fixedPrice?: number | null;
 
   @IsOptional()
@@ -33,9 +38,10 @@ export class PriceListItemInputDto {
 }
 
 export class PriceListDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(2, { message: 'The price list name needs at least 2 characters' })
-  @MaxLength(120)
+  @MaxLength(120, { message: 'The price list name must be at most 120 characters' })
   name: string;
 
   @IsOptional()

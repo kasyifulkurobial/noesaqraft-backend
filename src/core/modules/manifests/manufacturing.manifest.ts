@@ -7,7 +7,7 @@ export const manufacturingManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Bills of materials, work centers and manufacturing orders with production costing',
   description: 'Define recipes (components and work-center operations), issue manufacturing orders, consume raw materials and put finished goods into stock at their accumulated cost: components plus work-order cost, posted through Work in Process.',
-  author: 'Nusa ERP Operations Team',
+  author: 'Noesa Craft Operations Team',
   edition: 'community',
   category: 'operations',
   sequence: 93,

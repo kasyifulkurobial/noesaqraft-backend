@@ -6,7 +6,7 @@ export const purchaseManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Procurement, Requests for Quotation (RFQ), vendor purchase orders and price comparison',
   description: 'Manage procurement and vendors in one place, with price comparison, vendor pricelists and official PDF printouts.',
-  author: 'Nusa ERP Procurement Team',
+  author: 'Noesa Craft Procurement Team',
   edition: 'community',
   category: 'operations',
   sequence: 40,

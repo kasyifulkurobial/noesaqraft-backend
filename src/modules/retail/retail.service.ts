@@ -9,6 +9,7 @@ import { money } from '../invoicing/invoicing.constants';
 import { StockLedgerRepository } from '../inventory/stock-ledger.repository';
 import { variantValues } from '../products/product-variants.service';
 import { localDay } from '../../common/module-support';
+import { sameName } from '../../common/unique-name';
 import { PriceListDto, RetailCatalogQueryDto } from './dto/retail.dto';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -22,7 +23,8 @@ const isoDay = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
  *  1. lists active and in effect on the business day (WIB);
  *  2. a list scoped to the asking register before company-wide lists, then higher priority;
  *     equal scope + priority + overlapping dates is rejected when saving, so there is never a tie;
- *  3. inside a list, a product item before a template item;
+ *  3. inside a list, a product item before a template item; among the items of one product (or template) the one with the
+ *     highest minimum quantity that the ordered quantity reaches (quantity tiers);
  *  4. fixed price as is, discount off the master sale price (2 dp, half-up); no match = master price.
  */
 @Injectable()
@@ -56,11 +58,13 @@ export class RetailService implements OnModuleInit {
     lists.sort((a, b) => Number(Boolean(b.registerId)) - Number(Boolean(a.registerId)) || b.priority - a.priority || a.name.localeCompare(b.name));
     const products = await db.product.findMany({ where: { id: { in: q.productIds }, companyId: q.companyId }, select: { id: true, templateId: true, salePrice: true } });
     for (const p of products) {
+      const quantity = q.quantities?.get(p.id) ?? new Prisma.Decimal(1);
       for (const list of lists) {
-        const item = list.items.find((i) => i.productId === p.id) ?? (p.templateId ? list.items.find((i) => i.templateId === p.templateId) : undefined);
+        // A minimum quantity is a condition of the price: below every tier the next list, or the master price, applies
+        const item = list.items
+          .filter((i) => (i.productId === p.id || (i.productId === null && p.templateId !== null && i.templateId === p.templateId)) && i.minQuantity.lte(quantity))
+          .sort((a, b) => Number(Boolean(b.productId)) - Number(Boolean(a.productId)) || b.minQuantity.comparedTo(a.minQuantity))[0];
         if (!item) continue;
-        // A minimum quantity is a condition of the price: below it the next list, or the master price, applies
-        if (item.minQuantity.gt(q.quantities?.get(p.id) ?? 1)) continue;
         const level = item.productId ? 'PRODUCT' : 'TEMPLATE';
         const price = item.fixedPrice ?? money(p.salePrice.mul(new Prisma.Decimal(100).sub(item.discountPercent!)).div(100));
         result.set(p.id, { price, priceListId: list.id, priceListName: list.name, rule: `${level}_${item.fixedPrice ? 'FIXED' : 'DISCOUNT'}` as ResolvedPrice['rule'] });
@@ -138,16 +142,19 @@ export class RetailService implements OnModuleInit {
       }
       // Lock the company's price lists so two saves cannot create an ambiguous pair at the same time
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pricelists:${actor.companyId}`}, 0))::text AS locked`;
+      const name = dto.name.trim();
+      const clash = await tx.priceList.findFirst({ where: { tenantId: actor.tenantId, companyId: actor.companyId, name: sameName(name), ...(id ? { id: { not: id } } : {}) }, select: { id: true } });
+      if (clash) throw new ConflictException(`Price list "${name}" already exists`);
       if (dto.isActive) await this.assertUnambiguous(tx, actor, id, dto.registerId ?? null, dto.priority, startDate, endDate);
-      const data = { name: dto.name.trim(), registerId: dto.registerId ?? null, priority: dto.priority, startDate, endDate, isActive: dto.isActive };
+      const data = { name, registerId: dto.registerId ?? null, priority: dto.priority, startDate, endDate, isActive: dto.isActive };
       try {
         if (id) {
           await tx.priceListItem.deleteMany({ where: { priceListId: id } });
-          return tx.priceList.update({ where: { id }, data: { ...data, version: { increment: 1 }, items: { create: items } } });
+          return await tx.priceList.update({ where: { id }, data: { ...data, version: { increment: 1 }, items: { create: items } } });
         }
-        return tx.priceList.create({ data: { ...data, tenantId: actor.tenantId, companyId: actor.companyId, createdById: actor.userId, items: { create: items } } });
+        return await tx.priceList.create({ data: { ...data, tenantId: actor.tenantId, companyId: actor.companyId, createdById: actor.userId, items: { create: items } } });
       } catch (err) {
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Price list "${dto.name.trim()}" already exists`);
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Price list "${name}" already exists`);
         throw err;
       }
     });
@@ -156,10 +163,14 @@ export class RetailService implements OnModuleInit {
   }
 
   private async validateItems(actor: ModuleActor, dto: PriceListDto) {
-    const productIds = dto.items.map((i) => i.productId).filter((v): v is string => Boolean(v));
-    const templateIds = dto.items.map((i) => i.templateId).filter((v): v is string => Boolean(v));
-    if (new Set(productIds).size !== productIds.length || new Set(templateIds).size !== templateIds.length) {
-      throw new BadRequestException('The same product or template is listed more than once');
+    const productIds = Array.from(new Set(dto.items.map((i) => i.productId).filter((v): v is string => Boolean(v))));
+    const templateIds = Array.from(new Set(dto.items.map((i) => i.templateId).filter((v): v is string => Boolean(v))));
+    const tiers = new Set<string>();
+    for (const i of dto.items) {
+      if (Boolean(i.productId) === Boolean(i.templateId)) throw new BadRequestException('Every line must choose one product or one template');
+      const key = `${i.productId ?? `t:${i.templateId}`}|${new Prisma.Decimal(i.minQuantity ?? 1).toFixed(4)}`;
+      if (tiers.has(key)) throw new BadRequestException('The same product or template is listed more than once with the same minimum quantity');
+      tiers.add(key);
     }
     const [products, templates] = await Promise.all([
       this.prisma.product.count({ where: { id: { in: productIds }, tenantId: actor.tenantId, companyId: actor.companyId } }),
@@ -167,14 +178,13 @@ export class RetailService implements OnModuleInit {
     ]);
     if (products !== productIds.length || templates !== templateIds.length) throw new BadRequestException('The product or template was not found in this company');
     return dto.items.map((i) => {
-      if (Boolean(i.productId) === Boolean(i.templateId)) throw new BadRequestException('Every line must choose one product or one template');
       const fixed = i.fixedPrice !== undefined && i.fixedPrice !== null;
       const discount = i.discountPercent !== undefined && i.discountPercent !== null;
       if (fixed === discount) throw new BadRequestException('Every line must have a fixed price or a discount, not both');
       return {
         productId: i.productId ?? null,
         templateId: i.templateId ?? null,
-        minQuantity: new Prisma.Decimal(Math.max(0.0001, Number(i.minQuantity) || 1)),
+        minQuantity: new Prisma.Decimal(i.minQuantity ?? 1),
         fixedPrice: fixed ? new Prisma.Decimal(i.fixedPrice!) : null,
         discountPercent: discount ? new Prisma.Decimal(i.discountPercent!) : null,
       };

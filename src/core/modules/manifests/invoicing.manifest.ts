@@ -9,7 +9,7 @@ export const invoicingManifest: ModuleManifest = {
   summary: 'Customer invoices, down payments, vendor bills, credit notes and payments with double-entry journal entries',
   description:
     'Invoicing and payments where every status change is backed by a balanced debit-credit journal entry. A minimal ledger foundation, not a full accounting module.',
-  author: 'Nusa ERP Finance Team',
+  author: 'Noesa Craft Finance Team',
   edition: 'community',
   category: 'finance',
   sequence: 60,

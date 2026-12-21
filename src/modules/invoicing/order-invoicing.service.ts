@@ -7,7 +7,7 @@ import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { InvoicingRepository, invoiceRefSelect, toRef } from './invoicing.repository';
 import { LedgerService } from './ledger.service';
 import { InvoicePartner, InvoicesService, InvoicingActor, LineCreate, TX_OPTIONS, partnerSnapshot, totalsOf } from './invoices.service';
-import { OrderKind, OrderQuantitiesService } from './order-quantities.service';
+import { OrderKind, OrderLineInfo, OrderQuantitiesService } from './order-quantities.service';
 import { ZERO, formatIdr, money } from './invoicing.constants';
 import { TaxSnapshot, snapshotOfLine, taxRuleOfLine, taxedLineAmounts, withholdingRuleOfLine } from '../../core/taxes/tax-amounts';
 import { CreateFromPurchaseOrderDto, CreateFromSalesOrderDto } from './dto/invoicing.dto';
@@ -47,12 +47,30 @@ export class OrderInvoicingService {
 
         if (dto.kind === 'REGULAR') {
           const existing = await tx.invoice.findFirst({
-            where: { salesOrderId, documentType: 'CUSTOMER_INVOICE', isDownPayment: false, status: 'DRAFT' },
+            where: { salesOrderId, documentType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] }, isDownPayment: false, status: 'DRAFT' },
             select: invoiceRefSelect,
           });
           if (existing) return { invoice: toRef(existing), created: false };
 
-          const lines = await this.invoiceableLines(tx, actor, 'sales', salesOrderId, dto.basis ?? 'ORDERED');
+          const basis = dto.basis ?? 'ORDERED';
+          const { deltas, usingShipped } = await this.lineDeltas(tx, actor, 'sales', salesOrderId, basis);
+          const lines = this.linesOf(actor, 'sales', deltas, 'INVOICE');
+          // A discount (loyalty reward) of the order goes along with the first product lines billed; on its own it is never an invoice
+          if (lines.length > 0) lines.push(...(await this.rewardLines(tx, actor, salesOrderId, lines.length)));
+          if (lines.length === 0) {
+            // Odoo qty_to_invoice < 0: more was invoiced than delivered (a return after invoicing); the excess is credited
+            const creditLines = this.linesOf(actor, 'sales', deltas, 'CREDIT');
+            if (creditLines.length === 0) throw this.nothingToInvoice('sales', usingShipped);
+            return this.createDraft(tx, actor, {
+              documentType: 'CUSTOMER_CREDIT_NOTE',
+              partner,
+              salesOrderId,
+              basis,
+              requestKey: dto.requestKey,
+              notes: `Credit for the excess invoiced quantities of ${so.documentNumber}`,
+              lines: creditLines,
+            });
+          }
           const productTotal = totalsOf(lines).totalAmount;
           lines.push(...(await this.downPaymentDeductions(tx, actor, salesOrderId, productTotal, lines.length)));
           return this.createDraft(tx, actor, {
@@ -60,7 +78,7 @@ export class OrderInvoicingService {
             partner,
             salesOrderId,
             paymentTermId: so.paymentTermId,
-            basis: dto.basis ?? 'ORDERED',
+            basis,
             requestKey: dto.requestKey,
             notes: `Ditagih dari ${so.documentNumber}`,
             lines,
@@ -112,41 +130,55 @@ export class OrderInvoicingService {
   }
 
   /**
-   * The invoice of one subscription period (Sales > Subscriptions). The whole order is billed every period, and the
-   * request key is the order plus the period, so the same period never produces two invoices (a repeated call returns the
-   * first one) while the next period always gets its own, even if an earlier draft is still open.
+   * The invoice of one subscription period (Sales > Subscriptions). The whole order is billed every period. The invoice and the move of
+   * the order's next invoice date to `period.next` are one transaction under the order row lock: the date must still be the start of
+   * the period that was read, otherwise somebody billed it already (409), so a repeated or concurrent call never bills a period twice
+   * and a crash never leaves a billed period with a date that has not moved. The request key (order + period) keeps a draft left by
+   * an older run from being duplicated: that run is only completed by moving the date.
    */
-  async recurringFromSalesOrder(actor: InvoicingActor, salesOrderId: string, periodKey: string): Promise<GeneratedInvoiceResult> {
+  async recurringFromSalesOrder(actor: InvoicingActor, salesOrderId: string, period: { start: Date; next: Date }): Promise<GeneratedInvoiceResult> {
+    const periodKey = period.start.toISOString().slice(0, 10);
     const requestKey = `sub-${salesOrderId}-${periodKey}`;
-    const replay = await this.byRequestKey(actor, requestKey, { salesOrderId, isDownPayment: false });
-    if (replay) return replay;
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
-    try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        await this.lockConfirmed(tx, actor, 'sales', salesOrderId);
-        const so = await tx.salesOrder.findUniqueOrThrow({
-          where: { id: salesOrderId },
-          select: { customerId: true, documentNumber: true, paymentTermId: true },
-        });
-        const partner = await this.invoices.resolvePartner(actor, so.customerId, 'CUSTOMER');
-        const lines = await this.invoiceableLines(tx, actor, 'sales', salesOrderId, 'RECURRING');
-        return this.createDraft(tx, actor, {
-          documentType: 'CUSTOMER_INVOICE',
-          partner,
-          salesOrderId,
-          paymentTermId: so.paymentTermId,
-          basis: 'RECURRING',
-          requestKey,
-          notes: `Langganan ${so.documentNumber}, periode ${periodKey}`,
-          lines,
-          keepOrderStatus: true,
-        });
-      }, TX_OPTIONS);
-      await this.afterGenerate(actor, result, { salesOrderId, kind: 'RECURRING', period: periodKey });
-      return result;
-    } catch (err) {
-      return this.replayOnRace(actor, requestKey, err, { salesOrderId, isDownPayment: false });
-    }
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.lockConfirmed(tx, actor, 'sales', salesOrderId);
+      const so = await tx.salesOrder.findUniqueOrThrow({
+        where: { id: salesOrderId },
+        select: { customerId: true, documentNumber: true, paymentTermId: true, subscriptionState: true, nextInvoiceDate: true },
+      });
+      if (so.subscriptionState !== 'IN_PROGRESS' || so.nextInvoiceDate?.getTime() !== period.start.getTime()) {
+        throw new ConflictException('This subscription period was already invoiced or the subscription changed. Reload it and try again.');
+      }
+      const moveDate = () => tx.salesOrder.update({ where: { id: salesOrderId }, data: { nextInvoiceDate: period.next } });
+
+      const earlier = await tx.invoice.findUnique({
+        where: { companyId_requestKey: { companyId: actor.companyId, requestKey } },
+        select: { ...invoiceRefSelect, salesOrderId: true },
+      });
+      if (earlier) {
+        if (earlier.salesOrderId !== salesOrderId) throw new ConflictException('This request key was already used for another invoice');
+        await moveDate();
+        return { invoice: toRef(earlier), created: false };
+      }
+
+      const partner = await this.invoices.resolvePartner(actor, so.customerId, 'CUSTOMER');
+      const lines = await this.invoiceableLines(tx, actor, 'sales', salesOrderId, 'RECURRING');
+      const created = await this.createDraft(tx, actor, {
+        documentType: 'CUSTOMER_INVOICE',
+        partner,
+        salesOrderId,
+        paymentTermId: so.paymentTermId,
+        basis: 'RECURRING',
+        requestKey,
+        notes: `Langganan ${so.documentNumber}, periode ${periodKey}`,
+        lines,
+        keepOrderStatus: true,
+      });
+      await moveDate();
+      return created;
+    }, TX_OPTIONS);
+    await this.afterGenerate(actor, result, { salesOrderId, kind: 'RECURRING', period: periodKey });
+    return result;
   }
 
   async fromPurchaseOrder(actor: InvoicingActor, purchaseOrderId: string, dto: CreateFromPurchaseOrderDto): Promise<GeneratedInvoiceResult> {
@@ -271,7 +303,8 @@ export class OrderInvoicingService {
   // HELPERS
   // -------------------------------------------------------------
 
-  private async invoiceableLines(tx: Prisma.TransactionClient, actor: InvoicingActor, kind: OrderKind, orderId: string, basis: string): Promise<LineCreate[]> {
+  /** The quantity of every order line still to bill: positive to invoice, negative (invoiced more than delivered) to credit */
+  private async lineDeltas(tx: Prisma.TransactionClient, actor: InvoicingActor, kind: OrderKind, orderId: string, basis: string) {
     const orderLines = await this.quantities.orderLines(tx, kind, orderId);
     const invoiced = await this.quantities.invoicedQuantities(tx, kind, orderLines.map((l) => l.id), ACTIVE);
     const invInstalled = await this.quantities.inventoryInstalled(tx, actor.tenantId);
@@ -288,9 +321,9 @@ export class OrderInvoicingService {
       kind === 'sales' &&
       invInstalled &&
       orderLines.some((l) => l.productType === 'GOODS' && l.salesInvoicePolicy === 'DELIVERED');
-    const needsShipped = !byOrder || hasReceivedPolicyLine || hasDeliveredPolicyLine;
-    const shipped = needsShipped ? await this.quantities.shippedQuantities(tx, kind, orderLines) : null;
-    const lines: LineCreate[] = [];
+    const usingShipped = !byOrder || hasReceivedPolicyLine || hasDeliveredPolicyLine;
+    const shipped = usingShipped ? await this.quantities.shippedQuantities(tx, kind, orderLines) : null;
+    const deltas: Array<{ line: OrderLineInfo; quantity: Prisma.Decimal }> = [];
     for (const l of orderLines) {
       const useShippedForLine =
         l.productType === 'GOODS' &&
@@ -300,7 +333,17 @@ export class OrderInvoicingService {
       // Billing what was delivered is not capped at what was ordered (Odoo bills qty_delivered): the excess of an upsell is invoiced
       const cap = shipped && useShippedForLine ? (kind === 'sales' ? shipped.get(l.id) ?? ZERO : Prisma.Decimal.min(l.quantity, shipped.get(l.id) ?? ZERO)) : l.quantity;
       const quantity = recurring ? cap : cap.sub(invoiced.get(l.id) ?? ZERO);
-      if (quantity.lte(0)) continue;
+      if (!quantity.isZero()) deltas.push({ line: l, quantity });
+    }
+    return { deltas, usingShipped };
+  }
+
+  /** Invoice lines for the lines to bill (INVOICE), or credit note lines for the quantities billed in excess (CREDIT) */
+  private linesOf(actor: InvoicingActor, kind: OrderKind, deltas: Array<{ line: OrderLineInfo; quantity: Prisma.Decimal }>, direction: 'INVOICE' | 'CREDIT'): LineCreate[] {
+    const lines: LineCreate[] = [];
+    for (const { line: l, quantity: signed } of deltas) {
+      if (direction === 'INVOICE' ? signed.lte(0) : signed.gte(0)) continue;
+      const quantity = direction === 'INVOICE' ? signed : signed.neg();
       lines.push({
         tenantId: actor.tenantId,
         companyId: actor.companyId,
@@ -322,14 +365,42 @@ export class OrderInvoicingService {
         ...(kind === 'sales' ? { salesOrderLineId: l.id } : { purchaseOrderLineId: l.id }),
       });
     }
-    if (lines.length === 0) {
-      const usingShipped = !byOrder || hasReceivedPolicyLine || hasDeliveredPolicyLine;
-      throw new BadRequestException(
-        !usingShipped
-          ? 'Nothing to invoice: all order lines are already invoiced'
-          : `Nothing to invoice: no ${kind === 'sales' ? 'delivered' : 'received'} quantity exceeds the quantity already invoiced`,
-      );
-    }
+    return lines;
+  }
+
+  /** The discount lines (Discount & Loyalty rewards) of a sales order that no invoice carries yet, as negative invoice lines with the order line's tax snapshot */
+  private async rewardLines(tx: Prisma.TransactionClient, actor: InvoicingActor, salesOrderId: string, offset: number): Promise<LineCreate[]> {
+    const rewards = await tx.salesOrderLine.findMany({ where: { salesOrderId, lineType: 'REWARD' }, orderBy: { sequence: 'asc' } });
+    const invoiced = await this.quantities.invoicedQuantities(tx, 'sales', rewards.map((r) => r.id), ACTIVE);
+    return rewards
+      .filter((r) => (invoiced.get(r.id) ?? ZERO).lt(r.quantity))
+      .map((r, i) => ({
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        sequence: offset + i + 1,
+        lineKind: 'PRODUCT' as const,
+        productNameSnapshot: r.productNameSnapshot,
+        quantity: r.quantity,
+        unitPrice: r.unitPrice,
+        discountPercent: ZERO,
+        ...snapshotOfLine(r),
+        ...taxedLineAmounts(r.quantity, r.unitPrice, ZERO, taxRuleOfLine(r)),
+        salesOrderLineId: r.id,
+      }));
+  }
+
+  private nothingToInvoice(kind: OrderKind, usingShipped: boolean): BadRequestException {
+    return new BadRequestException(
+      !usingShipped
+        ? 'Nothing to invoice: all order lines are already invoiced'
+        : `Nothing to invoice: no ${kind === 'sales' ? 'delivered' : 'received'} quantity exceeds the quantity already invoiced`,
+    );
+  }
+
+  private async invoiceableLines(tx: Prisma.TransactionClient, actor: InvoicingActor, kind: OrderKind, orderId: string, basis: string): Promise<LineCreate[]> {
+    const { deltas, usingShipped } = await this.lineDeltas(tx, actor, kind, orderId, basis);
+    const lines = this.linesOf(actor, kind, deltas, 'INVOICE');
+    if (lines.length === 0) throw this.nothingToInvoice(kind, usingShipped);
     return lines;
   }
 
@@ -389,7 +460,7 @@ export class OrderInvoicingService {
     tx: Prisma.TransactionClient,
     actor: InvoicingActor,
     d: {
-      documentType: 'CUSTOMER_INVOICE' | 'VENDOR_BILL';
+      documentType: 'CUSTOMER_INVOICE' | 'CUSTOMER_CREDIT_NOTE' | 'VENDOR_BILL';
       isDownPayment?: boolean;
       partner: InvoicePartner;
       salesOrderId?: string;

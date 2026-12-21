@@ -60,8 +60,8 @@ Precedence (first hit wins):
 |---|---|
 | `MISSING_PURCHASE_ORDER` | Line has no PO line (manual bill or free-text line) |
 | `REVIEW_REQUIRED` | Vendor differs from the PO vendor, the UoM differs from the PO line, the currency differs, or the PO is not CONFIRMED |
-| `MISSING_RECEIPT` | GOODS line, Inventory installed, received quantity = 0 |
-| `QUANTITY_MISMATCH` | Cumulative billed (other posted bills net of credit notes + this bill) > cap × (1 + qty tolerance). Cap = received for GOODS when Inventory is installed, otherwise ordered |
+| `MISSING_RECEIPT` | GOODS line of a product billed on received quantities, Inventory installed, received quantity = 0 |
+| `QUANTITY_MISMATCH` | Cumulative billed (other posted bills net of credit notes + this bill) > cap × (1 + qty tolerance). Cap = received for GOODS billed on received quantities (product purchase policy RECEIVED) when Inventory is installed, otherwise ordered |
 | `PRICE_MISMATCH` | \|bill price − PO price\| > PO price × price tolerance, or the discount differs |
 | `MATCHED` | none of the above |
 

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import type { PageResult, PosCatalogDto, PosCatalogItemDto, PosOrderDetailDto, PosOrderListItemDto, PosPaymentDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { countProgramUses, lockProgramUsage } from '../../common/loyalty-usage';
 import { companyAddress } from '../../core/companies/company-profile.service';
 import { documentTotals, lineUntaxed, taxedLine, taxedLineDto, taxedDocumentDto, taxRuleOfLine, taxSnapshotOf } from '../../core/taxes/tax-amounts';
 import { cashRoundingOf } from '@nusa-erp/core-manifest';
@@ -447,11 +448,11 @@ export class PosOrdersService {
         // Voucher limits are counted under a per-program lock, so two sales at once cannot both take the last use
         const limits = loyaltyProgramId ? await tx.loyaltyProgram.findUnique({ where: { id: loyaltyProgramId }, select: { usageLimit: true, perCustomerLimit: true } }) : null;
         if (loyaltyProgramId && limits && (limits.usageLimit !== null || limits.perCustomerLimit !== null)) {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${loyaltyProgramId}))`;
-          const used = await tx.posOrder.count({ where: { loyaltyProgramId, status: { not: 'CANCELLED' } } });
+          await lockProgramUsage(tx, loyaltyProgramId);
+          const used = await countProgramUses(tx, loyaltyProgramId);
           if (limits.usageLimit !== null && used >= limits.usageLimit) throw new BadRequestException('The voucher has reached its usage limit');
           if (limits.perCustomerLimit !== null && memberId) {
-            const byMember = await tx.posOrder.count({ where: { loyaltyProgramId, customerId: memberId, status: { not: 'CANCELLED' } } });
+            const byMember = await countProgramUses(tx, loyaltyProgramId, memberId);
             if (byMember >= limits.perCustomerLimit) throw new BadRequestException('This member already used the voucher the maximum number of times');
           }
         }

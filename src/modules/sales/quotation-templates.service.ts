@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { lockNames, sameName } from '../../common/unique-name';
+import { QUOTATION_VALIDITY_DAYS_MAX } from './dto/sales.dto';
 import type {
   CreateQuotationTemplateInput,
   QuotationTemplateDto,
@@ -8,10 +10,20 @@ import type {
   UpdateQuotationTemplateInput,
 } from '@nusa-erp/core-manifest';
 
+type QuotationTemplateLineInput = NonNullable<CreateQuotationTemplateInput['lines']>[number];
+
 export interface SalesActor {
   tenantId: string;
   companyId: string;
   userId: string;
+}
+
+/** The DTO checks these first; they stay here for callers that reach the service without it */
+function assertTemplateValues(dto: UpdateQuotationTemplateInput): void {
+  if (dto.name !== undefined && dto.name.trim().length > 150) throw new BadRequestException('Template name must be at most 150 characters');
+  if (dto.validityDays !== undefined && (!Number.isInteger(dto.validityDays) || dto.validityDays < 1 || dto.validityDays > QUOTATION_VALIDITY_DAYS_MAX)) {
+    throw new BadRequestException(`Validity must be between 1 and ${QUOTATION_VALIDITY_DAYS_MAX} days`);
+  }
 }
 
 @Injectable()
@@ -121,77 +133,92 @@ export class QuotationTemplatesService {
     if (found !== wanted.length) throw new BadRequestException('The selected unit of measure was not found');
   }
 
-  /** A template name is unique per company: say so (409) instead of letting the unique index fail as a 500 */
-  private async assertNameFree(actor: SalesActor, name: string, exceptId?: string) {
-    const clash = await this.prisma.quotationTemplate.findFirst({
-      where: { tenantId: actor.tenantId, companyId: actor.companyId, name: name.trim(), ...(exceptId ? { id: { not: exceptId } } : {}) },
+  /**
+   * Validates the lines and builds their rows. A product line must name its product (its unit comes from the product unless
+   * another unit of the same category is chosen); a section or note must have text: a blank line would be copied into every quotation.
+   */
+  private async buildLines(actor: SalesActor, lines: QuotationTemplateLineInput[]) {
+    lines.forEach((l, index) => {
+      const n = index + 1;
+      if (!l.name?.trim()) throw new BadRequestException(`Line ${n} needs a description`);
+      if ((l.lineType ?? 'PRODUCT') === 'PRODUCT' && !l.productId) throw new BadRequestException(`Choose a product for line ${n}`);
+    });
+    await assertOwnedProducts(this.prisma, actor, lines.map((l) => l.productId));
+    await this.assertUoms(actor, lines.map((l) => l.uomId));
+
+    const productIds = Array.from(new Set(lines.map((l) => l.productId).filter((v): v is string => Boolean(v))));
+    const products = await this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, baseUomId: true, baseUom: { select: { categoryId: true } } } });
+    const productById = new Map(products.map((p) => [p.id, p]));
+    const chosenUomIds = Array.from(new Set(lines.map((l) => l.uomId).filter((v): v is string => Boolean(v))));
+    const chosenUoms = new Map((await this.prisma.uom.findMany({ where: { id: { in: chosenUomIds } }, select: { id: true, name: true, categoryId: true } })).map((u) => [u.id, u]));
+
+    return lines.map((l, index) => {
+      const product = l.productId ? productById.get(l.productId) : undefined;
+      const chosen = l.uomId ? chosenUoms.get(l.uomId) : undefined;
+      if (product && chosen && chosen.categoryId !== product.baseUom.categoryId) {
+        throw new BadRequestException(`Unit "${chosen.name}" of line ${index + 1} does not match the unit category of its product`);
+      }
+      return {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        sequence: l.sequence ?? (index + 1) * 10,
+        lineType: l.lineType ?? 'PRODUCT',
+        productId: l.productId || null,
+        name: l.name.trim(),
+        quantity: new Prisma.Decimal(l.quantity || 1),
+        uomId: l.uomId || product?.baseUomId || null,
+        unitPrice: l.unitPrice != null ? new Prisma.Decimal(l.unitPrice) : null,
+        discountPercent: new Prisma.Decimal(l.discountPercent || 0),
+        isOptional: Boolean(l.isOptional),
+      };
+    });
+  }
+
+  /** A template name is unique per company, whatever its letter case: say so (409) instead of letting the unique index fail as a 500 */
+  private async assertNameFree(tx: Prisma.TransactionClient, actor: SalesActor, name: string, exceptId?: string) {
+    await lockNames(tx, 'quotation-template', actor.companyId);
+    const clash = await tx.quotationTemplate.findFirst({
+      where: { tenantId: actor.tenantId, companyId: actor.companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) },
       select: { id: true },
     });
     if (clash) throw new ConflictException(`A quotation template named "${name.trim()}" already exists`);
-  }
-
-  /** Two saves of the same name at once both pass the check: the unique index of the loser is the same 409 */
-  private rethrowDuplicateName(error: unknown): never {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-      throw new ConflictException('A quotation template with this name already exists');
-    }
-    throw error;
   }
 
   async create(actor: SalesActor, dto: CreateQuotationTemplateInput): Promise<QuotationTemplateDto> {
     if (!dto.name || !dto.name.trim()) {
       throw new BadRequestException('Template name is required');
     }
+    assertTemplateValues(dto);
 
-    // A template line can only point at a product of this company (its name and reference would show on the template)
-    await assertOwnedProducts(this.prisma, actor, (dto.lines || []).map((l) => l.productId));
-    await this.assertUoms(actor, (dto.lines || []).map((l) => l.uomId));
-    const linesData = (dto.lines || []).map((l, index) => ({
-      tenantId: actor.tenantId,
-      companyId: actor.companyId,
-      sequence: l.sequence ?? (index + 1) * 10,
-      lineType: l.lineType ?? 'PRODUCT',
-      productId: l.productId || null,
-      name: l.name.trim(),
-      quantity: new Prisma.Decimal(l.quantity || 1),
-      uomId: l.uomId || null,
-      unitPrice: l.unitPrice != null ? new Prisma.Decimal(l.unitPrice) : null,
-      discountPercent: new Prisma.Decimal(l.discountPercent || 0),
-      isOptional: Boolean(l.isOptional),
-    }));
+    const linesData = await this.buildLines(actor, dto.lines || []);
 
-    await this.assertNameFree(actor, dto.name);
-    const created = await this.prisma
-      .quotationTemplate.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        name: dto.name.trim(),
-        validityDays: dto.validityDays ?? 30,
-        notes: dto.notes?.trim() || null,
-        termsAndConditions: dto.termsAndConditions?.trim() || null,
-        isActive: dto.isActive ?? true,
-        sequence: dto.sequence ?? 10,
-        lines: {
-          create: linesData,
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertNameFree(tx, actor, dto.name);
+      return tx.quotationTemplate.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          name: dto.name.trim(),
+          validityDays: dto.validityDays ?? 30,
+          notes: dto.notes?.trim() || null,
+          termsAndConditions: dto.termsAndConditions?.trim() || null,
+          isActive: dto.isActive ?? true,
+          sequence: dto.sequence ?? 10,
+          lines: {
+            create: linesData,
+          },
         },
-      },
-    })
-      .catch((e) => this.rethrowDuplicateName(e));
+      });
+    });
 
     return this.getById(actor, created.id);
   }
 
   async update(actor: SalesActor, id: string, dto: UpdateQuotationTemplateInput): Promise<QuotationTemplateDto> {
     await this.getById(actor, id);
-    if (dto.name !== undefined) {
-      if (!dto.name.trim()) throw new BadRequestException('Template name is required');
-      await this.assertNameFree(actor, dto.name, id);
-    }
-    if (dto.lines !== undefined) {
-      await assertOwnedProducts(this.prisma, actor, dto.lines.map((l) => l.productId));
-      await this.assertUoms(actor, dto.lines.map((l) => l.uomId));
-    }
+    if (dto.name !== undefined && !dto.name.trim()) throw new BadRequestException('Template name is required');
+    assertTemplateValues(dto);
+    const linesData = dto.lines !== undefined ? await this.buildLines(actor, dto.lines) : undefined;
 
     const data: Prisma.QuotationTemplateUpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name.trim();
@@ -202,39 +229,25 @@ export class QuotationTemplatesService {
     if (dto.sequence !== undefined) data.sequence = dto.sequence;
 
     await this.prisma.$transaction(async (tx) => {
+      if (dto.name !== undefined) await this.assertNameFree(tx, actor, dto.name, id);
       await tx.quotationTemplate.update({
         where: { id },
         data,
       });
 
-      if (dto.lines !== undefined) {
+      if (linesData) {
         // Replace lines with updated array
         await tx.quotationTemplateLine.deleteMany({
           where: { templateId: id },
         });
 
-        if (dto.lines.length > 0) {
-          const linesData = dto.lines.map((l, index) => ({
-            tenantId: actor.tenantId,
-            companyId: actor.companyId,
-            templateId: id,
-            sequence: l.sequence ?? (index + 1) * 10,
-            lineType: l.lineType ?? 'PRODUCT',
-            productId: l.productId || null,
-            name: l.name.trim(),
-            quantity: new Prisma.Decimal(l.quantity || 1),
-            uomId: l.uomId || null,
-            unitPrice: l.unitPrice != null ? new Prisma.Decimal(l.unitPrice) : null,
-            discountPercent: new Prisma.Decimal(l.discountPercent || 0),
-            isOptional: Boolean(l.isOptional),
-          }));
-
+        if (linesData.length > 0) {
           await tx.quotationTemplateLine.createMany({
-            data: linesData,
+            data: linesData.map((l) => ({ ...l, templateId: id })),
           });
         }
       }
-    }).catch((e) => this.rethrowDuplicateName(e));
+    });
 
     return this.getById(actor, id);
   }

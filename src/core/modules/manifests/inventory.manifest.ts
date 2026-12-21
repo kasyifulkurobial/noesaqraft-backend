@@ -9,7 +9,7 @@ export const inventoryManifest: ModuleManifest = {
   summary: 'Warehouses, stock locations, receipts, deliveries, internal transfers and inventory adjustments',
   description:
     'Multi-warehouse inventory management with an auditable stock move ledger. Stock on hand is always computed from posted stock moves.',
-  author: 'Nusa ERP Operations Team',
+  author: 'Noesa Craft Operations Team',
   edition: 'community',
   category: 'operations',
   sequence: 50,

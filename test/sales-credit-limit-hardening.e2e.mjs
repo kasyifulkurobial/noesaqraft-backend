@@ -20,7 +20,7 @@ const ok = (r) => [200, 201].includes(r.status);
 
 test('credit limit hardening', async (t) => {
   const made = { roles: [], users: [], orders: [], contacts: [] };
-  let admin, tenantId, companyId, uomId;
+  let admin, tenantId, companyId, uomId, productId;
 
   t.after(async () => {
     try {
@@ -66,7 +66,7 @@ test('credit limit hardening', async (t) => {
     return r.data.id;
   };
   const order = async (customerId, amount) => {
-    const o = await api('/sales/orders', { method: 'POST', token: admin, body: { customerId, lines: [{ productNameSnapshot: 'credit', uomId, quantity: 1, unitPrice: amount }] } });
+    const o = await api('/sales/orders', { method: 'POST', token: admin, body: { customerId, lines: [{ productId, uomId, quantity: 1, unitPrice: amount }] } });
     assert.equal(o.status, 201, JSON.stringify(o.data).slice(0, 150));
     made.orders.push(o.data.id);
     return o.data.id;
@@ -75,13 +75,14 @@ test('credit limit hardening', async (t) => {
   const totalOf = async (id) => Number((await prisma.salesOrder.findUniqueOrThrow({ where: { id } })).totalAmount);
   const editPrice = async (id, unitPrice, token = admin, extra = {}) => {
     const line = (await api(`/sales/orders/${id}`, { token: admin })).data.lines[0];
-    return api(`/sales/orders/${id}`, { method: 'PATCH', token, body: { lines: [{ id: line.id, productNameSnapshot: 'credit', uomId, quantity: 1, unitPrice }], ...extra } });
+    return api(`/sales/orders/${id}`, { method: 'PATCH', token, body: { lines: [{ id: line.id, productId, uomId, quantity: 1, unitPrice }], ...extra } });
   };
 
   await t.test('setup', async () => {
     const login = (await api('/auth/login', { method: 'POST', body: { email: 'admin@nusa.erp', password: 'Admin123!' } })).data;
     admin = login.token; tenantId = login.session.tenant.id; companyId = login.session.activeCompany.id;
     const u = (await api('/uom', { token: admin })).data; uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    productId = (await api('/products', { method: 'POST', token: admin, body: { name: `credit ${Date.now()}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
   });
 
   await t.test('1. raising a confirmed order over the limit is refused; lowering, or staying within the limit, is allowed', async () => {

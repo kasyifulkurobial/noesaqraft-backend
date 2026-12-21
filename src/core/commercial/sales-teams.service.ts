@@ -1,14 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, SalesTeam, SalesTeamMember, User } from '@prisma/client';
-import type {
-  CreateSalesTeamDto,
-  SalesTeamDto,
-  SalesTeamMemberDto,
-  UpdateSalesTeamDto,
-} from '@nusa-erp/core-manifest';
+import type { SalesTeamDto } from '@nusa-erp/core-manifest';
+import { lockNames, sameName } from '../../common/unique-name';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, providedFields } from '../audit/audit.service';
 import { assertCompanyUser } from '../modules/company-users';
+import { AMOUNT_MAX, CreateSalesTeamDto, INT_MAX, SALES_TEAM_NAME_MAX, UpdateSalesTeamDto } from './dto/commercial.dto';
 
 export interface CommercialActor {
   tenantId: string;
@@ -48,6 +45,20 @@ function toDto(t: TeamWithRelations): SalesTeamDto {
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
   };
+}
+
+/** The DTO checks these first; they stay here for callers that reach the service without it */
+function assertTeamValues(dto: UpdateSalesTeamDto): void {
+  if (dto.name !== undefined && dto.name.trim().length > SALES_TEAM_NAME_MAX) {
+    throw new BadRequestException(`Sales team name must be at most ${SALES_TEAM_NAME_MAX} characters`);
+  }
+  if (dto.invoicingTarget !== undefined) {
+    const target = Number(dto.invoicingTarget);
+    if (!Number.isFinite(target) || target < 0 || target > AMOUNT_MAX) throw new BadRequestException('Invoicing target must be between 0 and 9,999,999,999,999.99');
+  }
+  if (dto.sequence !== undefined && (!Number.isInteger(dto.sequence) || dto.sequence < 0 || dto.sequence > INT_MAX)) {
+    throw new BadRequestException('Sequence must be a whole number of 0 or more');
+  }
 }
 
 @Injectable()
@@ -136,7 +147,14 @@ export class SalesTeamsService {
     return toDto(row);
   }
 
+  private async assertNameFree(tx: Prisma.TransactionClient, companyId: string, name: string, exceptId?: string) {
+    await lockNames(tx, 'sales-team', companyId);
+    const existing = await tx.salesTeam.findFirst({ where: { companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } });
+    if (existing) throw new ConflictException(`Sales team "${name}" already exists`);
+  }
+
   async create(actor: CommercialActor, dto: CreateSalesTeamDto): Promise<SalesTeamDto> {
+    assertTeamValues(dto);
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Sales team name is required');
 
@@ -150,44 +168,41 @@ export class SalesTeamsService {
       }
     }
 
-    const existing = await this.prisma.salesTeam.findFirst({
-      where: { companyId: actor.companyId, name },
-      select: { id: true },
-    });
-    if (existing) throw new ConflictException(`Sales team "${name}" already exists`);
-
-    const created = await this.prisma.salesTeam.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        name,
-        leaderId: dto.leaderId || null,
-        invoicingTarget: new Prisma.Decimal(dto.invoicingTarget || 0),
-        sequence: dto.sequence ?? 10,
-        isActive: dto.isActive ?? true,
-        assignmentEnabled: dto.assignmentEnabled ?? false,
-        assignmentDomain: dto.assignmentDomain ?? null,
-        assignmentMax: dto.assignmentMax ?? 30,
-        createdById: actor.userId,
-        members: dto.memberIds?.length
-          ? {
-              create: dto.memberIds.map((uid) => ({
-                tenantId: actor.tenantId,
-                companyId: actor.companyId,
-                userId: uid,
-                // The team limit is the monthly limit of each member (members have no screen of their own for it)
-                assignmentMax: dto.assignmentMax ?? 30,
-                createdById: actor.userId,
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        leader: { select: { id: true, fullName: true } },
-        members: {
-          include: { user: { select: { id: true, fullName: true, email: true } } },
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertNameFree(tx, actor.companyId, name);
+      return tx.salesTeam.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          name,
+          leaderId: dto.leaderId || null,
+          invoicingTarget: new Prisma.Decimal(dto.invoicingTarget || 0),
+          sequence: dto.sequence ?? 10,
+          isActive: dto.isActive ?? true,
+          assignmentEnabled: dto.assignmentEnabled ?? false,
+          assignmentDomain: dto.assignmentDomain ?? null,
+          assignmentMax: dto.assignmentMax ?? 30,
+          createdById: actor.userId,
+          members: dto.memberIds?.length
+            ? {
+                create: dto.memberIds.map((uid) => ({
+                  tenantId: actor.tenantId,
+                  companyId: actor.companyId,
+                  userId: uid,
+                  // The team limit is the monthly limit of each member (members have no screen of their own for it)
+                  assignmentMax: dto.assignmentMax ?? 30,
+                  createdById: actor.userId,
+                })),
+              }
+            : undefined,
         },
-      },
+        include: {
+          leader: { select: { id: true, fullName: true } },
+          members: {
+            include: { user: { select: { id: true, fullName: true, email: true } } },
+          },
+        },
+      });
     });
 
     await this.audit.log({
@@ -208,15 +223,7 @@ export class SalesTeamsService {
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
     });
     if (!team) throw new NotFoundException(`Sales team with id ${id} not found`);
-
-    if (dto.name) {
-      const name = dto.name.trim();
-      const existing = await this.prisma.salesTeam.findFirst({
-        where: { companyId: actor.companyId, name, NOT: { id } },
-        select: { id: true },
-      });
-      if (existing) throw new ConflictException(`Sales team "${name}" already exists`);
-    }
+    assertTeamValues(dto);
 
     if (dto.leaderId) {
       await assertCompanyUser(this.prisma, actor.tenantId, actor.companyId, dto.leaderId, 'Leader');
@@ -229,6 +236,7 @@ export class SalesTeamsService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.name) await this.assertNameFree(tx, actor.companyId, dto.name.trim(), id);
       if (dto.memberIds) {
         // Only the members that left are removed and only the new ones are added: the ones that stay keep their own limit
         const wanted = Array.from(new Set(dto.memberIds));

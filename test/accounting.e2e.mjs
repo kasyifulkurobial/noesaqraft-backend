@@ -452,12 +452,15 @@ test('Nusa ERP — Accounting, Ledger, Reconciliation & Bill Matching E2E (Phase
     ok(match, 'evaluate');
     const goodsLine = () => match.data.lines.find((l) => l.productName.startsWith('Barang Akun'));
     const svcLine = () => match.data.lines.find((l) => l.productName.startsWith('Jasa Akun'));
-    assert.equal(goodsLine().classification, 'QUANTITY_MISMATCH', 'billing 10 with only 4 received');
+    assert.equal(goodsLine().classification, 'MATCHED', 'ordered-quantities policy: the bill is compared with the order, not the receipts');
+    await prisma.product.update({ where: { id: ctx.goods }, data: { purchasePolicy: 'RECEIVED' } });
+    match = await api('GET', `/accounting/matching/bills/${ctx.bill}`, A());
+    assert.equal(goodsLine().classification, 'QUANTITY_MISMATCH', 'received-quantities policy: billing 10 with only 4 received');
     assert.equal(goodsLine().receivedQuantity, '4');
     assert.equal(svcLine().classification, 'MATCHED', 'services compare with ordered quantity');
     const blocked = await invoicePost(ctx.bill);
     assert.equal(blocked.status, 400, 'mismatching bill cannot be posted');
-    assert.match(blocked.data.message, /three-way matching/);
+    assert.match(blocked.data.message, /left to invoice|three-way matching/, 'received-quantities policy: invoicing or matching blocks it');
 
     const draft = (await api('GET', `/invoicing/invoices/${ctx.bill}`, A())).data;
     const lines = draft.lines.map((l) => (l.productId === ctx.goods ? { quantity: 4, unitPrice: 510 } : { quantity: Number(l.quantity), unitPrice: Number(l.unitPrice) }));
@@ -491,7 +494,10 @@ test('Nusa ERP — Accounting, Ledger, Reconciliation & Bill Matching E2E (Phase
   await t.test('14. Missing receipt, approval invalidation, tolerances and PO requirement', async () => {
     const po = await api('POST', '/purchase/orders', { ...A(), body: { vendorId: ctx.partner, lines: [{ productId: ctx.goods, quantity: 5, uomId: ctx.pcs, unitPrice: 500 }] } });
     ok(await api('POST', `/purchase/orders/${po.data.id}/confirm`, A()), 'confirm');
+    // A received-quantities product has nothing to bill before a receipt: the draft is made on ordered quantities, then the policy applies
+    await prisma.product.update({ where: { id: ctx.goods }, data: { purchasePolicy: 'ORDERED' } });
     const bill = await api('POST', `/invoicing/integrations/purchase-orders/${po.data.id}/bill`, { ...A(), body: { requestKey: randomUUID() } });
+    await prisma.product.update({ where: { id: ctx.goods }, data: { purchasePolicy: 'RECEIVED' } });
     const id = bill.data.invoice.id;
     let m = await api('GET', `/accounting/matching/bills/${id}`, A());
     assert.equal(m.data.lines[0].classification, 'MISSING_RECEIPT');
@@ -558,6 +564,7 @@ test('Nusa ERP — Accounting, Ledger, Reconciliation & Bill Matching E2E (Phase
   await t.test('17. Disabled module: endpoints blocked and bill matching hook inactive', async () => {
     const po = await api('POST', '/purchase/orders', { ...A(), body: { vendorId: ctx.partner, lines: [{ productId: ctx.goods, quantity: 3, uomId: ctx.pcs, unitPrice: 500 }] } });
     ok(await api('POST', `/purchase/orders/${po.data.id}/confirm`, A()), 'confirm');
+    await prisma.product.update({ where: { id: ctx.goods }, data: { purchasePolicy: 'ORDERED' } });
     const bill = await api('POST', `/invoicing/integrations/purchase-orders/${po.data.id}/bill`, { ...A(), body: { requestKey: randomUUID() } });
     const mods = moduleToggler((method, path) => api(method, path, A()));
     try {

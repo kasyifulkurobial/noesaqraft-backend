@@ -221,7 +221,7 @@ test('Invoicing and Accounting fixes', async (t) => {
     }
   });
 
-  await t.test('Z9. An invoice that deducted a down payment is credited in full, once (the deduction is not handed back per partial credit note)', async () => {
+  await t.test('Z9. A partial credit note of an invoice that deducted a down payment leaves the deduction; the credit note that completes the credit gives it back once', async () => {
     const id = await makeSo([{ productId: ctx.service, quantity: 2, uomId: ctx.pcs, unitPrice: 500000 }]);
     const dp = await api('POST', `/invoicing/integrations/sales-orders/${id}/invoice`, { ...A(), body: { kind: 'DOWN_PAYMENT_FIXED', amount: 300000, requestKey: randomUUID() } });
     ok(dp, 'down payment');
@@ -230,18 +230,19 @@ test('Invoicing and Accounting fixes', async (t) => {
     const final = await orderInvoice(id);
     ok(final, 'final invoice');
     ok(await postInv(final.data.invoice.id), 'post the final invoice');
-    const cn = await api('POST', `/invoicing/invoices/${final.data.invoice.id}/credit-note`, A());
-    ok(cn, 'credit note');
-    ctx.invoices.push(cn.data.invoice.id);
-    const draft = await getInv(cn.data.invoice.id);
-    const edited = await api('PUT', `/invoicing/invoices/${draft.id}`, { ...A(), body: { version: draft.version, lines: [{ quantity: 1, unitPrice: 500000 }, { quantity: 1, unitPrice: 0 }] } });
-    ok(edited, 'credit half of the goods');
-    const partial = await postInv(draft.id);
-    assert.equal(partial.status, 400, `partial credit note: ${JSON.stringify(partial.data)}`);
-    assert.match(JSON.stringify(partial.data), /in full/i);
-    const again = await getInv(draft.id);
-    ok(await api('PUT', `/invoicing/invoices/${draft.id}`, { ...A(), body: { version: again.version, lines: [{ quantity: 2, unitPrice: 500000 }, { quantity: 1, unitPrice: 0 }] } }), 'back to the full quantity');
-    ok(await postInv(draft.id), 'the full credit note posts');
+    const credit = async (quantity) => {
+      const cn = await api('POST', `/invoicing/invoices/${final.data.invoice.id}/credit-note`, A());
+      ok(cn, 'credit note');
+      ctx.invoices.push(cn.data.invoice.id);
+      const draft = await getInv(cn.data.invoice.id);
+      ok(await api('PUT', `/invoicing/invoices/${draft.id}`, { ...A(), body: { version: draft.version, lines: [{ quantity, unitPrice: 500000 }, { quantity: 1, unitPrice: 0 }] } }), `credit ${quantity}`);
+      const posted = await postInv(draft.id);
+      ok(posted, `post the credit note of ${quantity}`);
+      return posted.data;
+    };
+    assert.equal((await credit(1)).totalAmount, '500000.00', 'half of the goods are credited, the deduction stays');
+    assert.equal((await credit(1)).totalAmount, '200000.00', 'the completing credit note gives the deduction back: 500000 - 300000');
+    assert.equal((await api('POST', `/invoicing/invoices/${final.data.invoice.id}/credit-note`, A())).status, 400, 'the invoice is credited in full');
   });
 
   await t.test('Z10. Request keys: `sub-` is reserved and a key cannot answer for another order or kind', async () => {

@@ -30,6 +30,8 @@ export const SALES_SEQUENCE_MAX = 2_000_000_000;
 /** free text (notes, terms, addresses, descriptions) and the search box */
 export const SALES_TEXT_MAX = 10_000;
 export const SALES_SEARCH_MAX = 100;
+export const QUOTATION_VALIDITY_DAYS_MAX = 3650;
+const trimText = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class CreateSalesOrderLineDto {
   /** The line of the order this one edits (a confirmed order is edited line by line, so its documents keep pointing at the lines) */
@@ -43,9 +45,10 @@ export class CreateSalesOrderLineDto {
   @Max(SALES_SEQUENCE_MAX)
   sequence?: number;
 
+  /** REWARD is accepted so a document read from the API can be sent back as it is: the server ignores those lines and keeps its own */
   @IsOptional()
-  @IsIn(['PRODUCT', 'SECTION', 'NOTE'])
-  lineType?: 'PRODUCT' | 'SECTION' | 'NOTE';
+  @IsIn(['PRODUCT', 'SECTION', 'NOTE', 'REWARD'])
+  lineType?: 'PRODUCT' | 'SECTION' | 'NOTE' | 'REWARD';
 
   @IsOptional()
   @IsBoolean()
@@ -433,9 +436,9 @@ export class CreateQuotationTemplateLineDto {
   @IsUUID('all', { message: 'Invalid product ID' })
   productId?: string | null;
 
-  @IsNotEmpty({ message: 'Line description/name is required' })
-  @IsString()
-  @MaxLength(255, { message: 'Name is too long' })
+  @Transform(trimText)
+  @IsString({ message: 'Line description/name is required' })
+  @MaxLength(255, { message: 'Template line description must be at most 255 characters' })
   name: string;
 
   @IsOptional()
@@ -469,14 +472,16 @@ export class CreateQuotationTemplateLineDto {
 }
 
 export class CreateQuotationTemplateDto {
+  @Transform(trimText)
   @IsNotEmpty({ message: 'Template name is required' })
   @IsString()
-  @MaxLength(150, { message: 'Name is too long' })
+  @MaxLength(150, { message: 'Template name must be at most 150 characters' })
   name: string;
 
   @IsOptional()
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: 'Validity must be a whole number of days' })
+  @Min(1, { message: 'Validity must be at least 1 day' })
+  @Max(QUOTATION_VALIDITY_DAYS_MAX, { message: `Validity can be at most ${QUOTATION_VALIDITY_DAYS_MAX} days` })
   validityDays?: number;
 
   @IsOptional()
@@ -509,13 +514,16 @@ export class CreateQuotationTemplateDto {
 
 export class UpdateQuotationTemplateDto {
   @IsOptional()
+  @Transform(trimText)
+  @IsNotEmpty({ message: 'Template name is required' })
   @IsString()
-  @MaxLength(150, { message: 'Name is too long' })
+  @MaxLength(150, { message: 'Template name must be at most 150 characters' })
   name?: string;
 
   @IsOptional()
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: 'Validity must be a whole number of days' })
+  @Min(1, { message: 'Validity must be at least 1 day' })
+  @Max(QUOTATION_VALIDITY_DAYS_MAX, { message: `Validity can be at most ${QUOTATION_VALIDITY_DAYS_MAX} days` })
   validityDays?: number;
 
   @IsOptional()
@@ -614,9 +622,29 @@ export class QueryReportingBreakdownDto extends QuerySalesDashboardDto {
   groupBy?: 'sales' | 'salesperson' | 'product' | 'customer';
 }
 
+/** The date the price lists of a quotation are valid on (the quotation date; today when absent) */
+export class QueryAvailablePriceListsDto {
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid date' })
+  date?: string;
+}
+
 export class ConfirmSalesOrderDto {
   /** Confirm although the order takes the customer over their credit limit: needs the permission sales.credit.override */
   @IsOptional()
   @IsBoolean({ message: 'overrideCreditLimit must be true or false' })
   overrideCreditLimit?: boolean;
+}
+
+export class ApplyPromoCodeDto {
+  @Transform(trimText)
+  @IsString()
+  @IsNotEmpty({ message: 'Enter a promo code' })
+  @MaxLength(50, { message: 'The code must be at most 50 characters' })
+  code!: string;
+}
+
+export class ApplyRewardDto {
+  @IsUUID('all', { message: 'Invalid program ID' })
+  programId!: string;
 }

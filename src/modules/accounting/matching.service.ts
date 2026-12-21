@@ -128,23 +128,25 @@ export class MatchingService implements OnModuleInit {
       } else {
         const isGoods = poLine.productType === 'GOODS' && inventory;
         receivedQty = isGoods ? received.get(poLine.id) ?? ZERO : null;
+        // Only a product billed on received quantities is held to what was received; on ordered quantities the bill is compared with the order (Odoo)
+        const onReceived = isGoods && poLine.purchasePolicy === 'RECEIVED';
         if (bill.partnerId !== po.vendorId) reasons.push('The bill vendor differs from the purchase order vendor');
         if (l.uomId !== poLine.uomId) reasons.push('The bill unit of measure differs from the purchase order unit');
         if (bill.currencyCode !== po.currencyCode) reasons.push('Different currency');
         if (po.status !== 'CONFIRMED') reasons.push(`Pesanan berstatus ${po.status}`);
         if (reasons.length) classification = 'REVIEW_REQUIRED';
-        else if (isGoods && receivedQty!.isZero()) {
+        else if (onReceived && receivedQty!.isZero()) {
           classification = 'MISSING_RECEIPT';
           reasons.push('Nothing has been received for this line yet');
         } else {
-          const cap = isGoods ? receivedQty! : poLine.quantity;
+          const cap = onReceived ? receivedQty! : poLine.quantity;
           const allowed = cap.mul(new Prisma.Decimal(100).add(p.quantityTolerancePercent)).div(100);
           const cumulative = others.add(thisBill.get(poLine.id) ?? ZERO);
           const priceDiff = l.unitPrice.sub(poLine.unitPrice).abs();
           const priceAllowed = poLine.unitPrice.mul(p.priceTolerancePercent).div(100);
           if (cumulative.gt(allowed)) {
             classification = 'QUANTITY_MISMATCH';
-            reasons.push(`Total billed ${q(cumulative)} exceeds ${isGoods ? 'received' : 'ordered'} ${q(cap)} ${poLine.uomName}`);
+            reasons.push(`Total billed ${q(cumulative)} exceeds ${onReceived ? 'received' : 'ordered'} ${q(cap)} ${poLine.uomName}`);
           } else if (priceDiff.gt(priceAllowed) || !l.discountPercent.equals(poLine.discountPercent)) {
             classification = 'PRICE_MISMATCH';
             reasons.push(`Bill price ${l.unitPrice.toFixed(2)} (discount ${l.discountPercent.toFixed(2)}%) differs from the PO price ${poLine.unitPrice.toFixed(2)} (discount ${poLine.discountPercent.toFixed(2)}%)`);

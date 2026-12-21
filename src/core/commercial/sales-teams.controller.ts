@@ -4,7 +4,7 @@ import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
 import { CurrentUser, AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { CommercialActor, SalesTeamsService } from './sales-teams.service';
-import type { CreateSalesTeamDto, UpdateSalesTeamDto } from '@nusa-erp/core-manifest';
+import { CreateSalesTeamDto, UpdateSalesTeamDto } from './dto/commercial.dto';
 
 const actorOf = (u: AuthenticatedRequestUser): CommercialActor => ({
   tenantId: u.tenantId,

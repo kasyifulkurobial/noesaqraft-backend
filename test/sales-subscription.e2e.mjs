@@ -106,7 +106,7 @@ test('Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite', async
     assert.ok(Array.isArray(plans), 'Plans must be an array');
     assert.ok(plans.length >= 3, 'Must have at least default 3 plans seeded');
     const monthly = plans.find((p) => p.billingPeriodUnit === 'MONTH' && p.billingPeriodValue === 1);
-    assert.ok(monthly, 'Bulanan plan must exist');
+    assert.ok(monthly, 'Monthly plan must exist');
   });
 
   await t.test('4. Create custom subscription plan', async () => {
@@ -244,16 +244,25 @@ test('Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite', async
     assert.ok(refreshed.nextInvoiceDate, 'Next invoice date must be updated');
   });
 
-  await t.test('9b. Every period is billed in full, once; the date moves once per period', async () => {
+  await t.test('9b. Every period is billed in full, once; the date moves once per period; Invoice Now is refused when nothing is due', async () => {
+    const call = (method = 'POST') => fetch(`${BASE_URL}/sales/subscriptions/${createdSubOrder.id}/generate-invoice`, { method, headers: adminHeaders });
     const generate = async () => {
-      const r = await fetch(`${BASE_URL}/sales/subscriptions/${createdSubOrder.id}/generate-invoice`, { method: 'POST', headers: adminHeaders });
+      const r = await call();
       assert.ok(r.status === 200 || r.status === 201, `generate: HTTP ${r.status}`);
       return r.json();
     };
     const dateOf = async () => (await prisma.salesOrder.findUniqueOrThrow({ where: { id: createdSubOrder.id } })).nextInvoiceDate;
+    let dueDays = 0;
+    const makeDue = () => prisma.salesOrder.update({ where: { id: createdSubOrder.id }, data: { nextInvoiceDate: new Date(Date.now() - 86400000 * ++dueDays) } });
     const first = await prisma.invoice.findFirstOrThrow({ where: { id: createdInvoiceIds[0] }, include: { lines: true } });
 
+    // The current period is already billed: a repeated click creates nothing
+    const repeat = await call();
+    assert.equal(repeat.status, 409, 'a second Invoice Now in the same period');
+    assert.equal(await prisma.invoice.count({ where: { salesOrderId: createdSubOrder.id } }), 1);
+
     // Period 2: a new invoice for the whole order again (the ordered quantity was already billed in period 1)
+    await makeDue();
     const p2Start = await dateOf();
     const second = await generate();
     createdInvoiceIds.push(second.invoice.id);
@@ -267,19 +276,23 @@ test('Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite', async
     assert.ok(p3Start > p2Start, 'the date moved on');
 
     // An invoice left in draft does not stand in for the next period
+    await makeDue();
     const third = await generate();
     createdInvoiceIds.push(third.invoice.id);
     assert.notEqual(third.invoice.id, second.invoice.id, 'period 3 has its own invoice even though period 2 is still a draft');
-    const p4Start = await dateOf();
 
-    // Two clicks at once on the same period: one invoice, and the date moves once
-    const [a, b] = await Promise.all([generate(), generate()]);
-    createdInvoiceIds.push(a.invoice.id, b.invoice.id);
-    assert.equal(a.invoice.id, b.invoice.id, 'the same period yields the same invoice');
+    // Two clicks at once on a due period: one invoice, the other is refused, and the date moves once
+    await makeDue();
+    const p4Start = await dateOf();
+    const [a, b] = await Promise.all([call(), call()]);
+    const statuses = [a.status, b.status].sort();
+    assert.ok(statuses[0] < 300 && statuses[1] === 409, `one wins, one is refused: ${statuses}`);
+    const winner = await (a.status < 300 ? a : b).json();
+    createdInvoiceIds.push(winner.invoice.id);
     const after = await dateOf();
-    assert.ok(after > p4Start, 'moved');
     const months = (d1, d2) => (d2.getUTCFullYear() - d1.getUTCFullYear()) * 12 + d2.getUTCMonth() - d1.getUTCMonth();
     assert.equal(months(p4Start, after), 2, 'exactly one period (the plan is every 2 months)');
+    assert.equal(await prisma.invoice.count({ where: { salesOrderId: createdSubOrder.id } }), 4, 'one invoice per period');
     assert.equal(
       (await prisma.salesOrder.findUniqueOrThrow({ where: { id: createdSubOrder.id } })).invoiceStatus,
       'TO_INVOICE',

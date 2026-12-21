@@ -10,12 +10,13 @@ import { AuditModule } from '../../core/audit/audit.module.js';
 import { ContactsModule } from '../contacts/contacts.module.js';
 import { ProductsModule } from '../products/products.module.js';
 import { PdfService } from '../../common/pdf/pdf.service.js';
+import { MailService } from '../../common/mail/mail.service.js';
 
 @Module({
   imports: [CompaniesModule, TaxesModule, PrismaModule, AuditModule, ContactsModule, ProductsModule],
   controllers: [PurchaseController],
   providers: [PurchaseService,
-    PurchaseReferenceGuardService, PurchaseRepository, PdfService],
+    PurchaseReferenceGuardService, PurchaseRepository, PdfService, MailService],
   exports: [PurchaseService, PurchaseRepository],
 })
 export class PurchaseModule {}

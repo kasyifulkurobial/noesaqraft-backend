@@ -93,7 +93,7 @@ export function verifyLicenseArtifact(input: string, registry: TrustRegistry): V
   const signature = Buffer.from(s, 'base64url');
   const valid = signature.length === 64 && verifySignature(null, Buffer.from(`${h}.${p}`, 'ascii'), key.publicKey, signature);
   if (!valid) {
-    throw new LicenseVerificationError('LICENSE_BAD_SIGNATURE', 'The license digital signature is invalid. The file was modified or was not issued by Nusa ERP.');
+    throw new LicenseVerificationError('LICENSE_BAD_SIGNATURE', 'The license digital signature is invalid. The file was modified or was not issued by Noesa Craft.');
   }
 
   const result = validateLicensePayload(decodeJson(p, 'isi'));

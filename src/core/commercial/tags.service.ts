@@ -1,9 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Tag } from '@prisma/client';
-import type { CreateTagDto, TagDto, UpdateTagDto } from '@nusa-erp/core-manifest';
+import { Prisma, Tag } from '@prisma/client';
+import type { TagDto } from '@nusa-erp/core-manifest';
+import { lockNames, sameName } from '../../common/unique-name';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CommercialActor } from './sales-teams.service';
+import { CreateTagDto, HEX_COLOR, TAG_NAME_MAX, UpdateTagDto } from './dto/commercial.dto';
 
 function toDto(t: Tag): TagDto {
   return {
@@ -14,6 +16,16 @@ function toDto(t: Tag): TagDto {
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
   };
+}
+
+/** The DTO checks these first; they stay here for callers that reach the service without it */
+function assertTagValues(dto: UpdateTagDto): void {
+  if (dto.name !== undefined && dto.name.trim().length > TAG_NAME_MAX) {
+    throw new BadRequestException(`Tag name must be at most ${TAG_NAME_MAX} characters`);
+  }
+  if (dto.colorHex != null && !HEX_COLOR.test(dto.colorHex.trim())) {
+    throw new BadRequestException('Color must be a hex code like #1664C0');
+  }
 }
 
 @Injectable()
@@ -31,23 +43,27 @@ export class TagsService {
     return rows.map(toDto);
   }
 
+  private async assertNameFree(tx: Prisma.TransactionClient, companyId: string, name: string, exceptId?: string) {
+    await lockNames(tx, 'tag', companyId);
+    const existing = await tx.tag.findFirst({ where: { companyId, name: sameName(name), ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } });
+    if (existing) throw new ConflictException(`Tag "${name}" already exists`);
+  }
+
   async create(actor: CommercialActor, dto: CreateTagDto): Promise<TagDto> {
+    assertTagValues(dto);
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Tag name is required');
 
-    const existing = await this.prisma.tag.findFirst({
-      where: { companyId: actor.companyId, name },
-      select: { id: true },
-    });
-    if (existing) throw new ConflictException(`Tag "${name}" already exists`);
-
-    const created = await this.prisma.tag.create({
-      data: {
-        tenantId: actor.tenantId,
-        companyId: actor.companyId,
-        name,
-        colorHex: dto.colorHex?.trim() || null,
-      },
+    const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertNameFree(tx, actor.companyId, name);
+      return tx.tag.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          name,
+          colorHex: dto.colorHex?.trim() || null,
+        },
+      });
     });
 
     return toDto(created);
@@ -58,22 +74,17 @@ export class TagsService {
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
     });
     if (!tag) throw new NotFoundException(`Tag with id ${id} not found`);
+    assertTagValues(dto);
 
-    if (dto.name) {
-      const name = dto.name.trim();
-      const existing = await this.prisma.tag.findFirst({
-        where: { companyId: actor.companyId, name, NOT: { id } },
-        select: { id: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.name) await this.assertNameFree(tx, actor.companyId, dto.name.trim(), id);
+      return tx.tag.update({
+        where: { id },
+        data: {
+          ...(dto.name ? { name: dto.name.trim() } : {}),
+          ...(dto.colorHex !== undefined ? { colorHex: dto.colorHex?.trim() || null } : {}),
+        },
       });
-      if (existing) throw new ConflictException(`Tag "${name}" already exists`);
-    }
-
-    const updated = await this.prisma.tag.update({
-      where: { id },
-      data: {
-        ...(dto.name ? { name: dto.name.trim() } : {}),
-        ...(dto.colorHex !== undefined ? { colorHex: dto.colorHex?.trim() || null } : {}),
-      },
     });
 
     return toDto(updated);

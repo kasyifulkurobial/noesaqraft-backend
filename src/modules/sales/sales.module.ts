@@ -17,6 +17,8 @@ import { QuotationTemplatesController } from './quotation-templates.controller';
 import { QuotationTemplatesService } from './quotation-templates.service';
 import { SubscriptionsController } from './subscriptions.controller';
 import { SubscriptionsService } from './subscriptions.service';
+import { LoyaltyProgramsService } from './loyalty-programs.service';
+import { SalesRewardsService } from './sales-rewards.service';
 
 @Module({
   imports: [
@@ -41,6 +43,8 @@ import { SubscriptionsService } from './subscriptions.service';
     MailService,
     QuotationTemplatesService,
     SubscriptionsService,
+    LoyaltyProgramsService,
+    SalesRewardsService,
   ],
   exports: [
     SalesService,

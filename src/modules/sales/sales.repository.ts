@@ -5,7 +5,9 @@ import { Prisma } from '@prisma/client';
 import { resolveOrderBy } from '../../common/sorting';
 import { SALES_SORT } from './sales-sort';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { OrderFulfilmentService, SalesLineQuantities } from '../../core/events/order-fulfilment.service';
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
+import { programDateIso } from '../../common/loyalty-program-days';
 import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import {
   SalesOrderListItemDto,
@@ -14,12 +16,22 @@ import {
   PaginatedSalesOrdersResponse,
   SalesDashboardMetricsDto,
   SalesOrderStatus,
+  SalesOrderDeliveryStatus,
 } from '@nusa-erp/core-manifest';
 import { QuerySalesOrderDto } from './dto/sales.dto';
 
+/** Documents per status of a filtered list: `GET /sales/quotations/status-counts` and `/sales/orders/status-counts` */
+export interface SalesOrderStatusCountsDto {
+  total: number;
+  counts: Record<SalesOrderStatus, number>;
+}
+
 @Injectable()
 export class SalesRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fulfilment: OrderFulfilmentService,
+  ) {}
 
   /**
    * Concurrency-safe atomic document numbering generator.
@@ -118,29 +130,17 @@ export class SalesRepository {
     });
 
     if (!order) return null;
-    return this.mapToDetailDto(order);
+    // What was delivered, returned and invoiced comes from the modules that own those documents, through the core registry
+    const quantities = await this.fulfilment.salesQuantities(this.prisma, {
+      tenantId,
+      lineIds: order.lines.filter((l) => l.lineType === 'PRODUCT').map((l) => l.id),
+    });
+    return this.mapToDetailDto(order, quantities);
   }
 
-  async findMany(
-    tenantId: string,
-    companyId: string,
-    query: QuerySalesOrderDto,
-    statusesAllowed?: SalesOrderStatus[],
-  ): Promise<PaginatedSalesOrdersResponse> {
-    const {
-      status,
-      customerId,
-      opportunityId,
-      salespersonId,
-      teamId,
-      search,
-      startDate,
-      endDate,
-      page = 1,
-      limit = 20,
-      sortBy = 'createdAt',
-      sortOrder = 'desc',
-    } = query;
+  /** The filters of the quotation and order lists, so the rows, their count and the counts per status all describe the same set */
+  private listWhere(tenantId: string, companyId: string, query: QuerySalesOrderDto, statusesAllowed?: SalesOrderStatus[]): Prisma.SalesOrderWhereInput {
+    const { status, customerId, opportunityId, salespersonId, teamId, search, startDate, endDate } = query;
 
     const where: Prisma.SalesOrderWhereInput = {
       tenantId,
@@ -193,6 +193,29 @@ export class SalesRepository {
         { sourceDocument: { contains: q, mode: 'insensitive' } },
       ];
     }
+    return where;
+  }
+
+  /**
+   * How many documents of the filtered set sit in each status (all pages, the status filter itself left out so every column of the
+   * Kanban shows its own count). Statuses outside the list the screen belongs to are 0.
+   */
+  async statusCounts(tenantId: string, companyId: string, query: QuerySalesOrderDto, statusesAllowed: SalesOrderStatus[]): Promise<SalesOrderStatusCountsDto> {
+    const { status: _ignored, ...filters } = query;
+    const rows = await this.prisma.salesOrder.groupBy({ by: ['status'], where: this.listWhere(tenantId, companyId, filters, statusesAllowed), _count: { _all: true } });
+    const counts: SalesOrderStatusCountsDto['counts'] = { DRAFT: 0, SENT: 0, CONFIRMED: 0, CANCELLED: 0 };
+    for (const r of rows) counts[r.status as SalesOrderStatus] = r._count._all;
+    return { total: Object.values(counts).reduce((a, b) => a + b, 0), counts };
+  }
+
+  async findMany(
+    tenantId: string,
+    companyId: string,
+    query: QuerySalesOrderDto,
+    statusesAllowed?: SalesOrderStatus[],
+  ): Promise<PaginatedSalesOrdersResponse> {
+    const { page = 1, limit = 20, sortBy = 'createdAt', sortOrder = 'desc' } = query;
+    const where = this.listWhere(tenantId, companyId, query, statusesAllowed);
 
     const skip = (page - 1) * limit;
 
@@ -387,7 +410,7 @@ export class SalesRepository {
     };
   }
 
-  private mapToDetailDto(order: any): SalesOrderDetailDto {
+  private mapToDetailDto(order: any, quantities: Map<string, SalesLineQuantities>): SalesOrderDetailDto {
     const lines: SalesOrderLineDto[] = (order.lines || []).map((l: any) => ({
       id: l.id,
       salesOrderId: l.salesOrderId,
@@ -409,6 +432,8 @@ export class SalesRepository {
       costPrice: l.costPrice != null ? Number(l.costPrice).toFixed(2) : '0.00',
       margin: l.margin != null ? Number(l.margin).toFixed(2) : '0.00',
       marginPercent: l.marginPercent != null ? Number(l.marginPercent).toFixed(2) : '0.00',
+      ...(l.lineType === 'PRODUCT' ? lineQuantitiesDto(quantities.get(l.id)) : {}),
+      ...(l.lineType === 'REWARD' ? { loyaltyProgramId: l.loyaltyProgramId } : {}),
       ...taxedLineDto(l),
       analyticDistribution: readDistribution(l.analyticDistribution),
       createdAt: l.createdAt.toISOString(),
@@ -443,6 +468,7 @@ export class SalesRepository {
       })),
       status: order.status as SalesOrderStatus,
       invoiceStatus: (order.invoiceStatus || 'NOTHING') as any,
+      deliveryStatus: deliveryStatusOf(order.status, order.lines || [], quantities),
       isLocked: Boolean(order.isLocked),
       lockedAt: order.lockedAt ? order.lockedAt.toISOString() : null,
       lockedById: order.lockedById || null,
@@ -531,7 +557,7 @@ export class SalesRepository {
     };
 
     if (query.hasOrdersOnly) {
-      where.salesOrders = { some: { tenantId, companyId } };
+      where.salesOrders = { some: { tenantId, companyId, status: { not: 'CANCELLED' } } };
     }
 
     if (query.search) {
@@ -556,6 +582,7 @@ export class SalesRepository {
               id: true,
               status: true,
               totalAmount: true,
+              taxTotal: true,
               quotationDate: true,
               createdAt: true,
             },
@@ -568,11 +595,17 @@ export class SalesRepository {
       const orders = c.salesOrders || [];
       const quotations = orders.filter((o) => o.status === 'DRAFT' || o.status === 'SENT');
       const confirmedOrders = orders.filter((o) => o.status === 'CONFIRMED');
-      const totalSpent = confirmedOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+      // Turnover excludes PPN, like the reports
+      const totalSpent = Number(
+        confirmedOrders
+          .reduce((sum, o) => sum.add(o.totalAmount ?? 0).sub(o.taxTotal ?? 0), new Prisma.Decimal(0))
+          .toFixed(2),
+      );
 
       let lastOrderDate: string | null = null;
-      if (orders.length > 0) {
-        const sorted = [...orders].sort(
+      const liveOrders = orders.filter((o) => o.status !== 'CANCELLED');
+      if (liveOrders.length > 0) {
+        const sorted = [...liveOrders].sort(
           (a, b) => new Date(b.quotationDate || b.createdAt).getTime() - new Date(a.quotationDate || a.createdAt).getTime(),
         );
         lastOrderDate = (sorted[0].quotationDate || sorted[0].createdAt).toISOString();
@@ -804,49 +837,36 @@ export class SalesRepository {
       ...p,
       rewardValue: Number(p.rewardValue),
       minPurchase: Number(p.minPurchase),
+      startDate: programDateIso(p.startDate),
+      endDate: programDateIso(p.endDate),
     }));
   }
-
-  async createLoyaltyProgram(
-    tenantId: string,
-    companyId: string,
-    data: {
-      name: string;
-      programType: any;
-      rewardType: any;
-      rewardValue: number;
-      minPurchase: number;
-      promoCode?: string;
-      isActive?: boolean;
-      startDate?: string;
-      endDate?: string;
-    },
-  ) {
-    return this.prisma.loyaltyProgram.create({
-      data: {
-        tenantId,
-        companyId,
-        name: data.name,
-        programType: data.programType,
-        rewardType: data.rewardType,
-        rewardValue: new Prisma.Decimal(data.rewardValue),
-        minPurchase: new Prisma.Decimal(data.minPurchase),
-        promoCode: data.promoCode?.trim() || null,
-        isActive: data.isActive !== undefined ? data.isActive : true,
-        startDate: data.startDate ? new Date(data.startDate) : null,
-        endDate: data.endDate ? new Date(data.endDate) : null,
-      },
-    });
-  }
-
-  async deleteLoyaltyProgram(tenantId: string, companyId: string, id: string) {
-    return this.prisma.loyaltyProgram.deleteMany({
-      where: { id, tenantId, companyId },
-    });
-  }
-
 }
 
 function untaxedSum(sum: { totalAmount: Prisma.Decimal | null; taxTotal: Prisma.Decimal | null }): string {
   return (sum.totalAmount ?? new Prisma.Decimal(0)).sub(sum.taxTotal ?? new Prisma.Decimal(0)).toFixed(2);
+}
+
+const QTY_ZERO = '0.0000';
+
+function lineQuantitiesDto(q: SalesLineQuantities | undefined) {
+  return {
+    deliveredQuantity: q?.delivered ? q.delivered.toFixed(4) : QTY_ZERO,
+    invoicedQuantity: q ? q.invoiced.toFixed(4) : QTY_ZERO,
+    returnedQuantity: q?.returned ? q.returned.toFixed(4) : null,
+  };
+}
+
+/** Odoo delivery_status: only a confirmed order has something to deliver, and only through its stocked, non-optional product lines */
+function deliveryStatusOf(
+  status: string,
+  lines: Array<{ id: string; lineType: string; isOptional: boolean; quantity: Prisma.Decimal }>,
+  quantities: Map<string, SalesLineQuantities>,
+): SalesOrderDeliveryStatus {
+  if (status !== 'CONFIRMED') return 'NOTHING_TO_DELIVER';
+  const stocked = lines.filter((l) => l.lineType === 'PRODUCT' && !l.isOptional && quantities.get(l.id)?.delivered != null);
+  if (stocked.length === 0) return 'NOTHING_TO_DELIVER';
+  const delivered = (l: { id: string }) => quantities.get(l.id)!.delivered!;
+  if (stocked.every((l) => delivered(l).lte(0))) return 'TO_DELIVER';
+  return stocked.every((l) => delivered(l).gte(l.quantity)) ? 'FULLY_DELIVERED' : 'PARTIALLY_DELIVERED';
 }

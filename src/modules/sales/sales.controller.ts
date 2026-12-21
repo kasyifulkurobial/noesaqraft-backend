@@ -17,6 +17,8 @@ import {
 import type { Response } from 'express';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { SalesService } from './sales.service';
+import { LoyaltyProgramsService } from './loyalty-programs.service';
+import { SalesRewardsService } from './sales-rewards.service';
 import {
   CreateSalesOrderDto,
   UpdateSalesOrderDto,
@@ -27,6 +29,9 @@ import {
   QueryReportingBreakdownDto,
   QuerySalesDashboardDto,
   ConfirmSalesOrderDto,
+  QueryAvailablePriceListsDto,
+  ApplyPromoCodeDto,
+  ApplyRewardDto,
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -36,7 +41,11 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 @Controller('sales')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class SalesController {
-  constructor(private readonly salesService: SalesService) {}
+  constructor(
+    private readonly salesService: SalesService,
+    private readonly loyaltyPrograms: LoyaltyProgramsService,
+    private readonly rewards: SalesRewardsService,
+  ) {}
 
   private getActiveCompanyId(user: any): string {
     const companyId = user?.activeCompanyId || user?.companyId;
@@ -75,6 +84,19 @@ export class SalesController {
   // ORDERS
   // -------------------------------------------------------------
 
+  /** Documents per status for the whole filtered set (not just the loaded page); `status` itself is ignored so every column has a count */
+  @Get('quotations/status-counts')
+  @RequirePermissions('sales.read')
+  async quotationStatusCounts(@CurrentUser() user: TenantContext, @Query() query: QuerySalesOrderDto) {
+    return this.salesService.quotationStatusCounts(user.tenantId, this.getActiveCompanyId(user), query);
+  }
+
+  @Get('orders/status-counts')
+  @RequirePermissions('sales.read')
+  async orderStatusCounts(@CurrentUser() user: TenantContext, @Query() query: QuerySalesOrderDto) {
+    return this.salesService.orderStatusCounts(user.tenantId, this.getActiveCompanyId(user), query);
+  }
+
   @Get('orders')
   @RequirePermissions('sales.read')
   async findOrders(
@@ -99,6 +121,17 @@ export class SalesController {
       page: Math.max(1, parseInt(query.page ?? '1', 10) || 1),
       limit: Math.min(100, Math.max(1, parseInt(query.limit ?? '20', 10) || 20)),
     });
+  }
+
+  /** Price lists a quotation can use on a date: active and within their dates (the Pricelist dropdown of the quotation form) */
+  @Get('price-lists')
+  @RequirePermissions('sales.read')
+  async findAvailablePriceLists(
+    @CurrentUser() user: TenantContext,
+    @Query() query: QueryAvailablePriceListsDto,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.salesService.findAvailablePriceLists(user.tenantId, companyId, query.date);
   }
 
   @Get('orders/upselling')
@@ -133,7 +166,28 @@ export class SalesController {
     @Body() dto: CreateLoyaltyProgramDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.salesService.createLoyaltyProgram(user.tenantId, companyId, user.userId, dto);
+    return this.loyaltyPrograms.create(user.tenantId, companyId, user.userId, dto);
+  }
+
+  @Get('loyalty-programs/:id')
+  @RequirePermissions('sales.read')
+  async getLoyaltyProgram(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.loyaltyPrograms.get(user.tenantId, companyId, id);
+  }
+
+  @Patch('loyalty-programs/:id')
+  @RequirePermissions('sales.manage', 'pos.config.manage')
+  async updateLoyaltyProgram(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: CreateLoyaltyProgramDto,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.loyaltyPrograms.update(user.tenantId, companyId, user.userId, id, dto);
   }
 
   @Delete('loyalty-programs/:id')
@@ -213,6 +267,67 @@ export class SalesController {
       id,
       dto,
     );
+  }
+
+  // Discount & Loyalty on an order: a reward is only added when someone picks it (a code, or a promotion from the list)
+  @Get('orders/:id/eligible-programs')
+  @RequirePermissions('sales.read')
+  async eligiblePrograms(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.rewards.eligiblePrograms({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id);
+  }
+
+  @Post('orders/:id/promo-code')
+  @RequirePermissions('sales.update')
+  async applyPromoCode(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ApplyPromoCodeDto,
+  ) {
+    return this.rewards.applyCode({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, dto.code);
+  }
+
+  @Post('orders/:id/rewards')
+  @RequirePermissions('sales.update')
+  async applyReward(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ApplyRewardDto,
+  ) {
+    return this.rewards.applyProgram({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, dto.programId);
+  }
+
+  @Delete('orders/:id/rewards/:lineId')
+  @RequirePermissions('sales.update')
+  async removeReward(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('lineId', new ParseUUIDPipe()) lineId: string,
+  ) {
+    return this.rewards.removeReward({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, lineId);
+  }
+
+  @Post('orders/:id/duplicate')
+  @RequirePermissions('sales.create')
+  async duplicateOrder(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.salesService.duplicateOrder(user.tenantId, companyId, user.userId, id);
+  }
+
+  // Erasing a document is as final as cancelling it: it needs the same permission (there is no separate delete permission)
+  @Delete('orders/:id')
+  @RequirePermissions('sales.cancel')
+  async deleteOrder(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.salesService.deleteOrder(user.tenantId, companyId, user.userId, id);
   }
 
   @Post('orders/:id/mark-sent')

@@ -11,6 +11,7 @@ import { PrismaService } from '../../core/prisma/prisma.service.js';
 import { OrderLineChange, PostingHooksService } from '../../core/events/posting-hooks.service';
 import { PurchaseRepository } from './purchase.repository.js';
 import { PdfService } from '../../common/pdf/pdf.service.js';
+import { MailService } from '../../common/mail/mail.service.js';
 import { CompanyProfileService } from '../../core/companies/company-profile.service.js';
 import { TaxesService } from '../../core/taxes/taxes.service';
 import { documentTotals, taxFieldsOf, taxRuleOfLine, taxedLine, taxedLineAmounts, withholdingRuleOfLine } from '../../core/taxes/tax-amounts';
@@ -37,6 +38,7 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { randomUUID } from 'node:crypto';
 import { assertValidityRange, currencyOf, documentDateOf } from './purchase-input';
+import type { SendPurchaseOrderEmailDto } from './dto/purchase.dto.js';
 
 /** Money columns are Decimal(15,2): the largest amount they hold, plus one cent */
 const MONEY_LIMIT = new Prisma.Decimal('10000000000000');
@@ -55,6 +57,26 @@ function totalsOf(lines: Parameters<typeof documentTotals>[0]) {
 }
 
 
+const idDate = (d: Date | string) => new Date(d).toLocaleDateString('id-ID', { year: 'numeric', month: 'long', day: 'numeric' });
+
+/** The standard mail to a vendor (Indonesian, like the printed documents): an RFQ asks for a quotation, a confirmed order for its confirmation */
+function orderEmailBody(order: PurchaseOrderDetailDto, isRfq: boolean, companyName: string): string {
+  const total = new Intl.NumberFormat('id-ID', { style: 'currency', currency: order.currencyCode || 'IDR', maximumFractionDigits: 0 }).format(Number(order.totalAmount) || 0);
+  const details = [
+    `- No. Dokumen: ${order.documentNumber}`,
+    `- Tanggal: ${idDate(order.orderDate)}`,
+    ...(order.expectedArrivalDate ? [`- Perkiraan Tanggal Tiba: ${idDate(order.expectedArrivalDate)}`] : []),
+    `- Total Nilai: ${total}`,
+  ].join('\n');
+  const intro = isRfq
+    ? 'Dengan hormat, kami mengajukan permintaan penawaran harga (RFQ) dengan rincian berikut. Dokumen lengkap terlampir.'
+    : 'Dengan hormat, kami menyampaikan pesanan pembelian (Purchase Order) dengan rincian berikut. Dokumen lengkap terlampir.';
+  const request = isRfq
+    ? 'Mohon kirimkan penawaran harga terbaik Anda beserta waktu pengiriman.'
+    : 'Mohon konfirmasi penerimaan pesanan ini beserta jadwal pengiriman.';
+  return `Yth. Bapak/Ibu ${order.vendorNameSnapshot},\n\n${intro}\n${details}\n\n${request}\n\nSalam hormat,\n${companyName}`;
+}
+
 @Injectable()
 export class PurchaseService {
   constructor(
@@ -66,6 +88,7 @@ export class PurchaseService {
     private readonly taxes: TaxesService,
     private readonly hooks: PostingHooksService,
     private readonly audit: AuditService,
+    private readonly mail: MailService,
   ) {}
 
   /** Audit trail of the purchase documents and of the settings that gate them (who confirmed, who approved, who changed the threshold). */
@@ -1395,6 +1418,53 @@ export class PurchaseService {
       notes: order.notes,
       termsAndConditions: order.termsAndConditions,
     });
+  }
+
+  // -------------------------------------------------------------
+  // EMAIL (Odoo "Send by Email": RFQ before confirmation, purchase order after)
+  // -------------------------------------------------------------
+
+  async sendOrderEmail(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    id: string,
+    dto: SendPurchaseOrderEmailDto,
+  ): Promise<{ success: true; mailLogId: string; recipientEmail: string; sentAt: string; order: PurchaseOrderDetailDto }> {
+    const order = await this.purchaseRepository.findById(tenantId, companyId, id);
+    if (!order) throw new NotFoundException('Purchase order not found');
+    if (order.status === 'CANCELLED') throw new BadRequestException('A cancelled order cannot be sent to the vendor');
+
+    const isRfq = order.status === 'DRAFT' || order.status === 'RFQ_SENT' || order.status === 'TO_APPROVE';
+    const vendor = await this.prisma.contact.findFirst({ where: { id: order.vendorId, tenantId, companyId }, select: { email: true } });
+    const recipientEmail = dto.recipientEmail?.trim() || vendor?.email?.trim() || order.vendorEmailSnapshot?.trim();
+    if (!recipientEmail) throw new BadRequestException('The vendor has no email address. Enter a recipient or add an email to the vendor');
+
+    const header = await this.companyProfile.documentHeader(tenantId, companyId);
+    const attachment = dto.attachPdf === false
+      ? null
+      : { buffer: await this.generateOrderPdf(tenantId, companyId, id, isRfq ? 'rfq' : 'po'), filename: `${order.documentNumber.replace(/\//g, '-')}.pdf` };
+
+    const sent = await this.mail.sendDocumentEmail(
+      { tenantId, companyId, userId },
+      {
+        recipientEmail,
+        recipientName: dto.recipientName?.trim() || order.vendorNameSnapshot,
+        subject: dto.subject?.trim() || `${isRfq ? 'Request for Quotation' : 'Purchase Order'} ${order.documentNumber}`,
+        bodyText: dto.bodyText?.trim() || orderEmailBody(order, isRfq, header.name),
+        documentType: 'PURCHASE_ORDER',
+        documentId: id,
+        documentNumber: order.documentNumber,
+        attachment,
+      },
+    );
+
+    // Conditional on DRAFT: the PDF and the mail took time, and an RFQ confirmed meanwhile must not go back to sent
+    if (order.status === 'DRAFT') await this.purchaseRepository.transition(tenantId, companyId, id, ['DRAFT'], 'RFQ_SENT', { updatedById: userId });
+    await this.trace(tenantId, companyId, userId, 'purchase.order.emailed', 'PurchaseOrder', id, { documentNumber: order.documentNumber, recipientEmail });
+
+    const updated = await this.purchaseRepository.findById(tenantId, companyId, id);
+    return { success: true, mailLogId: sent.id, recipientEmail, sentAt: sent.sentAt, order: updated! };
   }
 
   // -------------------------------------------------------------

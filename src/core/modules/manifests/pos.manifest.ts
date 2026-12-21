@@ -9,7 +9,7 @@ export const posManifest: ModuleManifest = {
   summary: 'Store register: register sessions, cart, manual cash/transfer/QRIS payments, receipts and refunds',
   description:
     'Direct retail sales at the register. Stock is reduced through Inventory and sales are posted through the Accounting ledger. Transfer and QRIS payments are confirmed manually by the cashier; there is no payment gateway. A receipt is not a Faktur Pajak.',
-  author: 'Nusa ERP Retail Team',
+  author: 'Noesa Craft Retail Team',
   edition: 'community',
   category: 'sales',
   sequence: 80,

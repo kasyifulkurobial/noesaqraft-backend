@@ -2,6 +2,7 @@ import { Injectable, OnApplicationBootstrap, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordUtil } from '../auth/utils/password.util';
+import { renameLegacySubscriptionDefaults } from '../../common/subscription-defaults';
 import { CORE_PERMISSIONS } from '@nusa-erp/core-manifest';
 import { inventoryManifest } from '../modules/manifests/inventory.manifest';
 import { invoicingManifest } from '../modules/manifests/invoicing.manifest';
@@ -1183,7 +1184,7 @@ export class BootstrapService implements OnApplicationBootstrap {
           tenantId,
           companyId: hqCompany.id,
           recordType: 'OPPORTUNITY',
-          title: 'Kontrak Implementasi Nusa ERP Modul Penjualan & Pengadaan',
+          title: 'Kontrak Implementasi Noesa Craft Modul Penjualan & Pengadaan',
           contactId: majuBersamaContact?.id || null,
           contactName: majuBersamaContact?.name || 'PT Maju Bersama',
           email: 'kontak@majubersama.id',
@@ -1509,6 +1510,9 @@ export class BootstrapService implements OnApplicationBootstrap {
         this.logger.log('Sample Sales quotations and orders seeded successfully.');
       }
     }
+
+    const renamed = await renameLegacySubscriptionDefaults(this.prisma);
+    if (renamed > 0) this.logger.log(`Renamed ${renamed} Indonesian default subscription plan/close reason rows to English.`);
 
     this.logger.log('Development bootstrap ready: admin@nusa.erp, staff@nusa.erp, core modules, contacts, products, CRM, and Sales seeded successfully.');
   }

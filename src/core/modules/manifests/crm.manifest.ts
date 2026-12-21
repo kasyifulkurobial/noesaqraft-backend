@@ -6,7 +6,7 @@ export const crmManifest: ModuleManifest = {
   version: '1.0.0',
   summary: 'Lead pipeline, sales funnel and customer interaction log',
   description: 'Track opportunities from lead to closed deal, with sales activity tracking.',
-  author: 'Nusa ERP Commercial Team',
+  author: 'Noesa Craft Commercial Team',
   edition: 'community',
   category: 'sales',
   sequence: 20,

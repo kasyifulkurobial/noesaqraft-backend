@@ -17,14 +17,15 @@ const api = async (path, { method = 'GET', token, body } = {}) => {
 };
 
 test('Sales race and limits', async (t) => {
-  let token, customerId, uomId;
-  const mk = (line = {}) => api('/sales/orders', { method: 'POST', token, body: { customerId, lines: [{ lineType: 'PRODUCT', productNameSnapshot: 'race-limits', uomId, quantity: 1, unitPrice: 100, ...line }] } });
+  let token, customerId, uomId, productId;
+  const mk = (line = {}) => api('/sales/orders', { method: 'POST', token, body: { customerId, lines: [{ lineType: 'PRODUCT', productId, uomId, quantity: 1, unitPrice: 100, ...line }] } });
 
   await t.test('setup', async () => {
     token = (await api('/auth/login', { method: 'POST', body: { email: 'admin@nusa.erp', password: 'Admin123!' } })).data.token;
     customerId = (await api('/contacts?limit=5', { token })).data.data[0].id;
     const u = (await api('/uom', { token })).data;
     uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    productId = (await api('/products', { method: 'POST', token: token, body: { name: `race ${Date.now()}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
   });
 
   await t.test('too-large numbers are refused with 400, not 500', async () => {
@@ -47,7 +48,7 @@ test('Sales race and limits', async (t) => {
 
   await t.test('update is refused too', async () => {
     const o = await mk();
-    const r = await api(`/sales/orders/${o.data.id}`, { method: 'PATCH', token, body: { lines: [{ lineType: 'PRODUCT', productNameSnapshot: 'x', uomId, quantity: 1e9, unitPrice: 1e9 }] } });
+    const r = await api(`/sales/orders/${o.data.id}`, { method: 'PATCH', token, body: { lines: [{ lineType: 'PRODUCT', productId, uomId, quantity: 1e9, unitPrice: 1e9 }] } });
     assert.equal(r.status, 400);
   });
 

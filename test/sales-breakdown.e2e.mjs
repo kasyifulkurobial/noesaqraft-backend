@@ -18,6 +18,7 @@ const api = async (path, { method = 'GET', token, body } = {}) => {
 test('sales breakdown and template names', async (t) => {
   const orderIds = [], templateIds = [];
   let token, userId, uomId, c1, c2;
+  const products = {};
 
   t.after(async () => {
     try {
@@ -31,7 +32,7 @@ test('sales breakdown and template names', async (t) => {
   });
 
   const order = async (customerId, lines, { confirm = false, salespersonId, status } = {}) => {
-    const o = await api('/sales/orders', { method: 'POST', token, body: { customerId, quotationDate: `${DAY}T05:00:00.000Z`, salespersonId, lines: lines.map(([name, quantity, unitPrice]) => ({ productNameSnapshot: `${name}-${TAG}`, uomId, quantity, unitPrice })) } });
+    const o = await api('/sales/orders', { method: 'POST', token, body: { customerId, quotationDate: `${DAY}T05:00:00.000Z`, salespersonId, lines: lines.map(([name, quantity, unitPrice]) => ({ productId: products[name], uomId, quantity, unitPrice })) } });
     assert.equal(o.status, 201, JSON.stringify(o.data).slice(0, 200));
     orderIds.push(o.data.id);
     if (confirm) assert.ok([200, 201].includes((await api(`/sales/orders/${o.data.id}/confirm`, { method: 'POST', token })).status));
@@ -47,6 +48,9 @@ test('sales breakdown and template names', async (t) => {
     assert.ok(c1 && c2, 'two contacts are needed');
     const u = (await api('/uom', { token })).data;
     uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    for (const name of ['PX', 'PY']) {
+      products[name] = (await api('/products', { method: 'POST', token, body: { name: `${name}-${TAG}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
+    }
     await order(c1.id, [['PX', 2, 1000]], { confirm: true, salespersonId: userId });   // 2000
     await order(c1.id, [['PX', 1, 500], ['PY', 3, 100]], { confirm: true });           // 800
     await order(c2.id, [['PY', 5, 100]]);                                              // draft
