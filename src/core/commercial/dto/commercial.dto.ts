@@ -1,6 +1,6 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { ToNumber } from '../../../common/to-number';
+import { IsMoney, IsWholeNumber } from '../../../common/numeric';
 
 /** Largest value of the Decimal(15,2) and Int columns: a bigger one is a 400, not a database error */
 export const AMOUNT_MAX = 9_999_999_999_999.99;
@@ -19,17 +19,11 @@ class SalesTeamFields {
   leaderId?: string | null;
 
   @IsOptional()
-  @ToNumber()
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false }, { message: 'Invoicing target must be a number with at most 2 decimals' })
-  @Min(0, { message: 'Invoicing target cannot be negative' })
-  @Max(AMOUNT_MAX, { message: 'Invoicing target is too large' })
+  @IsMoney('Invoicing target', { decimals: 2 })
   invoicingTarget?: number;
 
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Sequence must be a whole number' })
-  @Min(0, { message: 'Sequence cannot be negative' })
-  @Max(INT_MAX, { message: 'Sequence is too large' })
+  @IsWholeNumber('Sequence')
   sequence?: number;
 
   @IsOptional()
@@ -46,10 +40,7 @@ class SalesTeamFields {
   assignmentDomain?: string | null;
 
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Assignment limit must be a whole number' })
-  @Min(0, { message: 'Assignment limit cannot be negative' })
-  @Max(INT_MAX, { message: 'Assignment limit is too large' })
+  @IsWholeNumber('Assignment limit')
   assignmentMax?: number;
 
   @IsOptional()

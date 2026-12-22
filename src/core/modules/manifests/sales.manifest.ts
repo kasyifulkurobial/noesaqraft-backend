@@ -175,6 +175,7 @@ export const salesManifest: ModuleManifest = {
           path: '/retail/price-lists',
           order: 30,
           permissions: ['sales.read'],
+          requiresModule: 'retail',
         },
         {
           id: 'sales-discount-loyalty',
@@ -267,6 +268,7 @@ export const salesManifest: ModuleManifest = {
           path: '/invoicing/payment-terms',
           order: 30,
           permissions: ['sales.manage'],
+          requiresModule: 'invoicing',
         },
         {
           id: 'sales-config-subscription-plans',
@@ -299,6 +301,7 @@ export const salesManifest: ModuleManifest = {
               path: '/crm/activity-plans',
               order: 20,
               permissions: ['crm.manage'],
+              requiresModule: 'crm',
             },
           ],
         },

@@ -1,31 +1,10 @@
-import {
-  IsObject,
-  IsString,
-  IsOptional,
-  IsNotEmpty,
-  IsNumber,
-  IsInt,
-  IsDateString,
-  IsEnum,
-  IsArray,
-  ValidateNested,
-  Min,
-  Max,
-  IsIn,
-  IsUUID,
-  IsBoolean,
-  ArrayMaxSize,
-  MaxLength,
-  IsEmail,
-  Matches,
-} from 'class-validator';
+import { IsObject, IsString, IsOptional, IsNotEmpty, IsDateString, IsEnum, IsArray, ValidateNested, IsIn, IsUUID, IsBoolean, ArrayMaxSize, MaxLength, IsEmail, Matches } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { SalesOrderStatus } from '@prisma/client';
 import { SALES_SORT } from '../sales-sort';
+import { IsMoney, IsPercent, IsQuantity, IsWholeNumber } from '../../../common/numeric';
 
-/** Largest values the Decimal(15,2) / Decimal(15,4) / Int columns hold: a bigger one is a 400, not a database error */
-export const SALES_AMOUNT_MAX = 9_999_999_999_999.99;
-export const SALES_QUANTITY_MAX = 99_999_999_999;
+/** Largest value the Int sequence columns hold: a bigger one is a 400, not a database error */
 export const SALES_SEQUENCE_MAX = 2_000_000_000;
 /** free text (notes, terms, addresses, descriptions) and the search box */
 export const SALES_TEXT_MAX = 10_000;
@@ -40,9 +19,7 @@ export class CreateSalesOrderLineDto {
   id?: string;
 
   @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(SALES_SEQUENCE_MAX)
+  @IsWholeNumber('Sequence', { max: SALES_SEQUENCE_MAX })
   sequence?: number;
 
   /** REWARD is accepted so a document read from the API can be sent back as it is: the server ignores those lines and keeps its own */
@@ -69,10 +46,7 @@ export class CreateSalesOrderLineDto {
   description?: string | null;
 
   @IsOptional()
-  @IsNumber({}, { message: 'Quantity must be a number' })
-  @Min(0, { message: 'Quantity cannot be negative' })
-  @Max(SALES_QUANTITY_MAX, { message: 'Quantity is too large' })
-  @Type(() => Number)
+  @IsQuantity()
   quantity?: number;
 
   @IsOptional()
@@ -80,24 +54,15 @@ export class CreateSalesOrderLineDto {
   uomId?: string | null;
 
   @IsOptional()
-  @IsNumber({}, { message: 'Unit price must be a number' })
-  @Min(0, { message: 'Unit price cannot be negative' })
-  @Max(SALES_AMOUNT_MAX, { message: 'Unit price is too large' })
-  @Type(() => Number)
+  @IsMoney('Unit price')
   unitPrice?: number;
 
   @IsOptional()
-  @IsNumber({}, { message: 'Cost price must be a number' })
-  @Min(0, { message: 'Cost price cannot be negative' })
-  @Max(SALES_AMOUNT_MAX, { message: 'Cost price is too large' })
-  @Type(() => Number)
+  @IsMoney('Cost price')
   costPrice?: number;
 
   @IsOptional()
-  @IsNumber({}, { message: 'Discount must be a percentage' })
-  @Min(0, { message: 'Discount must be at least 0%' })
-  @Max(100, { message: 'Discount must be at most 100%' })
-  @Type(() => Number)
+  @IsPercent('Discount')
   discountPercent?: number = 0;
 
   /** PPN code of the line (Phase 17.2); null or absent = no tax */
@@ -231,9 +196,7 @@ export class UpdateSalesOrderDto {
 
   /** The version the editor loaded; when given, an edit made on an older copy is refused (409) */
   @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'Version must be a whole number' })
-  @Min(1)
+  @IsWholeNumber('Version', { min: 1 })
   version?: number;
 
   @IsOptional()
@@ -396,16 +359,11 @@ export class QuerySalesOrderDto {
   endDate?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
+  @IsWholeNumber('Page', { min: 1 })
   page?: number = 1;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
+  @IsWholeNumber('Limit', { min: 1, max: 100 })
   limit?: number = 20;
 
   @IsOptional()
@@ -423,9 +381,7 @@ export class QuerySalesOrderDto {
 
 export class CreateQuotationTemplateLineDto {
   @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(SALES_SEQUENCE_MAX)
+  @IsWholeNumber('Sequence', { max: SALES_SEQUENCE_MAX })
   sequence?: number;
 
   @IsOptional()
@@ -442,10 +398,7 @@ export class CreateQuotationTemplateLineDto {
   name: string;
 
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(SALES_QUANTITY_MAX)
-  @Type(() => Number)
+  @IsQuantity()
   quantity?: number;
 
   @IsOptional()
@@ -453,17 +406,11 @@ export class CreateQuotationTemplateLineDto {
   uomId?: string | null;
 
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(SALES_AMOUNT_MAX)
-  @Type(() => Number)
+  @IsMoney('Unit price')
   unitPrice?: number | null;
 
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(100)
-  @Type(() => Number)
+  @IsPercent('Discount percent')
   discountPercent?: number;
 
   @IsOptional()
@@ -479,9 +426,7 @@ export class CreateQuotationTemplateDto {
   name: string;
 
   @IsOptional()
-  @IsInt({ message: 'Validity must be a whole number of days' })
-  @Min(1, { message: 'Validity must be at least 1 day' })
-  @Max(QUOTATION_VALIDITY_DAYS_MAX, { message: `Validity can be at most ${QUOTATION_VALIDITY_DAYS_MAX} days` })
+  @IsWholeNumber('Validity', { min: 1, max: QUOTATION_VALIDITY_DAYS_MAX })
   validityDays?: number;
 
   @IsOptional()
@@ -499,9 +444,7 @@ export class CreateQuotationTemplateDto {
   isActive?: boolean;
 
   @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(SALES_SEQUENCE_MAX)
+  @IsWholeNumber('Sequence', { max: SALES_SEQUENCE_MAX })
   sequence?: number;
 
   @IsOptional()
@@ -521,9 +464,7 @@ export class UpdateQuotationTemplateDto {
   name?: string;
 
   @IsOptional()
-  @IsInt({ message: 'Validity must be a whole number of days' })
-  @Min(1, { message: 'Validity must be at least 1 day' })
-  @Max(QUOTATION_VALIDITY_DAYS_MAX, { message: `Validity can be at most ${QUOTATION_VALIDITY_DAYS_MAX} days` })
+  @IsWholeNumber('Validity', { min: 1, max: QUOTATION_VALIDITY_DAYS_MAX })
   validityDays?: number;
 
   @IsOptional()
@@ -541,9 +482,7 @@ export class UpdateQuotationTemplateDto {
   isActive?: boolean;
 
   @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(SALES_SEQUENCE_MAX)
+  @IsWholeNumber('Sequence', { max: SALES_SEQUENCE_MAX })
   sequence?: number;
 
   @IsOptional()

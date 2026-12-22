@@ -1,6 +1,6 @@
-import { IsString, IsNotEmpty, IsEnum, IsInt, IsOptional, IsBoolean, Max, Min, IsUUID, MaxLength, IsDateString } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
-import { ToNumber } from '../../../common/to-number';
+import { IsString, IsNotEmpty, IsEnum, IsOptional, IsBoolean, IsUUID, MaxLength, IsDateString } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsWholeNumber } from '../../../common/numeric';
 
 export const PLAN_NAME_MAX = 120;
 export const CLOSE_REASON_NAME_MAX = 150;
@@ -24,10 +24,7 @@ export enum SubscriptionStateDto {
 
 class SubscriptionPlanFields {
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Billing period must be a whole number' })
-  @Min(1, { message: 'Billing period must be at least 1' })
-  @Max(BILLING_PERIOD_VALUE_MAX, { message: `Billing period can be at most ${BILLING_PERIOD_VALUE_MAX}` })
+  @IsWholeNumber('Billing period', { min: 1, max: BILLING_PERIOD_VALUE_MAX })
   billingPeriodValue?: number;
 
   @IsOptional()
@@ -35,17 +32,11 @@ class SubscriptionPlanFields {
   billingPeriodUnit?: BillingPeriodUnitDto;
 
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Auto-close limit must be a whole number' })
-  @Min(0, { message: 'Auto-close limit cannot be negative' })
-  @Max(INT_MAX, { message: 'Auto-close limit is too large' })
+  @IsWholeNumber('Auto-close limit')
   autoCloseLimit?: number;
 
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Sequence must be a whole number' })
-  @Min(0, { message: 'Sequence cannot be negative' })
-  @Max(INT_MAX, { message: 'Sequence is too large' })
+  @IsWholeNumber('Sequence')
   sequence?: number;
 
   @IsOptional()
@@ -72,10 +63,7 @@ export class UpdateSubscriptionPlanDto extends SubscriptionPlanFields {
 
 class SubscriptionCloseReasonFields {
   @IsOptional()
-  @ToNumber()
-  @IsInt({ message: 'Sequence must be a whole number' })
-  @Min(0, { message: 'Sequence cannot be negative' })
-  @Max(INT_MAX, { message: 'Sequence is too large' })
+  @IsWholeNumber('Sequence')
   sequence?: number;
 
   @IsOptional()
@@ -102,16 +90,11 @@ export class UpdateSubscriptionCloseReasonDto extends SubscriptionCloseReasonFie
 
 export class QuerySubscriptionsDto {
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
+  @IsWholeNumber('Page', { min: 1 })
   page?: number;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
+  @IsWholeNumber('Limit', { min: 1, max: 100 })
   limit?: number;
 
   @IsOptional()

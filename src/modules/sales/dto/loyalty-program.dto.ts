@@ -1,6 +1,7 @@
-import { IsString, IsNotEmpty, IsEnum, IsNumber, IsOptional, IsBoolean, IsDateString, IsInt, Matches, Min, Max, MaxLength } from 'class-validator';
+import { IsString, IsNotEmpty, IsEnum, IsOptional, IsBoolean, IsDateString, Matches, MaxLength } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { PROMO_CODE_MAX } from '../../../common/loyalty-promo-code';
+import { IsMoney, IsWholeNumber } from '../../../common/numeric';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -30,16 +31,10 @@ export class CreateLoyaltyProgramDto {
   @IsEnum(LoyaltyRewardTypeDto, { message: 'Invalid reward type' })
   rewardType!: LoyaltyRewardTypeDto;
 
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false }, { message: 'Reward value must be a number with at most 2 decimals' })
-  @Min(0, { message: 'Reward value cannot be negative' })
-  @Max(9_999_999_999_999.99, { message: 'Reward value is too large' })
-  @Type(() => Number)
+  @IsMoney('Reward value', { decimals: 2 })
   rewardValue!: number;
 
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false }, { message: 'Minimum purchase must be a number with at most 2 decimals' })
-  @Min(0, { message: 'Minimum purchase cannot be negative' })
-  @Max(9_999_999_999_999.99, { message: 'Minimum purchase is too large' })
-  @Type(() => Number)
+  @IsMoney('Minimum purchase', { decimals: 2 })
   minPurchase!: number;
 
   @IsOptional()
@@ -63,15 +58,11 @@ export class CreateLoyaltyProgramDto {
 
   /** How often the program may be used in total / per customer (null = unlimited) */
   @IsOptional()
-  @IsInt({ message: 'The usage limit must be a whole number' })
-  @Min(1, { message: 'The usage limit must be at least 1' })
-  @Max(1_000_000, { message: 'The usage limit is too large' })
+  @IsWholeNumber('Usage limit', { min: 1, max: 1_000_000 })
   usageLimit?: number | null;
 
   @IsOptional()
-  @IsInt({ message: 'The per-customer limit must be a whole number' })
-  @Min(1, { message: 'The per-customer limit must be at least 1' })
-  @Max(1_000_000, { message: 'The per-customer limit is too large' })
+  @IsWholeNumber('Per-customer limit', { min: 1, max: 1_000_000 })
   perCustomerLimit?: number | null;
 }
 

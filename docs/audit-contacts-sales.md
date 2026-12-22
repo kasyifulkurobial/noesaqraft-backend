@@ -571,7 +571,7 @@ Permintaan tambahan pada putaran ini: border kartu form kini abu pucat dengan ba
 - **Tanggal default memakai tanggal UTC** (`toISOString().slice(0, 10)`) di ±15 form: antara 00.00 dan 07.00 WIB tanggal default menjadi kemarin. ✅ Diperbaiki: semua tanggal default (hari ini, +N hari, awal/akhir bulan) kini memakai zona waktu perangkat pengguna lewat `todayIso`, `addDaysIso`, `monthStartIso`, `monthEndIso`, `yearStartIso` di `apps/web/src/lib/date.ts`, seperti Odoo yang mengikuti zona waktu pengguna. Diperiksa di Chrome (form RFQ, Quotation, Invoice menampilkan 21 Des dengan UTC masih 20 Des; +14/+30 hari benar) dan helper diuji pada zona Asia/Jakarta, America/Los_Angeles, dan Pacific/Auckland.
 - Kegagalan tersisa pada regresi bukan regresi kode: `purchase-audit-fixes` (tes memakai tanggal UTC, gagal setelah 17.00 UTC), `security-fixes-2` subtes O,P (lockout login, gagal karena API uji dijalankan dengan `LOGIN_RATE_LIMIT=10000`).
 - Beberapa suite gagal karena sisa state di `nusa_erp_test`: gudang `WH` tertinggal `two_steps`, identitas pajak perusahaan HQ terisi, kontak sisa 5 Des di JKT01, dan satu run `cash-flow` yang terputus meninggalkan 3 entri jurnal tanpa baris (selisih Rp 1.000.000 pada tes akuntansi). Semuanya dibersihkan lewat API atau SQL pada `nusa_erp_test`; suite terkait lulus ulang. Tes U32 di `sales-p1-fixes` dibuat tidak bergantung pada status PKP perusahaan.
-- **Skema:** `PriceListItem` (unique tier `minQuantity`), enum `REWARD` dan `SalesOrderLine.loyaltyProgramId` sudah didorong ke `nusa_erp_test`. **Belum didorong ke `nusa_erp`** (dev): server PostgreSQL port 5432 sedang tidak berjalan, dan perubahan unique index perlu pratinjau `migrate diff` dulu.
+- **Skema:** `PriceListItem` (unique tier `minQuantity`), enum `REWARD` dan `SalesOrderLine.loyaltyProgramId` sudah didorong ke `nusa_erp_test` dan ke database dev `nusa_erp` (server PostgreSQL port 5433, 21 Des 2026; `migrate diff` sesudahnya kosong, 47 order dan 89 baris order utuh). `prisma db push` meminta `--accept-data-loss` hanya karena peringatan unique index baru; tabel price list item di database itu kosong dan constraint lama lebih ketat, sehingga duplikat mustahil.
 
 ### 10.5 Celah backend yang tersisa (putaran ketujuh)
 
@@ -618,3 +618,74 @@ Hanya `apps/web/src` (plus satu entri menu di `sales.manifest.ts`). Status per b
 
 Verifikasi: `vue-tsc --noEmit` bersih, `vite build` berhasil, `detect.mjs` hanya K7 (positif palsu pada `.link-btn`). Data uji `UX-` dibersihkan (quotation, order, invoice draft); program loyalty `UX-LOY-2` tertinggal nonaktif (API tidak punya hapus).
 
+## 11. Putaran ketujuh: input angka (modul Sales)
+
+Laporan pemilik produk: kolom Quantity di Sales Order dan Quotation bisa diisi huruf ("abc"). Putaran ini hanya mencakup modul Sales; modul lain (Inventory, Purchase, Invoicing, Accounting, POS, Products, Manufacturing, dst.) belum disentuh dan menunggu giliran.
+
+**Penyebab.** `NumberField` membersihkan huruf di event `input`, tetapi hanya mengubah state. Bila hasil bersihnya sama dengan draf sebelumnya ("5" lalu "a"), Vue tidak merender ulang sehingga `<input>` tetap menampilkan "5a". Di browser: "a", "abc", "12abc", "5a" tampil apa adanya. Di API, `@Type(() => Number)` mengubah `''`, `[]` dan `true` menjadi 0 atau 1 tanpa pesan.
+
+| Area | Perubahan |
+|---|---|
+| `components/common/NumberField.vue` | Ditulis ulang. Hasil penyaringan ditulis langsung ke `<input>` (huruf tidak pernah terlihat). Menyaring ketikan, paste, drop, autofill, undo dan keyboard ponsel: hanya angka, satu pemisah desimal ("," dianggap "."), tanda minus hanya bila `min` < 0. Paste "1.500,50" dan "1,500.50" sama-sama 1500,5. Prop `min`, `max`, `decimals`, `integer`, `step` (panah atas/bawah), `nullable`, `emptyValue`; atribut lain (label, density, hint, error-messages...) diteruskan ke `v-text-field`. Nilai yang dikirim selalu number atau null; ketikan di luar rentang ditolak dan field ditandai tidak valid |
+| `components/common/MoneyField.vue` | Paste dan drop ikut disaring ("1.500,50" menjadi 1.500; huruf dibuang) |
+| `number-limits.ts`, `number-input.ts` (baru) | Batas yang sama dengan API (`QUANTITY_MAX`, `AMOUNT_MAX`, `INT_MAX`) dan pembaca teks paste, dipakai kedua komponen |
+| `features/products/uom-precision.ts` (baru) | Jumlah desimal quantity mengikuti `Uom.roundingPrecision` ("1.0000" berarti bilangan bulat, "0.0100" dua desimal), tidak pernah kurang dari desimal yang sudah ada pada baris |
+| Input Sales yang dialihkan | `SalesOrderLines` (Quantity memakai presisi UoM, Unit price, Discount %, Cost price); `QuotationTemplateFormView` (validity days, Quantity, Unit price, Discount %); `LoyaltyProgramFormView` (reward persen/poin, Total uses, Uses per customer); `SubscriptionPlanFormView` (Interval, Auto-close limit); `SubscriptionCloseReasonFormView` dan `SalesTeamFormView` (Sequence). `MoneyField` yang sudah ada tetap dipakai untuk nominal rupiah |
+| API `common/numeric.ts` (baru) | `ToNumber` ketat (angka lolos, teks desimal polos "5" atau "5.25" diubah, selain itu dibiarkan agar ditolak: `''`, `' '`, "abc", "12abc", "1e5", "NaN", `[]`, `{}`, `true`; `1e999` menjadi Infinity dan ditolak) dan `NumericField(label, {min, max, int, decimals})` dengan preset `IsQuantity` (Decimal(15,4), maksimal 4 desimal), `IsMoney` (Decimal(15,2)), `IsPercent`, `IsWholeNumber`. Pesan: "Quantity must be a number", "Quantity cannot be negative", "Quantity can have at most 4 decimals", "Quantity is too large (at most 99999999999.9999)" |
+| DTO Sales yang memakainya | `sales.dto.ts` (baris order dan quotation: sequence, quantity, unitPrice, costPrice, discountPercent; version; page, limit; baris template quotation, validityDays, sequence), `loyalty-program.dto.ts` (rewardValue, minPurchase, usageLimit, perCustomerLimit), `subscriptions.dto.ts` (billingPeriodValue, autoCloseLimit, sequence, page, limit), `core/commercial/dto/commercial.dto.ts` (Sales Teams: invoicingTarget, sequence, assignmentMax). Konstanta `SALES_AMOUNT_MAX` dan `SALES_QUANTITY_MAX` dihapus (sekarang di `numeric.ts`) |
+| Tes | `test/quantity-validation.e2e.mjs` (baru, 9 tes): nilai sampah ("abc", "", "12abc", "1e5", "NaN", "Infinity", `[]`, `{}`, `true`, `1e999`, terlalu besar, negatif, terlalu banyak desimal) ke baris order/quotation, edit order, daftar (page/limit), baris template, program loyalitas, rencana langganan, alasan penutupan, Sales Teams: harus 400 dengan pesan yang menyebut field, bukan 500; desimal valid (2,5; "0.0001"; 3,1415) tetap bisa; batas kolom persis diterima, satu di atasnya 400. Data `QTY-` dibersihkan |
+
+Verifikasi di browser (Chrome headless, ketikan nyata lewat DevTools): pada Quantity, Unit price dan Discount % quotation, kolom template, program loyalitas, rencana langganan, alasan penutupan dan Sales Team, "a", "abc", "12abc", "1e5", "--5", "+5", "5" lalu "a", "1.5.5", "1,5", paste "12abc", "abc", "1.500,50", "-7" dan sisipan keyboard ponsel "8x9" menghasilkan angka saja (misalnya "12", "15", "5", "1.55", "1.5", "1500.50", "89"); empat desimal dipertahankan, nol pada Quantity ditandai tidak valid, panah atas/bawah menambah dan mengurangi 1, setelah blur tampil "1.234,5678" dan field kosong kembali ke nilai valid terakhir.
+
+Belum (menunggu giliran): semua input angka modul lain, termasuk Create Invoice dari Sales Order (`CreateOrderInvoiceDialog`), Activity Types, Lost Reasons CRM, Products, Purchase, Inventory, POS, Manufacturing, Restaurant, Garment dan Retail. `NumberField` dan `numeric.ts` dibuat agar bisa dipakai modul-modul itu tanpa perubahan.
+
+## 12. Putaran ketujuh: form read-only + tombol Edit (Sales)
+
+Lingkup hanya layar yang terjangkau dari menu Sales. Modul lain (Inventory, Purchase, Accounting, Invoicing selain Payment Terms, Contacts, CRM, Retail, POS, Restaurant, Garment, Manufacturing, Settings) tidak diubah.
+
+### 12.1 Mekanisme bersama (sekali, di kode bersama)
+
+| Bagian | Perubahan |
+|---|---|
+| `useRecordForm` | Rekaman lama dibuka read-only; tombol utama Edit (hanya jika boleh kelola). Mode edit: Save (utama) dan Discard. Rekaman baru langsung mode edit. Setelah Save kembali read-only dengan notifikasi "Saved". Discard dengan perubahan menampilkan konfirmasi lalu mengembalikan nilai awal; rekaman baru keluar dari form. Leave guard hanya aktif saat mengedit. Archive/Delete tetap di More dan hanya saat read-only |
+| `RecordFormBody.vue` (baru) | `v-form` read-only yang diteruskan ke semua input, dengan tampilan read-only |
+| Aturan modul tidak aktif | `NavigationItem.requiresModule` (manifest + `modules.service.ts prune`): menu disembunyikan bila modul yang dituju tidak aktif. URL langsung ke modul yang tidak terpasang membuka `/module-not-installed` (pesan jelas, bukan diam-diam ke `/`) |
+
+### 12.2 Layar Sales
+
+| Layar | Sebelum | Sesudah |
+|---|---|---|
+| Products > Price Lists | Menu mengarah ke `/retail/price-lists` (modul Retail); saat Retail nonaktif jatuh ke `/` | Menu hanya muncul bila Retail aktif; URL langsung ke Retail nonaktif membuka halaman "Retail is not installed" |
+| Products > Product Variants | Edit lewat popup; halaman buat terpisah | Edit di halaman rekaman (tab, breadcrumb, `RecordHeader`) read-only dulu; halaman baru memakai `useRecordForm`; popup dan dialog hapus dibuang |
+| Sales Teams, Tags, Quotation Templates, Payment Terms, Subscription Plans, Close Reasons, Discount & Loyalty | Halaman rekaman sudah ada, langsung mode edit | Read-only dulu + Edit |
+| Activity Types | Daftar dengan popup dan kolom Actions; tidak ada halaman rekaman | Daftar tanpa Actions; halaman `/sales/activity-types/new` dan `/:id` (read-only dulu) |
+| Activity Plans | Daftar dengan kolom Actions | Tanpa Actions; rekaman `/crm/activity-plans/:id` (route lama `/:id/edit` dialihkan) |
+| Menu Payment Terms dan Activity Plans | Dapat mengarah ke modul yang tidak terpasang | `requiresModule` (invoicing, crm) |
+
+### 12.3 Temuan
+
+- Bug lama: update Activity Plan selalu 400 ("templates.0.property id should not exist") karena payload mengirim `id` baris. Diperbaiki di `CrmActivityPlanFormView.vue`.
+- Perubahan di luar lingkup (accounting, admin, CRM selain plan, inventory, invoicing selain Payment Terms, manufacturing, POS, products kategori/UoM, purchase, restaurant, retail) sempat dibuat sub-agen dan sudah dikembalikan dengan git. Reordering Rules dan Product Attributes tidak disentuh.
+- Dead link lintas modul di luar Sales tidak diaudit dan tidak diperbaiki; entri Retail `retail-pricelists` ada di manifest Retail sendiri (aman).
+
+### 12.4 Bukti
+
+`vue-tsc` bersih, `vite build` berhasil. E2E: `modules-dependency.unit` 8/8, `modules.e2e` 12/12, `sales-config-p2.e2e` 11/11, `commercial.e2e` 10/10. Browser (Chrome headless, admin): buka read-only, Edit, Save ("Saved", kembali read-only), Discard (konfirmasi, nilai dipulihkan), buat baru, Delete di More, untuk setiap layar Sales Configuration dan Product Variants. Price Lists dengan Retail off: menu tidak ada, URL langsung ke halaman pesan. Lebar 390px: tanpa overflow di `/sales/teams/new` dan halaman Product Variants. Staff: tanpa izin kelola tidak ada tombol Edit/Save.
+
+Belum: halaman rekaman pada layar ponsel (hanya halaman baru), staff pada halaman rekaman dengan `sales.read` saja (tidak ada data JKT01), `detect.mjs`, regresi penuh. Data uji `CFG-` sudah dihapus.
+
+## 13. Uji ulang UI Configuration oleh pengulas (setelah §11 dan §12)
+
+Dijalankan di Chrome (admin, desktop) terhadap `nusa_erp_test`, plus 27 suite Sales dan terkait (semua lulus, 0 gagal: quantity-validation 9, commercial 10, config-validation 11, sales* , confirmed-order-edit, crm-customers-quotations, vat-orders, modules 12). `vue-tsc`, `tsc` dan `nest build` bersih.
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Sales Teams: daftar | Nama = link ke halaman form, tidak ada kolom Actions |
+| Sales Team: buka record | Read-only dengan tombol **Edit** + More (sebelumnya langsung mode edit) |
+| Klik Edit | Header berganti ke Save / Discard |
+| Product Variants: daftar | Kolom Actions hilang (Template, SKU prefix, Attributes, Base price, Variants) |
+| Product Variants: buka record + Edit | Halaman penuh, read-only dulu, Edit -> Save/Discard, tanpa dialog |
+| Quotation baru: Quantity | `inputmode=decimal`; ketik "5abc" -> nilai "5" |
+| Retail dimatikan | Entri Price Lists tidak muncul; URL langsung menampilkan halaman "Retail is not installed" (laporan agen, tidak diulang) |
+
+Belum diuji oleh pengulas: user staff pada halaman record, layar mobile 390 px untuk halaman record, edit/arsip Tag, Subscription Plan dan Close Reason (diuji agen di §12), halaman edit Sales Order untuk huruf di Quantity.

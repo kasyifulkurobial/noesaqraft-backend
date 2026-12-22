@@ -461,9 +461,9 @@ export class ModulesService implements OnModuleInit {
 
       const allowed = (nav: NavigationItem) =>
         isSystemAdmin || !nav.permissions || nav.permissions.length === 0 || nav.permissions.some((p) => userPermissions.includes(p));
-      // Children carry their own permissions (any depth); a group whose children are all hidden disappears
+      // Children carry their own permissions and may need another installed module (any depth); a group whose children are all hidden disappears
       const prune = (nav: NavigationItem): NavigationItem | null => {
-        if (!allowed(nav)) return null;
+        if (!allowed(nav) || (nav.requiresModule && !activeSet.has(nav.requiresModule))) return null;
         if (!nav.children?.length) return nav;
         const children = nav.children.map(prune).filter((c): c is NavigationItem => c !== null);
         if (children.length === 0) return null;
