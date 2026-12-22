@@ -126,6 +126,50 @@ export class ProductVariantsController {
     return this.variants.generateVariants(moduleActor(user), id, dto);
   }
 
+  @Post('templates/:id/attributes')
+  @RequirePermissions('products.update')
+  attachAttribute(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id', uuid) id: string,
+    @Body('attributeId', uuid) attributeId: string,
+    @Body('valueIds') valueIds?: string[],
+  ) {
+    return this.variants.attachTemplateAttribute(moduleActor(user), id, attributeId, valueIds);
+  }
+
+  @Patch('templates/:id/attributes/:attributeId')
+  @RequirePermissions('products.update')
+  updateTemplateAttributeValues(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id', uuid) id: string,
+    @Param('attributeId', uuid) attributeId: string,
+    @Body('valueIds') valueIds: string[],
+  ) {
+    return this.variants.updateTemplateAttributeValues(moduleActor(user), id, attributeId, valueIds);
+  }
+
+  @Delete('templates/:id/attributes/:attributeId')
+  @RequirePermissions('products.update')
+  detachAttribute(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id', uuid) id: string,
+    @Param('attributeId', uuid) attributeId: string,
+  ) {
+    return this.variants.detachTemplateAttribute(moduleActor(user), id, attributeId);
+  }
+
+  @Post('from-product/:productId')
+  @RequirePermissions('products.update')
+  promoteFromProduct(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('productId', uuid) productId: string,
+    @Body('attributeId', uuid) attributeId: string,
+    @Body('variantSelection') variantSelection?: 'CONFIGURATOR' | 'GRID',
+    @Body('valueIds') valueIds?: string[],
+  ) {
+    return this.variants.promoteProductToTemplate(moduleActor(user), productId, attributeId, variantSelection, valueIds);
+  }
+
   @Get('products/:id')
   @RequirePermissions('products.read')
   variantInfo(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {

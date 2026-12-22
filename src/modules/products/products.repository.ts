@@ -67,6 +67,22 @@ export class ProductsRepository {
         purchaseTaxCode: {
           select: { id: true, name: true },
         },
+        avataxCategory: {
+          select: { id: true, code: true, description: true },
+        },
+        invoiceMailTemplate: {
+          select: { id: true, name: true },
+        },
+        productTagLinks: {
+          include: { tag: { select: { id: true, name: true, color: true } } },
+        },
+        variantValues: {
+          include: {
+            attributeValue: {
+              include: { attribute: { select: { id: true, name: true, sequence: true } } },
+            },
+          },
+        },
       },
     });
   }

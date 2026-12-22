@@ -159,8 +159,8 @@ export class CreateTemplateDto {
   @Matches(/^[A-Za-z0-9]{2,20}$/, { message: 'SKU prefix must be 2–20 letters or digits' })
   skuPrefix: string;
 
-  @IsIn(['GOODS', 'SERVICE'])
-  productType: 'GOODS' | 'SERVICE';
+  @IsIn(['GOODS', 'SERVICE', 'COMBO'])
+  productType: 'GOODS' | 'SERVICE' | 'COMBO';
 
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
@@ -247,6 +247,84 @@ export class UpdateTemplateDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  quotationDescription?: string | null;
+
+  @IsOptional()
+  @IsString()
+  saleWarning?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  optionalProductIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  comboIds?: string[];
+
+  @IsOptional()
+  @IsIn(['CONFIGURATOR', 'GRID'])
+  variantSelection?: 'CONFIGURATOR' | 'GRID';
+
+  @IsOptional()
+  @IsBoolean()
+  isFavorite?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  canBeSold?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  canBePurchased?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  weight?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0)
+  volume?: number;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all')
+  saleTaxCodeId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all')
+  purchaseTaxCodeId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all')
+  avataxCategoryId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all')
+  invoiceMailTemplateId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  tagIds?: string[];
 }
 
 export class VariantSelectionDto {

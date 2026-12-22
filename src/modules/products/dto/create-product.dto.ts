@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   ValidateIf,
   IsString,
@@ -47,7 +49,7 @@ export class CreateProductDto {
   description?: string;
 
   @IsOptional()
-  @IsEnum(ProductType, { message: 'Product type must be GOODS or SERVICE' })
+  @IsEnum(ProductType, { message: 'Product type must be GOODS, SERVICE, or COMBO' })
   productType?: ProductType = ProductType.GOODS;
 
   @IsOptional()
@@ -172,4 +174,46 @@ export class CreateProductDto {
   @ValidateIf((_, v) => v !== null)
   @IsUUID('all', { message: 'Invalid purchase tax code' })
   purchaseTaxCodeId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all', { message: 'Invalid Avatax category ID' })
+  avataxCategoryId?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsUUID('all', { message: 'Invalid invoice mail template ID' })
+  invoiceMailTemplateId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isFavorite?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  quotationDescription?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  saleWarning?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  optionalProductIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  comboIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  tagIds?: string[];
 }

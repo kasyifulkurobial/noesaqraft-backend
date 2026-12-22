@@ -338,8 +338,10 @@ model TaxCode {
   salesOrderLines    SalesOrderLine[]
   purchaseOrderLines PurchaseOrderLine[]
   posOrderLines      PosOrderLine[]
-  productsSale       Product[]           @relation("ProductSaleTax")
-  productsPurchase   Product[]           @relation("ProductPurchaseTax")
+  productsSale         Product[]           @relation("ProductSaleTax")
+  productsPurchase     Product[]           @relation("ProductPurchaseTax")
+  templatesSale        ProductTemplate[]   @relation("TemplateSaleTax")
+  templatesPurchase    ProductTemplate[]   @relation("TemplatePurchaseTax")
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, scope, isActive])
@@ -817,6 +819,7 @@ enum TrackingMethod {
 enum ProductType {
   GOODS
   SERVICE
+  COMBO
 }
 
 enum CostingMethod {
@@ -849,10 +852,11 @@ model ProductCategory {
   avataxCategory   AvataxCategory?   @relation(fields: [avataxCategoryId], references: [id], onDelete: SetNull)
   parent           ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children      ProductCategory[] @relation("CategoryHierarchy")
-  products      Product[]
+  products       Product[]
   commissionAchievements CommissionPlanAchievement[]
 
-  templates ProductTemplate[]
+  templates      ProductTemplate[]
+  priceListItems PriceListItem[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -868,8 +872,10 @@ model AvataxCategory {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  categories ProductCategory[]
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categories       ProductCategory[]
+  products         Product[]         @relation("ProductAvataxCategory")
+  productTemplates ProductTemplate[] @relation("TemplateAvataxCategory")
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -978,6 +984,13 @@ model Product {
   /// Default PPN codes for new document lines (Phase 17.2)
   saleTaxCodeId         String?
   purchaseTaxCodeId     String?
+  avataxCategoryId      String?
+  invoiceMailTemplateId String?
+  isFavorite            Boolean                @default(false)
+  quotationDescription  String?                @db.Text
+  saleWarning           String?                @db.Text
+  optionalProductIds    String[]               @default([])
+  comboIds              String[]               @default([])
 
   tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company              Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -1013,6 +1026,8 @@ model Product {
 
   saleTaxCode          TaxCode?                 @relation("ProductSaleTax", fields: [saleTaxCodeId], references: [id], onDelete: SetNull)
   purchaseTaxCode      TaxCode?                 @relation("ProductPurchaseTax", fields: [purchaseTaxCodeId], references: [id], onDelete: SetNull)
+  avataxCategory       AvataxCategory?          @relation("ProductAvataxCategory", fields: [avataxCategoryId], references: [id], onDelete: SetNull)
+  invoiceMailTemplate  MailTemplate?            @relation("ProductInvoiceMailTemplate", fields: [invoiceMailTemplateId], references: [id], onDelete: SetNull)
   LandedCostLine       LandedCostLine[]
   LandedCostAdjustment LandedCostAdjustment[]
   mrpBoms              MrpBom[]
@@ -3363,33 +3378,52 @@ model ProductAttributeValue {
 }
 
 model ProductTemplate {
-  id                 String                @id @default(uuid())
-  tenantId           String
-  companyId          String
-  name               String                @db.VarChar(200)
-  skuPrefix          String                @db.VarChar(30)
-  productType        ProductType           @default(GOODS)
-  categoryId         String?
-  baseUomId          String
-  salePrice          Decimal               @default(0) @db.Decimal(15, 2)
-  purchasePrice      Decimal               @default(0) @db.Decimal(15, 2)
-  purchasePolicy     PurchaseBillingPolicy @default(ORDERED)
-  salesInvoicePolicy SalesInvoicePolicy    @default(ORDERED)
-  trackingMethod     TrackingMethod        @default(NONE)
-  isActive           Boolean               @default(true)
-  createdById        String?
-  createdAt          DateTime              @default(now())
-  updatedAt          DateTime              @updatedAt
+  id                    String                @id @default(uuid())
+  tenantId              String
+  companyId             String
+  name                  String                @db.VarChar(200)
+  skuPrefix             String                @db.VarChar(30)
+  productType           ProductType           @default(GOODS)
+  categoryId            String?
+  baseUomId             String
+  salePrice             Decimal               @default(0) @db.Decimal(15, 2)
+  purchasePrice         Decimal               @default(0) @db.Decimal(15, 2)
+  purchasePolicy        PurchaseBillingPolicy @default(ORDERED)
+  salesInvoicePolicy    SalesInvoicePolicy    @default(ORDERED)
+  trackingMethod        TrackingMethod        @default(NONE)
+  description           String?               @db.Text
+  quotationDescription  String?               @db.Text
+  saleWarning           String?               @db.Text
+  optionalProductIds    String[]              @default([])
+  comboIds              String[]              @default([])
+  variantSelection      String                @default("CONFIGURATOR") @db.VarChar(20)
+  isFavorite            Boolean               @default(false)
+  canBeSold             Boolean               @default(true)
+  canBePurchased        Boolean               @default(true)
+  weight                Decimal               @default(0) @db.Decimal(15, 4)
+  volume                Decimal               @default(0) @db.Decimal(15, 4)
+  saleTaxCodeId         String?
+  purchaseTaxCodeId     String?
+  avataxCategoryId      String?
+  invoiceMailTemplateId String?
+  isActive              Boolean               @default(true)
+  createdById           String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
 
-  tenant         Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company        Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  category       ProductCategory?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  baseUom        Uom                        @relation("ProductTemplateBaseUom", fields: [baseUomId], references: [id], onDelete: Restrict)
-  attributes     ProductTemplateAttribute[]
-  variants       Product[]                  @relation("ProductTemplateVariants")
-  priceListItems PriceListItem[]
-  garmentModels  GarmentModel[]
-  productTagLinks ProductTagTemplateLink[]
+  tenant              Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company             Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category            ProductCategory?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  baseUom             Uom                        @relation("ProductTemplateBaseUom", fields: [baseUomId], references: [id], onDelete: Restrict)
+  saleTaxCode         TaxCode?                   @relation("TemplateSaleTax", fields: [saleTaxCodeId], references: [id], onDelete: SetNull)
+  purchaseTaxCode     TaxCode?                   @relation("TemplatePurchaseTax", fields: [purchaseTaxCodeId], references: [id], onDelete: SetNull)
+  avataxCategory      AvataxCategory?            @relation("TemplateAvataxCategory", fields: [avataxCategoryId], references: [id], onDelete: SetNull)
+  invoiceMailTemplate MailTemplate?              @relation("TemplateInvoiceMailTemplate", fields: [invoiceMailTemplateId], references: [id], onDelete: SetNull)
+  attributes          ProductTemplateAttribute[]
+  variants            Product[]                  @relation("ProductTemplateVariants")
+  priceListItems      PriceListItem[]
+  garmentModels       GarmentModel[]
+  productTagLinks     ProductTagTemplateLink[]
 
   @@unique([companyId, skuPrefix])
   @@index([tenantId, companyId, isActive])
@@ -3397,10 +3431,11 @@ model ProductTemplate {
 }
 
 model ProductTemplateAttribute {
-  id          String @id @default(uuid())
+  id          String   @id @default(uuid())
   templateId  String
   attributeId String
-  sequence    Int    @default(0)
+  sequence    Int      @default(0)
+  valueIds    String[] @default([])
 
   template  ProductTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
   attribute ProductAttribute @relation(fields: [attributeId], references: [id], onDelete: Restrict)
@@ -3432,6 +3467,7 @@ model PriceList {
   companyId    String
   name         String    @db.VarChar(120)
   currencyCode String    @default("IDR") @db.VarChar(3)
+  countryCodes String[]  @default([])
   /// Optional POS register scope; null = every register of the company
   registerId   String?
   priority     Int       @default(10)
@@ -3455,20 +3491,29 @@ model PriceList {
 }
 
 model PriceListItem {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   priceListId     String
-  /// Exactly one of productId / templateId (a template item covers every variant)
+  /// Rule scope: PRODUCT | TEMPLATE | CATEGORY | ALL
+  applyOn         String    @default("PRODUCT") @db.VarChar(20)
+  /// Target reference (depends on applyOn)
   productId       String?
   templateId      String?
-  /// A product or template may have several rows with different minimum quantities (quantity tiers)
-  minQuantity     Decimal  @default(1) @db.Decimal(15, 4)
-  /// Exactly one of fixedPrice / discountPercent
-  fixedPrice      Decimal? @db.Decimal(15, 2)
-  discountPercent Decimal? @db.Decimal(5, 2)
+  categoryId      String?
+  /// Pricing method: FIXED | DISCOUNT | FORMULA
+  computePrice    String    @default("FIXED") @db.VarChar(20)
+  base            String    @default("LIST_PRICE") @db.VarChar(20)
+  /// A product, template, or category may have several rows with different minimum quantities (quantity tiers)
+  minQuantity     Decimal   @default(1) @db.Decimal(15, 4)
+  fixedPrice      Decimal?  @db.Decimal(15, 2)
+  discountPercent Decimal?  @db.Decimal(5, 2)
+  priceSurcharge  Decimal?  @db.Decimal(15, 2)
+  startDate       DateTime? @db.Date
+  endDate         DateTime? @db.Date
 
   priceList PriceList        @relation(fields: [priceListId], references: [id], onDelete: Cascade)
   product   Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
   template  ProductTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  category  ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
 
   @@unique([priceListId, productId, minQuantity])
   @@unique([priceListId, templateId, minQuantity])
@@ -4226,6 +4271,8 @@ model MailTemplate {
   company            Company?            @relation(fields: [companyId], references: [id], onDelete: SetNull)
   quotationTemplates QuotationTemplate[]
   loyaltyPrograms    LoyaltyProgram[]
+  products           Product[]           @relation("ProductInvoiceMailTemplate")
+  productTemplates   ProductTemplate[]   @relation("TemplateInvoiceMailTemplate")
 
   @@index([tenantId, companyId, model, isActive])
   @@map("mod_sales_mail_templates")

@@ -39,7 +39,14 @@ type VariantRow = Prisma.ProductGetPayload<{ include: typeof variantInclude }>;
 
 export function variantValues(p: VariantRow) {
   return p.variantValues
-    .map((v) => ({ attributeId: v.attributeValue.attribute.id, attributeName: v.attributeValue.attribute.name, valueId: v.attributeValue.id, valueName: v.attributeValue.name, seq: v.attributeValue.attribute.sequence }))
+    .map((v) => ({
+      attributeId: v.attributeValue.attribute.id,
+      attributeName: v.attributeValue.attribute.name,
+      valueId: v.attributeValue.id,
+      valueName: v.attributeValue.name,
+      htmlColor: v.attributeValue.htmlColor ?? null,
+      seq: v.attributeValue.attribute.sequence,
+    }))
     .sort((a, b) => a.seq - b.seq || a.attributeName.localeCompare(b.attributeName))
     .map(({ seq: _seq, ...v }) => v);
 }
@@ -363,6 +370,8 @@ export class ProductVariantsService {
       include: {
         category: { select: { name: true } },
         baseUom: { select: { name: true } },
+        invoiceMailTemplate: { select: { id: true, name: true } },
+        productTagLinks: { include: { tag: { select: { id: true, name: true, color: true } } } },
         attributes: { include: { attribute: { include: attributeInclude } }, orderBy: { sequence: 'asc' } },
         variants: { include: variantInclude, orderBy: { name: 'asc' } },
       },
@@ -382,16 +391,35 @@ export class ProductVariantsService {
       purchasePolicy: t.purchasePolicy,
       salesInvoicePolicy: t.salesInvoicePolicy,
       trackingMethod: t.trackingMethod,
+      description: t.description ?? null,
+      quotationDescription: t.quotationDescription ?? null,
+      saleWarning: t.saleWarning ?? null,
+      optionalProductIds: t.optionalProductIds ?? [],
+      comboIds: t.comboIds ?? [],
+      variantSelection: (t.variantSelection === 'GRID' ? 'GRID' : 'CONFIGURATOR') as 'CONFIGURATOR' | 'GRID',
+      isFavorite: Boolean(t.isFavorite),
+      canBeSold: Boolean(t.canBeSold),
+      canBePurchased: Boolean(t.canBePurchased),
+      weight: t.weight.toFixed(4),
+      volume: t.volume.toFixed(4),
+      saleTaxCodeId: t.saleTaxCodeId ?? null,
+      purchaseTaxCodeId: t.purchaseTaxCodeId ?? null,
+      avataxCategoryId: t.avataxCategoryId ?? null,
+      invoiceMailTemplateId: t.invoiceMailTemplateId ?? null,
+      invoiceMailTemplateName: t.invoiceMailTemplate?.name ?? null,
+      tagIds: (t.productTagLinks ?? []).map((l) => l.tag.id),
+      tags: (t.productTagLinks ?? []).map((l) => l.tag),
       isActive: t.isActive,
       attributeNames: t.attributes.map((a) => a.attribute.name),
       variantCount: t.variants.length,
-      attributes: t.attributes.map(({ attribute: a }) => ({
+      attributes: t.attributes.map(({ attribute: a, valueIds }) => ({
         id: a.id,
         name: a.name,
         displayType: (a.displayType as any) ?? 'RADIO',
         createVariant: (a.createVariant as any) ?? 'ALWAYS',
         sequence: a.sequence,
         isActive: Boolean(a.isActive),
+        selectedValueIds: valueIds ?? [],
         values: a.values.map((v) => ({
           id: v.id,
           name: v.name,
@@ -467,6 +495,35 @@ export class ProductVariantsService {
     if (dto.purchasePolicy !== undefined) data.purchasePolicy = dto.purchasePolicy;
     if (dto.salesInvoicePolicy !== undefined) data.salesInvoicePolicy = dto.salesInvoicePolicy;
     if (dto.trackingMethod !== undefined) data.trackingMethod = dto.trackingMethod;
+    if (dto.description !== undefined) data.description = dto.description;
+    if (dto.quotationDescription !== undefined) data.quotationDescription = dto.quotationDescription;
+    if (dto.saleWarning !== undefined) data.saleWarning = dto.saleWarning;
+    if (dto.optionalProductIds !== undefined) data.optionalProductIds = dto.optionalProductIds;
+    if (dto.comboIds !== undefined) data.comboIds = dto.comboIds;
+    if (dto.variantSelection !== undefined) data.variantSelection = dto.variantSelection;
+    if (dto.isFavorite !== undefined) data.isFavorite = dto.isFavorite;
+    if (dto.canBeSold !== undefined) data.canBeSold = dto.canBeSold;
+    if (dto.canBePurchased !== undefined) data.canBePurchased = dto.canBePurchased;
+    if (dto.weight !== undefined) data.weight = dto.weight;
+    if (dto.volume !== undefined) data.volume = dto.volume;
+    if (dto.saleTaxCodeId !== undefined) {
+      data.saleTaxCode = dto.saleTaxCodeId ? { connect: { id: dto.saleTaxCodeId } } : { disconnect: true };
+    }
+    if (dto.purchaseTaxCodeId !== undefined) {
+      data.purchaseTaxCode = dto.purchaseTaxCodeId ? { connect: { id: dto.purchaseTaxCodeId } } : { disconnect: true };
+    }
+    if (dto.avataxCategoryId !== undefined) {
+      data.avataxCategory = dto.avataxCategoryId ? { connect: { id: dto.avataxCategoryId } } : { disconnect: true };
+    }
+    if (dto.invoiceMailTemplateId !== undefined) {
+      data.invoiceMailTemplate = dto.invoiceMailTemplateId ? { connect: { id: dto.invoiceMailTemplateId } } : { disconnect: true };
+    }
+    if (dto.tagIds !== undefined) {
+      data.productTagLinks = {
+        deleteMany: {},
+        create: Array.from(new Set(dto.tagIds)).map((tagId) => ({ tagId })),
+      };
+    }
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
 
     const trackingChanged = dto.trackingMethod !== undefined && dto.trackingMethod !== existing.trackingMethod;
@@ -513,6 +570,171 @@ export class ProductVariantsService {
 
     await this.log(actor, 'product.template.updated', id, { ...dto });
     return this.template(actor, id);
+  }
+
+  async promoteProductToTemplate(
+    actor: ModuleActor,
+    productId: string,
+    attributeId: string,
+    variantSelection: 'CONFIGURATOR' | 'GRID' = 'CONFIGURATOR',
+    valueIds?: string[],
+  ): Promise<ProductTemplateDetailDto> {
+    await this.products.assertModuleActive(actor.tenantId);
+    const [prod, attr] = await Promise.all([
+      this.prisma.product.findFirst({
+        where: { id: productId, tenantId: actor.tenantId, companyId: actor.companyId },
+        include: { productTagLinks: true },
+      }),
+      this.prisma.productAttribute.findFirst({
+        where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true },
+        include: { values: { select: { id: true } } },
+      }),
+    ]);
+    if (!prod) throw new NotFoundException('Product not found');
+    if (!attr) throw new NotFoundException('Attribute not found or inactive');
+    if (prod.templateId) {
+      return this.attachTemplateAttribute(actor, prod.templateId, attributeId, valueIds);
+    }
+
+    const validValueSet = new Set(attr.values.map((v) => v.id));
+    const cleanValueIds = (valueIds ?? []).filter((id) => validValueSet.has(id));
+
+    const cleanPrefix = (raw: string) => raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 16);
+    const basePrefix = cleanPrefix(prod.internalReference || prod.name) || 'PROD';
+    const skuPrefix = `${basePrefix.length < 2 ? `${basePrefix}X` : basePrefix}${Math.random().toString(36).slice(2, 5).toUpperCase()}`.slice(0, 20);
+
+    const tpl = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.productTemplate.create({
+        data: {
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          name: prod.name,
+          skuPrefix,
+          productType: prod.productType,
+          categoryId: prod.categoryId,
+          baseUomId: prod.baseUomId,
+          salePrice: prod.salePrice,
+          purchasePrice: prod.purchasePrice,
+          purchasePolicy: prod.purchasePolicy,
+          salesInvoicePolicy: prod.salesInvoicePolicy,
+          trackingMethod: prod.trackingMethod,
+          description: prod.description,
+          quotationDescription: prod.quotationDescription,
+          saleWarning: prod.saleWarning,
+          optionalProductIds: prod.optionalProductIds,
+          comboIds: prod.comboIds,
+          variantSelection: variantSelection === 'GRID' ? 'GRID' : 'CONFIGURATOR',
+          isFavorite: prod.isFavorite,
+          canBeSold: prod.canBeSold,
+          canBePurchased: prod.canBePurchased,
+          weight: prod.weight,
+          volume: prod.volume,
+          saleTaxCodeId: prod.saleTaxCodeId,
+          purchaseTaxCodeId: prod.purchaseTaxCodeId,
+          avataxCategoryId: prod.avataxCategoryId,
+          invoiceMailTemplateId: prod.invoiceMailTemplateId,
+          createdById: actor.userId,
+          attributes: { create: [{ attributeId, sequence: 0, valueIds: cleanValueIds }] },
+          ...(prod.productTagLinks.length
+            ? { productTagLinks: { create: prod.productTagLinks.map((l) => ({ tagId: l.tagId })) } }
+            : {}),
+        },
+      });
+      await tx.product.update({
+        where: { id: prod.id },
+        data: { templateId: created.id, updatedById: actor.userId },
+      });
+      return created;
+    });
+
+    await this.log(actor, 'product.template.promoted', tpl.id, { productId: prod.id, attributeId });
+    return this.template(actor, tpl.id);
+  }
+
+  async attachTemplateAttribute(
+    actor: ModuleActor,
+    templateId: string,
+    attributeId: string,
+    valueIds?: string[],
+  ): Promise<ProductTemplateDetailDto> {
+    await this.products.assertModuleActive(actor.tenantId);
+    const [tpl, attr] = await Promise.all([
+      this.prisma.productTemplate.findFirst({
+        where: { id: templateId, tenantId: actor.tenantId, companyId: actor.companyId },
+        include: { attributes: true },
+      }),
+      this.prisma.productAttribute.findFirst({
+        where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId },
+        include: { values: { select: { id: true } } },
+      }),
+    ]);
+    if (!tpl) throw new NotFoundException('Product template not found');
+    if (!attr) throw new NotFoundException('Attribute not found');
+    if (tpl.attributes.some((a) => a.attributeId === attributeId)) {
+      throw new ConflictException(`Attribute "${attr.name}" is already attached to this template.`);
+    }
+    if (tpl.attributes.length >= 3) {
+      throw new BadRequestException('A template can have at most three variant attributes.');
+    }
+    const validValueSet = new Set(attr.values.map((v) => v.id));
+    const cleanValueIds = (valueIds ?? []).filter((id) => validValueSet.has(id));
+    await this.prisma.productTemplateAttribute.create({
+      data: {
+        templateId,
+        attributeId,
+        sequence: tpl.attributes.length,
+        valueIds: cleanValueIds,
+      },
+    });
+    return this.template(actor, templateId);
+  }
+
+  async updateTemplateAttributeValues(
+    actor: ModuleActor,
+    templateId: string,
+    attributeId: string,
+    valueIds: string[],
+  ): Promise<ProductTemplateDetailDto> {
+    await this.products.assertModuleActive(actor.tenantId);
+    const [link, attr] = await Promise.all([
+      this.prisma.productTemplateAttribute.findFirst({
+        where: { templateId, attributeId, template: { tenantId: actor.tenantId, companyId: actor.companyId } },
+      }),
+      this.prisma.productAttribute.findFirst({
+        where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId },
+        include: { values: { select: { id: true } } },
+      }),
+    ]);
+    if (!link || !attr) throw new NotFoundException('Template attribute link not found');
+    const validValueSet = new Set(attr.values.map((v) => v.id));
+    const cleanValueIds = Array.from(new Set(valueIds ?? [])).filter((id) => validValueSet.has(id));
+    await this.prisma.productTemplateAttribute.update({
+      where: { id: link.id },
+      data: { valueIds: cleanValueIds },
+    });
+    return this.template(actor, templateId);
+  }
+
+  async detachTemplateAttribute(actor: ModuleActor, templateId: string, attributeId: string): Promise<ProductTemplateDetailDto> {
+    await this.products.assertModuleActive(actor.tenantId);
+    const tpl = await this.prisma.productTemplate.findFirst({
+      where: { id: templateId, tenantId: actor.tenantId, companyId: actor.companyId },
+      include: { attributes: true },
+    });
+    if (!tpl) throw new NotFoundException('Product template not found');
+    if (!tpl.attributes.some((a) => a.attributeId === attributeId)) {
+      throw new NotFoundException('Attribute is not attached to this template');
+    }
+    const generatedVariants = await this.prisma.product.count({
+      where: { templateId, variantKey: { not: null } },
+    });
+    if (tpl.attributes.length <= 1 && generatedVariants > 0) {
+      throw new BadRequestException('Remove or archive generated variants before removing the last attribute.');
+    }
+    await this.prisma.productTemplateAttribute.deleteMany({
+      where: { templateId, attributeId },
+    });
+    return this.template(actor, templateId);
   }
 
   async deleteTemplate(actor: ModuleActor, id: string): Promise<{ success: boolean; message: string }> {

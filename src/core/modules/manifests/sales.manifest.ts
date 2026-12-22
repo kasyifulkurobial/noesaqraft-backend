@@ -172,10 +172,9 @@ export const salesManifest: ModuleManifest = {
           id: 'sales-pricelists',
           label: 'Price Lists',
           icon: 'mdi-tag-outline',
-          path: '/retail/price-lists',
+          path: '/sales/price-lists',
           order: 30,
           permissions: ['sales.read'],
-          requiresModule: 'retail',
         },
         {
           id: 'sales-discount-loyalty',

@@ -352,6 +352,31 @@ export class ProductsService {
       saleTaxCodeName: product.saleTaxCode?.name ?? null,
       purchaseTaxCodeId: product.purchaseTaxCodeId,
       purchaseTaxCodeName: product.purchaseTaxCode?.name ?? null,
+      avataxCategoryId: product.avataxCategoryId ?? null,
+      avataxCategory: product.avataxCategory
+        ? { id: product.avataxCategory.id, code: product.avataxCategory.code, description: product.avataxCategory.description }
+        : null,
+      invoiceMailTemplateId: product.invoiceMailTemplateId ?? null,
+      invoiceMailTemplateName: product.invoiceMailTemplate?.name ?? null,
+      templateId: product.templateId ?? null,
+      isFavorite: Boolean(product.isFavorite),
+      quotationDescription: product.quotationDescription ?? null,
+      saleWarning: product.saleWarning ?? null,
+      optionalProductIds: product.optionalProductIds ?? [],
+      comboIds: product.comboIds ?? [],
+      tagIds: (product.productTagLinks ?? []).map((l) => l.tag.id),
+      tags: (product.productTagLinks ?? []).map((l) => l.tag),
+      variantValues: (product.variantValues ?? [])
+        .map((v) => ({
+          attributeId: v.attributeValue.attribute.id,
+          attributeName: v.attributeValue.attribute.name,
+          valueId: v.attributeValue.id,
+          valueName: v.attributeValue.name,
+          htmlColor: v.attributeValue.htmlColor ?? null,
+          seq: v.attributeValue.attribute.sequence,
+        }))
+        .sort((a, b) => a.seq - b.seq || a.attributeName.localeCompare(b.attributeName))
+        .map(({ seq: _seq, ...rest }) => rest),
       currencyCode: product.currencyCode,
       canBeSold: product.canBeSold,
       canBePurchased: product.canBePurchased,
@@ -495,6 +520,16 @@ export class ProductsService {
       purchaseUom: dto.purchaseUomId ? { connect: { id: dto.purchaseUomId } } : undefined,
       saleTaxCode: dto.saleTaxCodeId ? { connect: { id: dto.saleTaxCodeId } } : undefined,
       purchaseTaxCode: dto.purchaseTaxCodeId ? { connect: { id: dto.purchaseTaxCodeId } } : undefined,
+      avataxCategory: dto.avataxCategoryId ? { connect: { id: dto.avataxCategoryId } } : undefined,
+      invoiceMailTemplate: dto.invoiceMailTemplateId ? { connect: { id: dto.invoiceMailTemplateId } } : undefined,
+      isFavorite: dto.isFavorite ?? false,
+      quotationDescription: dto.quotationDescription ?? null,
+      saleWarning: dto.saleWarning ?? null,
+      optionalProductIds: dto.optionalProductIds ?? [],
+      comboIds: dto.comboIds ?? [],
+      ...(dto.tagIds?.length
+        ? { productTagLinks: { create: Array.from(new Set(dto.tagIds)).map((tagId) => ({ tagId })) } }
+        : {}),
       salePrice: salePriceDecimal,
       purchasePrice: purchasePriceDecimal,
       currencyCode: currencyOf(dto.currencyCode),
@@ -665,6 +700,24 @@ export class ProductsService {
     if (dto.purchaseTaxCodeId !== undefined) {
       await this.taxes.assertDefaultCode(tenantId, companyId, dto.purchaseTaxCodeId, 'PURCHASE');
       updateData.purchaseTaxCode = dto.purchaseTaxCodeId ? { connect: { id: dto.purchaseTaxCodeId } } : { disconnect: true };
+    }
+    if (dto.avataxCategoryId !== undefined) {
+      updateData.avataxCategory = dto.avataxCategoryId ? { connect: { id: dto.avataxCategoryId } } : { disconnect: true };
+    }
+    if (dto.invoiceMailTemplateId !== undefined) {
+      updateData.invoiceMailTemplate = dto.invoiceMailTemplateId ? { connect: { id: dto.invoiceMailTemplateId } } : { disconnect: true };
+    }
+    if (dto.isFavorite !== undefined) updateData.isFavorite = dto.isFavorite;
+    if (dto.quotationDescription !== undefined) updateData.quotationDescription = dto.quotationDescription;
+    if (dto.saleWarning !== undefined) updateData.saleWarning = dto.saleWarning;
+    if (dto.optionalProductIds !== undefined) updateData.optionalProductIds = dto.optionalProductIds;
+    if (dto.comboIds !== undefined) updateData.comboIds = dto.comboIds;
+    if (dto.tagIds !== undefined) {
+      const uniqueTagIds = Array.from(new Set(dto.tagIds));
+      updateData.productTagLinks = {
+        deleteMany: {},
+        create: uniqueTagIds.map((tagId) => ({ tagId })),
+      };
     }
     if (dto.purchasePrice !== undefined) {
       updateData.purchasePrice = new Prisma.Decimal(dto.purchasePrice);

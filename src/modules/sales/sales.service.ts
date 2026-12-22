@@ -1416,22 +1416,43 @@ export class SalesService {
       const baseQuantity = new Prisma.Decimal(line.quantity ?? 1).mul(uomRatio);
 
       // Check pricelist item matching converted base quantity >= minQuantity
-      const matchingItems = priceListItems.filter(
-        (i) =>
-          (i.productId === line.productId ||
-            (product.templateId && i.templateId === product.templateId)) &&
-          baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1)),
-      );
-      matchingItems.sort((a, b) => {
-        const aProd = a.productId ? 1 : 0;
-        const bProd = b.productId ? 1 : 0;
-        if (aProd !== bProd) return bProd - aProd;
+      const refDay = (orderDate ?? new Date()).toISOString().slice(0, 10);
+      const scopeRank = (i: any) => {
+        const s = i.applyOn || (i.productId ? 'PRODUCT' : i.templateId ? 'TEMPLATE' : i.categoryId ? 'CATEGORY' : 'ALL');
+        return s === 'PRODUCT' ? 4 : s === 'TEMPLATE' ? 3 : s === 'CATEGORY' ? 2 : 1;
+      };
+      const matchingItems = priceListItems.filter((i: any) => {
+        const sDay = i.startDate ? i.startDate.toISOString().slice(0, 10) : null;
+        const eDay = i.endDate ? i.endDate.toISOString().slice(0, 10) : null;
+        if (sDay && refDay < sDay) return false;
+        if (eDay && refDay > eDay) return false;
+        if (!baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1))) return false;
+        const scope = i.applyOn || (i.productId ? 'PRODUCT' : i.templateId ? 'TEMPLATE' : i.categoryId ? 'CATEGORY' : 'ALL');
+        if (scope === 'PRODUCT') return i.productId === line.productId;
+        if (scope === 'TEMPLATE') return Boolean(product.templateId && i.templateId === product.templateId);
+        if (scope === 'CATEGORY') return Boolean(product.categoryId && i.categoryId === product.categoryId);
+        return scope === 'ALL';
+      });
+      matchingItems.sort((a: any, b: any) => {
+        const rankDiff = scopeRank(b) - scopeRank(a);
+        if (rankDiff !== 0) return rankDiff;
         return Number(b.minQuantity || 1) - Number(a.minQuantity || 1);
       });
-      const pli = matchingItems[0];
+      const pli: any = matchingItems[0];
       if (pli) {
-        if (pli.fixedPrice !== null && (line.unitPrice === undefined || line.unitPrice === null)) {
+        const compute = pli.computePrice || (pli.fixedPrice !== null ? 'FIXED' : 'DISCOUNT');
+        if (compute === 'FIXED' && pli.fixedPrice !== null && (line.unitPrice === undefined || line.unitPrice === null)) {
           resolvedPrice = new Prisma.Decimal(pli.fixedPrice);
+        } else if (compute === 'FORMULA') {
+          if (line.unitPrice === undefined || line.unitPrice === null) {
+            const baseVal = pli.base === 'STANDARD_PRICE' ? new Prisma.Decimal(product.purchasePrice) : new Prisma.Decimal(product.salePrice);
+            const disc = new Prisma.Decimal(pli.discountPercent ?? 0);
+            const surcharge = new Prisma.Decimal(pli.priceSurcharge ?? 0);
+            resolvedPrice = Prisma.Decimal.max(
+              0,
+              baseVal.mul(new Prisma.Decimal(100).sub(disc)).div(100).add(surcharge).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+            );
+          }
         } else if (pli.discountPercent !== null) {
           if (line.unitPrice === undefined || line.unitPrice === null) {
             resolvedPrice = new Prisma.Decimal(product.salePrice);
