@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, SalesTeam, SalesTeamMember, User } from '@prisma/client';
-import type { SalesTeamDto } from '@nusa-erp/core-manifest';
+import type { SalesTeamAcceptEmailsFrom, SalesTeamDto } from '@nusa-erp/core-manifest';
 import { lockNames, sameName } from '../../common/unique-name';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, providedFields } from '../audit/audit.service';
@@ -14,21 +14,36 @@ export interface CommercialActor {
 }
 
 type TeamWithRelations = SalesTeam & {
-  leader: Pick<User, 'id' | 'fullName'> | null;
+  company?: { name: string } | null;
+  leader: Pick<User, 'id' | 'fullName' | 'email'> | null;
   members: Array<SalesTeamMember & { user: Pick<User, 'id' | 'fullName' | 'email'> }>;
 };
+
+const TEAM_INCLUDE = {
+  company: { select: { name: true } },
+  leader: { select: { id: true, fullName: true, email: true } },
+  members: {
+    include: { user: { select: { id: true, fullName: true, email: true } } },
+  },
+} as const;
 
 function toDto(t: TeamWithRelations): SalesTeamDto {
   return {
     id: t.id,
     companyId: t.companyId,
+    companyName: t.company?.name ?? null,
     name: t.name,
     leaderId: t.leaderId,
     leaderName: t.leader?.fullName ?? null,
+    leaderEmail: t.leader?.email ?? null,
     invoicingTarget: t.invoicingTarget.toFixed(2),
     currencyCode: t.currencyCode,
     sequence: t.sequence,
     isActive: t.isActive,
+    useOpportunities: t.useOpportunities ?? true,
+    useLeads: t.useLeads ?? true,
+    emailAlias: t.emailAlias ?? null,
+    acceptEmailsFrom: (t.acceptEmailsFrom as SalesTeamAcceptEmailsFrom) || 'EVERYONE',
     assignmentEnabled: t.assignmentEnabled ?? false,
     assignmentDomain: t.assignmentDomain ?? null,
     assignmentMax: t.assignmentMax ?? 30,
@@ -102,15 +117,15 @@ export class SalesTeamsService {
     }
   }
 
-  async getCompanyUsers(actor: CommercialActor): Promise<Array<{ id: string; fullName: string }>> {
+  async getCompanyUsers(actor: CommercialActor): Promise<Array<{ id: string; fullName: string; email: string }>> {
     const memberships = await this.prisma.membership.findMany({
       where: { companyId: actor.companyId, isActive: true, user: { isActive: true } },
       select: {
-        user: { select: { id: true, fullName: true } },
+        user: { select: { id: true, fullName: true, email: true } },
       },
       orderBy: { user: { fullName: 'asc' } },
     });
-    return memberships.map((m) => ({ id: m.user.id, fullName: m.user.fullName }));
+    return memberships.map((m) => ({ id: m.user.id, fullName: m.user.fullName, email: m.user.email }));
   }
 
   async list(actor: CommercialActor, includeInactive = false): Promise<SalesTeamDto[]> {
@@ -121,12 +136,7 @@ export class SalesTeamsService {
         companyId: actor.companyId,
         ...(includeInactive ? {} : { isActive: true }),
       },
-      include: {
-        leader: { select: { id: true, fullName: true } },
-        members: {
-          include: { user: { select: { id: true, fullName: true, email: true } } },
-        },
-      },
+      include: TEAM_INCLUDE,
       orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
     });
 
@@ -136,12 +146,7 @@ export class SalesTeamsService {
   async get(actor: CommercialActor, id: string): Promise<SalesTeamDto> {
     const row = await this.prisma.salesTeam.findFirst({
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
-      include: {
-        leader: { select: { id: true, fullName: true } },
-        members: {
-          include: { user: { select: { id: true, fullName: true, email: true } } },
-        },
-      },
+      include: TEAM_INCLUDE,
     });
     if (!row) throw new NotFoundException(`Sales team with id ${id} not found`);
     return toDto(row);
@@ -179,6 +184,10 @@ export class SalesTeamsService {
           invoicingTarget: new Prisma.Decimal(dto.invoicingTarget || 0),
           sequence: dto.sequence ?? 10,
           isActive: dto.isActive ?? true,
+          useOpportunities: dto.useOpportunities ?? true,
+          useLeads: dto.useLeads ?? true,
+          emailAlias: dto.emailAlias?.trim().toLowerCase() || null,
+          acceptEmailsFrom: dto.acceptEmailsFrom ?? 'EVERYONE',
           assignmentEnabled: dto.assignmentEnabled ?? false,
           assignmentDomain: dto.assignmentDomain ?? null,
           assignmentMax: dto.assignmentMax ?? 30,
@@ -196,12 +205,7 @@ export class SalesTeamsService {
               }
             : undefined,
         },
-        include: {
-          leader: { select: { id: true, fullName: true } },
-          members: {
-            include: { user: { select: { id: true, fullName: true, email: true } } },
-          },
-        },
+        include: TEAM_INCLUDE,
       });
     });
 
@@ -269,17 +273,16 @@ export class SalesTeamsService {
           ...(dto.invoicingTarget !== undefined ? { invoicingTarget: new Prisma.Decimal(dto.invoicingTarget) } : {}),
           ...(dto.sequence !== undefined ? { sequence: dto.sequence } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+          ...(dto.useOpportunities !== undefined ? { useOpportunities: dto.useOpportunities } : {}),
+          ...(dto.useLeads !== undefined ? { useLeads: dto.useLeads } : {}),
+          ...(dto.emailAlias !== undefined ? { emailAlias: dto.emailAlias?.trim().toLowerCase() || null } : {}),
+          ...(dto.acceptEmailsFrom !== undefined ? { acceptEmailsFrom: dto.acceptEmailsFrom } : {}),
           ...(dto.assignmentEnabled !== undefined ? { assignmentEnabled: dto.assignmentEnabled } : {}),
           ...(dto.assignmentDomain !== undefined ? { assignmentDomain: dto.assignmentDomain } : {}),
           ...(dto.assignmentMax !== undefined ? { assignmentMax: dto.assignmentMax } : {}),
           version: { increment: 1 },
         },
-        include: {
-          leader: { select: { id: true, fullName: true } },
-          members: {
-            include: { user: { select: { id: true, fullName: true, email: true } } },
-          },
-        },
+        include: TEAM_INCLUDE,
       });
     });
 

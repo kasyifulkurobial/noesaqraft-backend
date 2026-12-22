@@ -11,6 +11,7 @@ export const productsManifest: ModuleManifest = {
   category: 'operations',
   sequence: 20,
   isCore: false,
+  isApplication: false,
   dependencies: [],
   capabilities: [
     'products.master',
@@ -58,56 +59,6 @@ export const productsManifest: ModuleManifest = {
       category: 'Products',
     },
   ],
-  navigation: [
-    {
-      id: 'products-all',
-      label: 'Products',
-      icon: 'mdi-package-variant-closed',
-      path: '/products',
-      order: 10,
-      permissions: ['products.read'],
-    },
-    {
-      id: 'products-templates',
-      label: 'Product Variants',
-      icon: 'mdi-shape-plus-outline',
-      path: '/products/templates',
-      order: 20,
-      permissions: ['products.read'],
-    },
-    {
-      id: 'products-configuration-group',
-      label: 'Configuration',
-      icon: 'mdi-cog-outline',
-      path: '/products/categories',
-      order: 30,
-      permissions: ['products.read'],
-      children: [
-        {
-          id: 'products-categories',
-          label: 'Product Categories',
-          icon: 'mdi-shape-outline',
-          path: '/products/categories',
-          order: 10,
-          permissions: ['products.categories.manage'],
-        },
-        {
-          id: 'products-uom',
-          label: 'Units of Measure',
-          icon: 'mdi-scale-balance',
-          path: '/products/uom',
-          order: 20,
-          permissions: ['products.uom.manage'],
-        },
-        {
-          id: 'products-attributes',
-          label: 'Variant Attributes',
-          icon: 'mdi-format-list-checks',
-          path: '/products/attributes',
-          order: 30,
-          permissions: ['products.read'],
-        },
-      ],
-    },
-  ],
+  // Shared foundation catalog: opened inside Sales, Purchase, Inventory, POS and Manufacturing menus (like Odoo product)
+  navigation: [],
 };

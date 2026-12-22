@@ -14,7 +14,7 @@ import {
 } from '@nestjs/common';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { ProductCategoriesService } from './product-categories.service';
-import { CreateProductCategoryDto, UpdateProductCategoryDto } from './dto/category.dto';
+import { CreateProductCategoryDto, UpdateProductCategoryDto, CreateAvataxCategoryDto } from './dto/category.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { ProductsActiveGuard } from './products-active.guard';
@@ -42,6 +42,22 @@ export class ProductCategoriesController {
   async findAll(@CurrentUser() user: TenantContext) {
     const companyId = this.getActiveCompanyId(user);
     return this.categoriesService.findAll(user.tenantId, companyId);
+  }
+
+  @Get('avatax-categories')
+  @RequirePermissions('products.read')
+  async listAvataxCategories(@CurrentUser() user: TenantContext) {
+    return this.categoriesService.listAvataxCategories(user.tenantId);
+  }
+
+  @Post('avatax-categories')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions('products.categories.manage')
+  async createAvataxCategory(
+    @CurrentUser() user: TenantContext,
+    @Body() dto: CreateAvataxCategoryDto,
+  ) {
+    return this.categoriesService.createAvataxCategory(user.tenantId, dto);
   }
 
   /**

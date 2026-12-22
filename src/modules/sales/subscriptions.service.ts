@@ -71,6 +71,7 @@ export class SubscriptionsService {
       where: { tenantId, companyId },
       orderBy: { sequence: 'asc' },
       include: {
+        company: { select: { name: true } },
         _count: {
           select: { salesOrders: true },
         },
@@ -83,6 +84,7 @@ export class SubscriptionsService {
         where: { tenantId, companyId },
         orderBy: { sequence: 'asc' },
         include: {
+          company: { select: { name: true } },
           _count: {
             select: { salesOrders: true },
           },
@@ -93,10 +95,12 @@ export class SubscriptionsService {
     return plans.map((p) => ({
       id: p.id,
       companyId: p.companyId,
+      companyName: p.company?.name ?? null,
       name: p.name,
       billingPeriodValue: p.billingPeriodValue,
       billingPeriodUnit: p.billingPeriodUnit as BillingPeriodUnit,
       autoCloseLimit: p.autoCloseLimit,
+      userClosable: p.userClosable ?? true,
       sequence: p.sequence,
       isActive: p.isActive,
       subscriptionsCount: p._count.salesOrders,
@@ -131,6 +135,7 @@ export class SubscriptionsService {
           billingPeriodValue: dto.billingPeriodValue || 1,
           billingPeriodUnit: (dto.billingPeriodUnit || 'MONTH') as any,
           autoCloseLimit: dto.autoCloseLimit ?? 15,
+          userClosable: dto.userClosable !== undefined ? dto.userClosable : true,
           sequence: dto.sequence ?? 10,
           isActive: dto.isActive !== undefined ? dto.isActive : true,
         },
@@ -155,6 +160,7 @@ export class SubscriptionsService {
           billingPeriodValue: dto.billingPeriodValue !== undefined ? dto.billingPeriodValue : undefined,
           billingPeriodUnit: dto.billingPeriodUnit !== undefined ? (dto.billingPeriodUnit as any) : undefined,
           autoCloseLimit: dto.autoCloseLimit !== undefined ? dto.autoCloseLimit : undefined,
+          userClosable: dto.userClosable !== undefined ? dto.userClosable : undefined,
           sequence: dto.sequence !== undefined ? dto.sequence : undefined,
           isActive: dto.isActive !== undefined ? dto.isActive : undefined,
         },

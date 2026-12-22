@@ -34,6 +34,12 @@ export class ProductVariantsController {
     return this.variants.attributes(moduleActor(user));
   }
 
+  @Get('attributes/:id')
+  @RequirePermissions('products.read')
+  getAttribute(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.variants.getAttribute(moduleActor(user), id);
+  }
+
   @Post('attributes')
   @RequirePermissions('products.create')
   createAttribute(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: AttributeDto) {

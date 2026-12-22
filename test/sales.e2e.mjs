@@ -546,4 +546,390 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.ok(typeof data.totalSentQuotationsAmount === 'string');
     assert.ok(Array.isArray(data.recentOrders));
   });
+
+  await t.test('19. Online Payments CRUD & M2M parity (Payment Methods & Payment Providers)', async () => {
+    const suffix = Date.now();
+    // Create primary payment method
+    const createPrimaryRes = await fetch(`${BASE_URL}/sales/payment-methods`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `E-Wallet E2E ${suffix}`,
+        code: `ewallet_e2e_${suffix}`,
+        sequence: 50,
+        isActive: true,
+        supportTokenization: true,
+        supportExpressCheckout: true,
+        supportManualCapture: 'FULL_ONLY',
+        supportRefund: 'PARTIAL',
+        countryCodes: ['id'],
+        currencyCodes: ['idr'],
+      }),
+    });
+    assert.equal(createPrimaryRes.status, 201);
+    const primaryMethod = await createPrimaryRes.json();
+    assert.deepEqual(primaryMethod.countryCodes, ['ID']);
+    assert.deepEqual(primaryMethod.currencyCodes, ['IDR']);
+
+    // Create child brand method linked to primary
+    const createBrandRes = await fetch(`${BASE_URL}/sales/payment-methods`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `OVO E2E ${suffix}`,
+        code: `ovo_e2e_${suffix}`,
+        sequence: 51,
+        primaryMethodId: primaryMethod.id,
+      }),
+    });
+    assert.equal(createBrandRes.status, 201);
+    const brandMethod = await createBrandRes.json();
+    assert.equal(brandMethod.primaryMethodId, primaryMethod.id);
+
+    // Reject staff (sales.read only) from mutating payment provider
+    const forbiddenRes = await fetch(`${BASE_URL}/sales/payment-providers`, {
+      method: 'POST',
+      headers: staffHeaders,
+      body: JSON.stringify({ name: `Blocked ${suffix}`, code: 'custom' }),
+    });
+    assert.equal(forbiddenRes.status, 403);
+
+    // Create payment provider linked to primaryMethod
+    const createProviderRes = await fetch(`${BASE_URL}/sales/payment-providers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Gateway E2E ${suffix}`,
+        code: 'midtrans',
+        state: 'TEST',
+        isPublished: true,
+        allowTokenization: true,
+        maximumAmount: 25000000,
+        countryCodes: ['id', 'sg'],
+        currencyCodes: ['idr'],
+        credentials: { merchantId: 'M-E2E-1', clientKey: 'CK-E2E' },
+        paymentMethodIds: [primaryMethod.id],
+      }),
+    });
+    assert.equal(createProviderRes.status, 201);
+    const provider = await createProviderRes.json();
+    assert.equal(provider.state, 'TEST');
+    assert.equal(provider.isPublished, true);
+    assert.deepEqual(provider.paymentMethodIds, [primaryMethod.id]);
+    assert.equal(provider.credentials.merchantId, 'M-E2E-1');
+
+    // Duplicate name rejected (409)
+    const dupRes = await fetch(`${BASE_URL}/sales/payment-providers`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: `gateway e2e ${suffix}`, code: 'midtrans' }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Update provider state to ENABLED
+    const updateRes = await fetch(`${BASE_URL}/sales/payment-providers/${provider.id}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ state: 'ENABLED' }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updatedProvider = await updateRes.json();
+    assert.equal(updatedProvider.state, 'ENABLED');
+
+    // Verify GET method shows linked provider & brand
+    const getMethodRes = await fetch(`${BASE_URL}/sales/payment-methods/${primaryMethod.id}`, {
+      headers: adminHeaders,
+    });
+    assert.equal(getMethodRes.status, 200);
+    const fetchedMethod = await getMethodRes.json();
+    assert.ok(fetchedMethod.providerIds.includes(provider.id));
+    assert.ok(fetchedMethod.brandMethods.some((b) => b.id === brandMethod.id));
+
+    // Clean up test records via API DELETE
+    const delProvider = await fetch(`${BASE_URL}/sales/payment-providers/${provider.id}`, {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    assert.equal(delProvider.status, 200);
+
+    const delBrand = await fetch(`${BASE_URL}/sales/payment-methods/${brandMethod.id}`, {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    assert.equal(delBrand.status, 200);
+
+    const delPrimary = await fetch(`${BASE_URL}/sales/payment-methods/${primaryMethod.id}`, {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    assert.equal(delPrimary.status, 200);
+  });
+
+  await t.test('20. Sales Config Odoo parity (Mail Templates, Quote Calculator, Avatax Categories, Attributes, Activity Types & Plans)', async () => {
+    const suffix = Date.now();
+    // 1. Reusable Mail Template + Quotation Template Quote Calculator
+    const mailRes = await fetch(`${BASE_URL}/sales/mail-templates`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Confirm E2E ${suffix}`,
+        model: 'sales.order',
+        subject: 'Order Confirmation E2E',
+        body: 'Thank you for your order!',
+      }),
+    });
+    assert.equal(mailRes.status, 201);
+    const mailTpl = await mailRes.json();
+
+    const qtRes = await fetch(`${BASE_URL}/sales/quotation-templates`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `QT Calc E2E ${suffix}`,
+        validityDays: 21,
+        quoteCalculator: 'Shipping & Assembly costs',
+        mailTemplateId: mailTpl.id,
+        lines: [],
+      }),
+    });
+    assert.equal(qtRes.status, 201);
+    const qt = await qtRes.json();
+    assert.equal(qt.quoteCalculator, 'Shipping & Assembly costs');
+    assert.equal(qt.mailTemplateId, mailTpl.id);
+
+    // 2. Avatax Category + Product Category
+    const avaRes = await fetch(`${BASE_URL}/product-categories/avatax-categories`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ code: `AV${String(suffix).slice(-6)}`, description: 'E2E Tax Category' }),
+    });
+    assert.equal(avaRes.status, 201);
+    const ava = await avaRes.json();
+
+    const catRes = await fetch(`${BASE_URL}/product-categories`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: `Cat E2E ${suffix}`, avataxCategoryId: ava.id }),
+    });
+    assert.equal(catRes.status, 201);
+    const cat = await catRes.json();
+    assert.equal(cat.avataxCategoryId, ava.id);
+    assert.equal(cat.avataxCategory.code, ava.code);
+
+    // 3. Product Attribute with DisplayType + CreateVariant + isCustom + htmlColor
+    const attrCreateRes = await fetch(`${BASE_URL}/product-variants/attributes`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Shade E2E ${suffix}`,
+        displayType: 'COLOR',
+        createVariant: 'DYNAMIC',
+        values: [{ name: 'Navy', code: `NV${String(suffix).slice(-4)}`, isCustom: true, htmlColor: '#001F3F', priceExtra: 5000 }],
+      }),
+    });
+    assert.equal(attrCreateRes.status, 201);
+    const attrsList = await attrCreateRes.json();
+    const createdAttr = attrsList.find((a) => a.name === `Shade E2E ${suffix}`);
+    assert.ok(createdAttr);
+    assert.equal(createdAttr.displayType, 'COLOR');
+    assert.equal(createdAttr.createVariant, 'DYNAMIC');
+    assert.equal(createdAttr.values[0].isCustom, true);
+    assert.equal(createdAttr.values[0].htmlColor, '#001F3F');
+
+    // 4. Activity Type + Activity Plan
+    const actRes = await fetch(`${BASE_URL}/activities/types`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Followup E2E ${suffix}`,
+        category: 'PHONECALL',
+        decorationType: 'WARNING',
+        defaultDelayDays: 2,
+        delayUnit: 'WEEKS',
+        delayFrom: 'CURRENT_DATE',
+        chainingType: 'SUGGEST',
+        defaultNote: 'Discuss offer details',
+      }),
+    });
+    assert.equal(actRes.status, 201);
+    const actType = await actRes.json();
+    assert.equal(actType.category, 'PHONECALL');
+    assert.equal(actType.delayUnit, 'WEEKS');
+
+    const planRes = await fetch(`${BASE_URL}/crm/activity-plans`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Sales Plan E2E ${suffix}`,
+        resModel: 'SALES_ORDER',
+        isActive: true,
+        templates: [
+          {
+            sequence: 10,
+            activityTypeId: actType.id,
+            summary: 'Check order readiness',
+            responsibleType: 'ON_DEMAND',
+            delayCount: 3,
+            delayUnit: 'DAYS',
+            delayFrom: 'BEFORE_PLAN_DATE',
+            nextActivityIds: [actType.id],
+          },
+        ],
+      }),
+    });
+    assert.equal(planRes.status, 201);
+    const plan = await planRes.json();
+    assert.equal(plan.resModel, 'SALES_ORDER');
+    assert.equal(plan.templates[0].responsibleType, 'ON_DEMAND');
+    assert.equal(plan.templates[0].delayFrom, 'BEFORE_PLAN_DATE');
+
+    // Cleanup
+    await fetch(`${BASE_URL}/crm/activity-plans/${plan.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/activities/types/${actType.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/product-variants/attributes/${createdAttr.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/product-categories/${cat.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/sales/quotation-templates/${qt.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/sales/mail-templates/${mailTpl.id}`, { method: 'DELETE', headers: adminHeaders });
+  });
+
+  await t.test('21. Gift Cards & eWallet program lifecycle + balance history', async () => {
+    const suffix = Date.now();
+    const progRes = await fetch(`${BASE_URL}/sales/gift-cards-ewallet`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Gift E2E ${suffix}`,
+        programType: 'GIFT_CARD',
+        portalPointName: 'Rp',
+        isActive: true,
+      }),
+    });
+    assert.equal(progRes.status, 201);
+    const prog = await progRes.json();
+    assert.equal(prog.programType, 'GIFT_CARD');
+
+    const genRes = await fetch(`${BASE_URL}/sales/gift-cards-ewallet/${prog.id}/cards/generate`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        mode: 'ANONYMOUS',
+        quantity: 2,
+        points: 250000,
+        description: 'E2E Issued',
+      }),
+    });
+    assert.equal(genRes.status, 201);
+    const cards = await genRes.json();
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].points, 250000);
+
+    const adjRes = await fetch(`${BASE_URL}/sales/gift-cards-ewallet/cards/${cards[0].id}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ delta: 50000, description: 'E2E Top-up' }),
+    });
+    assert.equal(adjRes.status, 200);
+    const adjCard = await adjRes.json();
+    assert.equal(adjCard.points, 300000);
+    assert.equal(adjCard.histories.length, 2);
+
+    const delRes = await fetch(`${BASE_URL}/sales/gift-cards-ewallet/${prog.id}`, {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    assert.equal(delRes.status, 200);
+  });
+
+  await t.test('22. Commissions plan lifecycle, adjustments & periodic report calculation', async () => {
+    const suffix = Date.now();
+    const meRes = await fetch(`${BASE_URL}/auth/me`, { headers: adminHeaders });
+    assert.equal(meRes.status, 200);
+    const meData = await meRes.json();
+    const adminUserId = meData.user?.id || meData.id;
+    assert.ok(adminUserId);
+
+    const createRes = await fetch(`${BASE_URL}/sales/commissions/plans`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `Commission E2E ${suffix}`,
+        planType: 'TARGET',
+        userType: 'PERSON',
+        commissionAmount: 4000000,
+        dateFrom: '2026-01-01',
+        dateTo: '2026-03-31',
+        periodicity: 'MONTH',
+        levels: [
+          { sequence: 10, targetRate: 0, amount: 0, amountRate: 0 },
+          { sequence: 20, targetRate: 100, amount: 4000000, amountRate: 100 },
+        ],
+        achievements: [{ achievementType: 'AMOUNT_INVOICED', rate: 100 }],
+        users: [{ userId: adminUserId }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const plan = await createRes.json();
+    assert.equal(plan.state, 'DRAFT');
+    assert.equal(plan.targets.length, 3);
+
+    const updatedTargets = plan.targets.map((trg) => ({
+      name: trg.name,
+      dateFrom: trg.dateFrom.slice(0, 10),
+      dateTo: trg.dateTo.slice(0, 10),
+      paymentDate: trg.paymentDate.slice(0, 10),
+      amount: 10000000,
+      paymentAmount: 0,
+    }));
+    const putRes = await fetch(`${BASE_URL}/sales/commissions/plans/${plan.id}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ targets: updatedTargets }),
+    });
+    assert.equal(putRes.status, 200);
+
+    const appRes = await fetch(`${BASE_URL}/sales/commissions/plans/${plan.id}/approve`, {
+      method: 'POST',
+      headers: adminHeaders,
+    });
+    assert.equal(appRes.status, 201);
+
+    const adjRes = await fetch(`${BASE_URL}/sales/commissions/adjustments`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        planId: plan.id,
+        userId: adminUserId,
+        date: '2026-01-15',
+        achieved: 10000000,
+        note: 'E2E Jan bonus',
+      }),
+    });
+    assert.equal(adjRes.status, 201);
+    const adj = await adjRes.json();
+
+    const achRes = await fetch(`${BASE_URL}/sales/commissions/achievements?planId=${plan.id}`, {
+      headers: adminHeaders,
+    });
+    assert.equal(achRes.status, 200);
+    const achRows = await achRes.json();
+    const adjRow = achRows.find((r) => r.id === adj.id && r.achieved === 10000000);
+    assert.ok(adjRow);
+    assert.equal(adjRow.targetName, 'Jan 2026');
+    assert.equal(adjRow.targetAmount, 10000000);
+    assert.equal(adjRow.achievedRate, 100);
+
+    const repRes = await fetch(`${BASE_URL}/sales/commissions/report?planId=${plan.id}`, {
+      headers: adminHeaders,
+    });
+    assert.equal(repRes.status, 200);
+    const repRows = await repRes.json();
+    const janRow = repRows.find((r) => r.targetName === 'Jan 2026');
+    assert.ok(janRow);
+    assert.ok(janRow.achieved >= 10000000);
+    assert.ok(janRow.achievedRate >= 100);
+    assert.ok(janRow.commission >= 4000000);
+
+    await fetch(`${BASE_URL}/sales/commissions/adjustments/${adj.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/sales/commissions/plans/${plan.id}`, { method: 'DELETE', headers: adminHeaders });
+  });
 });

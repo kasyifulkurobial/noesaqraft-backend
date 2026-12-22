@@ -8,8 +8,8 @@ import {
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
-import { CreateProductCategoryDto, UpdateProductCategoryDto } from './dto/category.dto';
-import { ProductCategoryDto } from '@nusa-erp/core-manifest';
+import { CreateProductCategoryDto, UpdateProductCategoryDto, CreateAvataxCategoryDto } from './dto/category.dto';
+import { AvataxCategoryDto, ProductCategoryDto } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
 import { isUniqueViolation } from './unique-conflict';
 
@@ -99,6 +99,7 @@ export class ProductCategoriesService {
       where: { tenantId, companyId },
       include: {
         parent: { select: { id: true, name: true } },
+        avataxCategory: { select: { id: true, code: true, description: true } },
         _count: { select: { products: true } },
       },
       orderBy: [{ name: 'asc' }],
@@ -115,6 +116,10 @@ export class ProductCategoriesService {
         code: c.code,
         parentId: c.parentId,
         parentName: c.parent?.name || null,
+        avataxCategoryId: c.avataxCategoryId ?? null,
+        avataxCategory: c.avataxCategory
+          ? { id: c.avataxCategory.id, code: c.avataxCategory.code, description: c.avataxCategory.description }
+          : null,
         costingMethod: c.costingMethod,
         valuationMode: c.valuationMode,
         isActive: c.isActive,
@@ -186,6 +191,31 @@ export class ProductCategoriesService {
     }
   }
 
+  async listAvataxCategories(tenantId: string): Promise<AvataxCategoryDto[]> {
+    await this.assertModuleActive(tenantId);
+    const rows = await this.prisma.avataxCategory.findMany({
+      where: { tenantId },
+      orderBy: [{ code: 'asc' }],
+    });
+    return rows.map((r) => ({ id: r.id, code: r.code, description: r.description }));
+  }
+
+  async createAvataxCategory(tenantId: string, dto: CreateAvataxCategoryDto): Promise<AvataxCategoryDto> {
+    await this.assertModuleActive(tenantId);
+    const code = dto.code.trim().toUpperCase();
+    const description = dto.description.trim();
+    const existing = await this.prisma.avataxCategory.findFirst({
+      where: { tenantId, code },
+    });
+    if (existing) {
+      throw new BadRequestException(`Avatax Category code "${code}" already exists.`);
+    }
+    const created = await this.prisma.avataxCategory.create({
+      data: { tenantId, code, description },
+    });
+    return { id: created.id, code: created.code, description: created.description };
+  }
+
   /**
    * Create category
    */
@@ -207,8 +237,12 @@ export class ProductCategoriesService {
     if (dto.parentId) {
       await this.validateParentCategory(tenantId, companyId, dto.parentId);
     }
+    if (dto.avataxCategoryId) {
+      const ava = await this.prisma.avataxCategory.findFirst({ where: { id: dto.avataxCategoryId, tenantId }, select: { id: true } });
+      if (!ava) throw new BadRequestException('Selected Avatax category does not exist.');
+    }
 
-    let created: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } } } }>;
+    let created: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } }; avataxCategory: { select: { id: true; code: true; description: true } } } }>;
     try {
       created = await this.prisma.productCategory.create({
         data: {
@@ -217,12 +251,14 @@ export class ProductCategoriesService {
           name: dto.name,
           code: dto.code || null,
           parentId: dto.parentId || null,
+          avataxCategoryId: dto.avataxCategoryId || null,
           costingMethod: dto.costingMethod || 'AVCO',
           valuationMode: dto.valuationMode || 'AUTOMATED',
           isActive: true,
         },
         include: {
           parent: { select: { id: true, name: true } },
+          avataxCategory: { select: { id: true, code: true, description: true } },
         },
       });
     } catch (err) {
@@ -238,7 +274,7 @@ export class ProductCategoriesService {
       action: 'PRODUCT_CATEGORY_CREATED',
       entity: 'ProductCategory',
       entityId: created.id,
-      payload: { name: created.name, code: created.code, parentId: created.parentId },
+      payload: { name: created.name, code: created.code, parentId: created.parentId, avataxCategoryId: created.avataxCategoryId },
     });
 
     return {
@@ -248,6 +284,10 @@ export class ProductCategoriesService {
       code: created.code,
       parentId: created.parentId,
       parentName: created.parent?.name || null,
+      avataxCategoryId: created.avataxCategoryId ?? null,
+      avataxCategory: created.avataxCategory
+        ? { id: created.avataxCategory.id, code: created.avataxCategory.code, description: created.avataxCategory.description }
+        : null,
       costingMethod: created.costingMethod,
       valuationMode: created.valuationMode,
       isActive: created.isActive,
@@ -285,10 +325,18 @@ export class ProductCategoriesService {
       }
     }
 
+    if (dto.avataxCategoryId) {
+      const ava = await this.prisma.avataxCategory.findFirst({ where: { id: dto.avataxCategoryId, tenantId }, select: { id: true } });
+      if (!ava) throw new BadRequestException('Selected Avatax category does not exist.');
+    }
+
     const updateData: Prisma.ProductCategoryUpdateInput = {};
     if (dto.name !== undefined) updateData.name = dto.name;
     if (dto.code !== undefined) updateData.code = dto.code;
     if (dto.parentId !== undefined) updateData.parent = dto.parentId ? { connect: { id: dto.parentId } } : { disconnect: true };
+    if (dto.avataxCategoryId !== undefined) {
+      updateData.avataxCategory = dto.avataxCategoryId ? { connect: { id: dto.avataxCategoryId } } : { disconnect: true };
+    }
     if (dto.isActive !== undefined) updateData.isActive = dto.isActive;
     if (dto.costingMethod !== undefined) updateData.costingMethod = dto.costingMethod;
     if (dto.valuationMode !== undefined) updateData.valuationMode = dto.valuationMode;
@@ -296,7 +344,7 @@ export class ProductCategoriesService {
     // A new costing method changes what the stock of the category is worth: Inventory re-bases it in the same transaction
     const methodChanged = dto.costingMethod !== undefined && dto.costingMethod !== existing.costingMethod;
     const modeChanged = dto.valuationMode !== undefined && dto.valuationMode !== existing.valuationMode;
-    let updated: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } }; _count: { select: { products: true } } } }>;
+    let updated: Prisma.ProductCategoryGetPayload<{ include: { parent: { select: { id: true; name: true } }; avataxCategory: { select: { id: true; code: true; description: true } }; _count: { select: { products: true } } } }>;
     try {
       updated = await this.prisma.$transaction(async (tx) => {
         if (dto.parentId) {
@@ -308,6 +356,7 @@ export class ProductCategoriesService {
           data: updateData,
           include: {
             parent: { select: { id: true, name: true } },
+            avataxCategory: { select: { id: true, code: true, description: true } },
             _count: { select: { products: true } },
           },
         });
@@ -341,6 +390,10 @@ export class ProductCategoriesService {
       code: updated.code,
       parentId: updated.parentId,
       parentName: updated.parent?.name || null,
+      avataxCategoryId: updated.avataxCategoryId ?? null,
+      avataxCategory: updated.avataxCategory
+        ? { id: updated.avataxCategory.id, code: updated.avataxCategory.code, description: updated.avataxCategory.description }
+        : null,
       costingMethod: updated.costingMethod,
       valuationMode: updated.valuationMode,
       isActive: updated.isActive,

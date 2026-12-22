@@ -129,6 +129,8 @@ export const purchaseManifest: ModuleManifest = {
       children: [
         { id: 'purchase-settings', label: 'Settings', icon: 'mdi-tune', path: '/purchase/settings', order: 10, permissions: ['purchase.manage'] },
         { id: 'purchase-pricelists', label: 'Vendor Price Lists', icon: 'mdi-tag-multiple-outline', path: '/purchase/pricelists', order: 20, permissions: ['purchase.pricelists.manage', 'purchase.manage'] },
+        { id: 'purchase-product-categories', label: 'Product Categories', icon: 'mdi-shape-outline', path: '/products/categories', order: 30, permissions: ['products.categories.manage'] },
+        { id: 'purchase-product-uom', label: 'Units of Measure', icon: 'mdi-scale-balance', path: '/products/uom', order: 40, permissions: ['products.uom.manage'] },
       ],
     },
   ],

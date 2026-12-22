@@ -1,6 +1,7 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { IsMoney, IsWholeNumber } from '../../../common/numeric';
+import type { SalesTeamAcceptEmailsFrom } from '@nusa-erp/core-manifest';
 
 /** Largest value of the Decimal(15,2) and Int columns: a bigger one is a 400, not a database error */
 export const AMOUNT_MAX = 9_999_999_999_999.99;
@@ -12,6 +13,8 @@ const MEMBERS_MAX = 500;
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 export const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
+const ACCEPT_EMAILS_FROM = ['EVERYONE', 'PARTNERS', 'FOLLOWERS', 'EMPLOYEES'] as const;
+const ALIAS_PATTERN = /^[a-z0-9._+-]*$/;
 
 class SalesTeamFields {
   @IsOptional()
@@ -29,6 +32,25 @@ class SalesTeamFields {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  useOpportunities?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  useLeads?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() || null : value))
+  @IsString()
+  @MaxLength(120, { message: 'Email alias must be at most 120 characters' })
+  @Matches(ALIAS_PATTERN, { message: 'Email alias may only use lowercase letters, digits, ., _, + and -' })
+  emailAlias?: string | null;
+
+  @IsOptional()
+  @IsIn(ACCEPT_EMAILS_FROM, { message: 'Invalid accept emails policy' })
+  acceptEmailsFrom?: SalesTeamAcceptEmailsFrom;
 
   @IsOptional()
   @IsBoolean()

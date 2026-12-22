@@ -24,6 +24,12 @@ function assertTemplateValues(dto: UpdateQuotationTemplateInput): void {
   if (dto.validityDays !== undefined && (!Number.isInteger(dto.validityDays) || dto.validityDays < 1 || dto.validityDays > QUOTATION_VALIDITY_DAYS_MAX)) {
     throw new BadRequestException(`Validity must be between 1 and ${QUOTATION_VALIDITY_DAYS_MAX} days`);
   }
+  if (dto.prepaymentPercent !== undefined) {
+    const pct = Number(dto.prepaymentPercent);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      throw new BadRequestException('Prepayment percentage must be between 0 and 100');
+    }
+  }
 }
 
 @Injectable()
@@ -38,6 +44,10 @@ export class QuotationTemplatesService {
       },
       orderBy: [{ sequence: 'asc' }, { createdAt: 'desc' }],
       include: {
+        company: { select: { name: true } },
+        subscriptionPlan: { select: { id: true, name: true } },
+        journal: { select: { id: true, name: true } },
+        mailTemplate: { select: { id: true, name: true, subject: true, body: true } },
         _count: {
           select: { lines: true },
         },
@@ -47,8 +57,21 @@ export class QuotationTemplatesService {
     return templates.map((t) => ({
       id: t.id,
       companyId: t.companyId,
+      companyName: t.company?.name ?? null,
       name: t.name,
       validityDays: t.validityDays,
+      subscriptionPlanId: t.subscriptionPlanId ?? null,
+      subscriptionPlanName: t.subscriptionPlan?.name ?? null,
+      journalId: t.journalId ?? null,
+      journalName: t.journal?.name ?? null,
+      quoteCalculator: t.quoteCalculator ?? null,
+      mailTemplateId: t.mailTemplateId ?? null,
+      mailTemplateName: t.mailTemplate?.name ?? null,
+      confirmationEmailSubject: t.confirmationEmailSubject ?? t.mailTemplate?.subject ?? null,
+      confirmationEmailBody: t.confirmationEmailBody ?? t.mailTemplate?.body ?? null,
+      requireSignature: Boolean(t.requireSignature),
+      requirePayment: Boolean(t.requirePayment),
+      prepaymentPercent: t.prepaymentPercent.toFixed(2),
       notes: t.notes,
       termsAndConditions: t.termsAndConditions,
       isActive: t.isActive,
@@ -67,6 +90,10 @@ export class QuotationTemplatesService {
         companyId: actor.companyId,
       },
       include: {
+        company: { select: { name: true } },
+        subscriptionPlan: { select: { id: true, name: true } },
+        journal: { select: { id: true, name: true } },
+        mailTemplate: { select: { id: true, name: true, subject: true, body: true } },
         lines: {
           orderBy: { sequence: 'asc' },
           include: {
@@ -112,8 +139,21 @@ export class QuotationTemplatesService {
     return {
       id: template.id,
       companyId: template.companyId,
+      companyName: template.company?.name ?? null,
       name: template.name,
       validityDays: template.validityDays,
+      subscriptionPlanId: template.subscriptionPlanId ?? null,
+      subscriptionPlanName: template.subscriptionPlan?.name ?? null,
+      journalId: template.journalId ?? null,
+      journalName: template.journal?.name ?? null,
+      quoteCalculator: template.quoteCalculator ?? null,
+      mailTemplateId: template.mailTemplateId ?? null,
+      mailTemplateName: template.mailTemplate?.name ?? null,
+      confirmationEmailSubject: template.confirmationEmailSubject ?? template.mailTemplate?.subject ?? null,
+      confirmationEmailBody: template.confirmationEmailBody ?? template.mailTemplate?.body ?? null,
+      requireSignature: Boolean(template.requireSignature),
+      requirePayment: Boolean(template.requirePayment),
+      prepaymentPercent: template.prepaymentPercent.toFixed(2),
       notes: template.notes,
       termsAndConditions: template.termsAndConditions,
       isActive: template.isActive,
@@ -123,6 +163,34 @@ export class QuotationTemplatesService {
       createdAt: template.createdAt.toISOString(),
       updatedAt: template.updatedAt.toISOString(),
     };
+  }
+
+  private async assertReferences(actor: SalesActor, dto: CreateQuotationTemplateInput | UpdateQuotationTemplateInput) {
+    if (dto.subscriptionPlanId) {
+      const plan = await this.prisma.subscriptionPlan.findFirst({
+        where: { id: dto.subscriptionPlanId, tenantId: actor.tenantId, companyId: actor.companyId },
+        select: { id: true },
+      });
+      if (!plan) throw new BadRequestException('The selected subscription plan was not found in this company');
+    }
+    if (dto.journalId) {
+      const journal = await this.prisma.financialJournal.findFirst({
+        where: { id: dto.journalId, tenantId: actor.tenantId, companyId: actor.companyId, type: 'SALES', isActive: true },
+        select: { id: true },
+      });
+      if (!journal) throw new BadRequestException('The selected invoicing journal must be an active Sales journal of this company');
+    }
+    if (dto.mailTemplateId) {
+      const tpl = await this.prisma.mailTemplate.findFirst({
+        where: {
+          id: dto.mailTemplateId,
+          tenantId: actor.tenantId,
+          OR: [{ companyId: actor.companyId }, { companyId: null }],
+        },
+        select: { id: true },
+      });
+      if (!tpl) throw new BadRequestException('The selected confirmation email template was not found');
+    }
   }
 
   /** Units of measure are tenant-wide rows: a unit id of another tenant must not be attached to a template line */
@@ -189,6 +257,7 @@ export class QuotationTemplatesService {
       throw new BadRequestException('Template name is required');
     }
     assertTemplateValues(dto);
+    await this.assertReferences(actor, dto);
 
     const linesData = await this.buildLines(actor, dto.lines || []);
 
@@ -200,6 +269,15 @@ export class QuotationTemplatesService {
           companyId: actor.companyId,
           name: dto.name.trim(),
           validityDays: dto.validityDays ?? 30,
+          subscriptionPlanId: dto.subscriptionPlanId || null,
+          journalId: dto.journalId || null,
+          quoteCalculator: dto.quoteCalculator?.trim() || null,
+          mailTemplateId: dto.mailTemplateId || null,
+          confirmationEmailSubject: dto.confirmationEmailSubject?.trim() || null,
+          confirmationEmailBody: dto.confirmationEmailBody?.trim() || null,
+          requireSignature: Boolean(dto.requireSignature),
+          requirePayment: Boolean(dto.requirePayment),
+          prepaymentPercent: new Prisma.Decimal(dto.prepaymentPercent ?? 100),
           notes: dto.notes?.trim() || null,
           termsAndConditions: dto.termsAndConditions?.trim() || null,
           isActive: dto.isActive ?? true,
@@ -218,11 +296,21 @@ export class QuotationTemplatesService {
     await this.getById(actor, id);
     if (dto.name !== undefined && !dto.name.trim()) throw new BadRequestException('Template name is required');
     assertTemplateValues(dto);
+    await this.assertReferences(actor, dto);
     const linesData = dto.lines !== undefined ? await this.buildLines(actor, dto.lines) : undefined;
 
-    const data: Prisma.QuotationTemplateUpdateInput = {};
+    const data: Prisma.QuotationTemplateUncheckedUpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name.trim();
     if (dto.validityDays !== undefined) data.validityDays = dto.validityDays;
+    if (dto.subscriptionPlanId !== undefined) data.subscriptionPlanId = dto.subscriptionPlanId || null;
+    if (dto.journalId !== undefined) data.journalId = dto.journalId || null;
+    if (dto.quoteCalculator !== undefined) data.quoteCalculator = dto.quoteCalculator?.trim() || null;
+    if (dto.mailTemplateId !== undefined) data.mailTemplateId = dto.mailTemplateId || null;
+    if (dto.confirmationEmailSubject !== undefined) data.confirmationEmailSubject = dto.confirmationEmailSubject?.trim() || null;
+    if (dto.confirmationEmailBody !== undefined) data.confirmationEmailBody = dto.confirmationEmailBody?.trim() || null;
+    if (dto.requireSignature !== undefined) data.requireSignature = dto.requireSignature;
+    if (dto.requirePayment !== undefined) data.requirePayment = dto.requirePayment;
+    if (dto.prepaymentPercent !== undefined) data.prepaymentPercent = new Prisma.Decimal(dto.prepaymentPercent ?? 100);
     if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
     if (dto.termsAndConditions !== undefined) data.termsAndConditions = dto.termsAndConditions?.trim() || null;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;

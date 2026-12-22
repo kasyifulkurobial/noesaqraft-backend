@@ -3,8 +3,14 @@ import { Type } from 'class-transformer';
 import { MONEY_MAX, SEQUENCE_MAX } from '../product-limits';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
+const DISPLAY_TYPES = ['RADIO', 'PILLS', 'SELECT', 'COLOR', 'MULTI', 'IMAGE'] as const;
+const CREATE_VARIANTS = ['ALWAYS', 'DYNAMIC', 'NO_VARIANT'] as const;
 
 export class AttributeValueDto {
+  @IsOptional()
+  @IsUUID('all')
+  id?: string;
+
   @IsString()
   @MinLength(1, { message: 'Attribute value name is required' })
   @MaxLength(60)
@@ -13,6 +19,16 @@ export class AttributeValueDto {
   @IsString()
   @Matches(/^[A-Za-z0-9]{1,10}$/, { message: 'Value code must be 1–10 letters or digits (used in the SKU)' })
   code: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isCustom?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(20)
+  htmlColor?: string | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -37,11 +53,30 @@ export class UpdateAttributeDto {
   name?: string;
 
   @IsOptional()
+  @IsIn(DISPLAY_TYPES)
+  displayType?: (typeof DISPLAY_TYPES)[number];
+
+  @IsOptional()
+  @IsIn(CREATE_VARIANTS)
+  createVariant?: (typeof CREATE_VARIANTS)[number];
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(SEQUENCE_MAX)
   sequence?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => AttributeValueDto)
+  values?: AttributeValueDto[];
 }
 
 export class UpdateAttributeValueDto {
@@ -55,6 +90,16 @@ export class UpdateAttributeValueDto {
   @IsString()
   @Matches(/^[A-Za-z0-9]{1,10}$/, { message: 'Value code must be 1–10 letters or digits (used in the SKU)' })
   code?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isCustom?: boolean;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(20)
+  htmlColor?: string | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -78,15 +123,27 @@ export class AttributeDto {
   name: string;
 
   @IsOptional()
+  @IsIn(DISPLAY_TYPES)
+  displayType?: (typeof DISPLAY_TYPES)[number];
+
+  @IsOptional()
+  @IsIn(CREATE_VARIANTS)
+  createVariant?: (typeof CREATE_VARIANTS)[number];
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(SEQUENCE_MAX)
   sequence?: number;
 
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
   @IsArray()
   @ArrayMinSize(1, { message: 'Add at least one attribute value' })
-  @ArrayMaxSize(50)
+  @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => AttributeValueDto)
   values: AttributeValueDto[];

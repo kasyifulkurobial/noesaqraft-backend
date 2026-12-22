@@ -125,6 +125,7 @@ export class ModulesService implements OnModuleInit {
         category: manifest.category,
         sequence: manifest.sequence,
         isCore: manifest.isCore,
+        isApplication: manifest.isApplication ?? true,
         dependencies: manifest.dependencies,
         optionalDependencies: manifest.optionalDependencies ?? [],
         capabilities: manifest.capabilities,
@@ -456,8 +457,8 @@ export class ModulesService implements OnModuleInit {
     const items: NavigationItem[] = [];
 
     for (const manifest of this.getAllManifests()) {
-      // Installed Enterprise modules without entitlement keep their data but leave the navigation
-      if (!activeSet.has(manifest.id) || !entitlementOf(manifest).entitled) continue;
+      // Installed Enterprise modules without entitlement keep their data but leave the navigation; non-app foundation modules expose menus through host apps
+      if (!activeSet.has(manifest.id) || !entitlementOf(manifest).entitled || manifest.isApplication === false) continue;
 
       const allowed = (nav: NavigationItem) =>
         isSystemAdmin || !nav.permissions || nav.permissions.length === 0 || nav.permissions.some((p) => userPermissions.includes(p));

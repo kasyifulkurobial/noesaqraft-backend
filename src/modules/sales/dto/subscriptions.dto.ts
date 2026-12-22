@@ -36,6 +36,10 @@ class SubscriptionPlanFields {
   autoCloseLimit?: number;
 
   @IsOptional()
+  @IsBoolean()
+  userClosable?: boolean;
+
+  @IsOptional()
   @IsWholeNumber('Sequence')
   sequence?: number;
 

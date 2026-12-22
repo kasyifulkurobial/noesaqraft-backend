@@ -23,6 +23,7 @@
     "test:licensing": "node --test test/licensing.unit.mjs test/licensing.e2e.mjs",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
+    "db:seed": "pnpm build && node prisma/seed.mjs",
     "db:studio": "prisma studio",
     "license": "node tools/license-issuer/cli.mjs",
     "lint": "echo \"@nusa-erp/api linted\""
@@ -57,5 +58,8 @@
     "typescript": "^5.5.4"
   },
   "description": "Nusa ERP — NestJS backend API (modular monolith, Prisma, PostgreSQL)",
-  "packageManager": "pnpm@9.15.5"
+  "packageManager": "pnpm@9.15.5",
+  "prisma": {
+    "seed": "node prisma/seed.mjs"
+  }
 }

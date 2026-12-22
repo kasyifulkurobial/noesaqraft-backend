@@ -62,7 +62,7 @@ export class ActivityPlanTemplateDto {
   @IsOptional() @IsString() @MaxLength(5000)
   note?: string | null;
 
-  @IsOptional() @IsEnum(CrmPlanResponsibleType, { message: 'responsibleType must be SALESPERSON or OTHER' })
+  @IsOptional() @IsEnum(CrmPlanResponsibleType, { message: 'responsibleType must be ON_DEMAND, SALESPERSON or OTHER' })
   responsibleType?: CrmPlanResponsibleType;
 
   @IsOptional() @IsUUID(undefined, { message: 'responsibleUserId must be a UUID' })
@@ -74,13 +74,19 @@ export class ActivityPlanTemplateDto {
   @IsOptional() @IsEnum(CrmPlanDelayUnit, { message: 'delayUnit must be DAYS, WEEKS or MONTHS' })
   delayUnit?: CrmPlanDelayUnit;
 
-  @IsOptional() @IsEnum(CrmPlanDelayFrom, { message: 'delayFrom must be PLAN_DATE or PREVIOUS_ACTIVITY' })
+  @IsOptional() @IsEnum(CrmPlanDelayFrom, { message: 'delayFrom must be PLAN_DATE, PREVIOUS_ACTIVITY, BEFORE_PLAN_DATE or AFTER_PLAN_DATE' })
   delayFrom?: CrmPlanDelayFrom;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsUUID(undefined, { each: true })
+  nextActivityIds?: string[];
 }
 
 export class CreateActivityPlanDto {
   @IsString() @IsNotEmpty({ message: 'Name is required' }) @MaxLength(120)
   name: string;
+
+  @IsOptional() @IsString() @MaxLength(40)
+  resModel?: string;
 
   @IsOptional() @IsBoolean()
   isActive?: boolean;
@@ -92,6 +98,9 @@ export class CreateActivityPlanDto {
 export class UpdateActivityPlanDto {
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(120)
   name?: string;
+
+  @IsOptional() @IsString() @MaxLength(40)
+  resModel?: string;
 
   @IsOptional() @IsBoolean()
   isActive?: boolean;

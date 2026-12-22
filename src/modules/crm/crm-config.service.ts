@@ -23,6 +23,7 @@ import {
 type Page<T> = { data: T[]; meta: { total: number; page: number; limit: number; totalPages: number } };
 
 const planInclude = {
+  company: { select: { name: true } },
   templates: {
     orderBy: [{ sequence: 'asc' as const }, { createdAt: 'asc' as const }],
     include: {
@@ -173,7 +174,9 @@ export class CrmConfigService {
     return {
       id: p.id,
       companyId: p.companyId,
+      companyName: p.company?.name ?? null,
       name: p.name,
+      resModel: p.resModel,
       isActive: p.isActive,
       version: p.version,
       templates: p.templates.map((t) => ({
@@ -189,6 +192,7 @@ export class CrmConfigService {
         delayCount: t.delayCount,
         delayUnit: t.delayUnit,
         delayFrom: t.delayFrom,
+        nextActivityIds: t.nextActivityIds ?? [],
       })),
       createdAt: p.createdAt.toISOString(),
       updatedAt: p.updatedAt.toISOString(),
@@ -228,7 +232,10 @@ export class CrmConfigService {
       }
     });
     await assertOwned(this.prisma, scope, {
-      activityType: templates.map((t) => t.activityTypeId),
+      activityType: [
+        ...templates.map((t) => t.activityTypeId),
+        ...templates.flatMap((t) => t.nextActivityIds ?? []),
+      ],
       user: templates.filter((t) => (t.responsibleType ?? 'SALESPERSON') === 'OTHER').map((t) => t.responsibleUserId),
     });
     const typeIds = Array.from(new Set(templates.map((t) => t.activityTypeId)));
@@ -253,6 +260,7 @@ export class CrmConfigService {
         delayCount: t.delayCount ?? 0,
         delayUnit: t.delayUnit ?? 'DAYS',
         delayFrom: t.delayFrom ?? 'PLAN_DATE',
+        nextActivityIds: Array.from(new Set(t.nextActivityIds ?? [])),
       };
     });
   }
@@ -266,7 +274,15 @@ export class CrmConfigService {
     await this.validateTemplates(tenantId, companyId, templates);
     const id = await this.prisma.$transaction(async (tx) => {
       const plan = await tx.crmActivityPlan.create({
-        data: { tenantId, companyId, name, isActive: dto.isActive ?? true, createdById: userId, updatedById: userId },
+        data: {
+          tenantId,
+          companyId,
+          name,
+          resModel: dto.resModel?.trim() || 'SALES_ORDER',
+          isActive: dto.isActive ?? true,
+          createdById: userId,
+          updatedById: userId,
+        },
       });
       if (templates.length) await tx.crmActivityPlanTemplate.createMany({ data: this.templateRows(tenantId, companyId, templates).map((r) => ({ ...r, planId: plan.id })) });
       return plan.id;
@@ -288,6 +304,7 @@ export class CrmConfigService {
         where: { id },
         data: {
           ...(name ? { name } : {}),
+          ...(dto.resModel !== undefined ? { resModel: dto.resModel.trim() || 'SALES_ORDER' } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
           updatedById: userId,
           version: { increment: 1 },
@@ -348,14 +365,20 @@ export class CrmConfigService {
     let previous = planDate;
     const planned = plan.templates.map((t) => {
       if (!t.activityType.isActive) throw new BadRequestException(`The activity type "${t.activityType.name}" is archived`);
-      const assignee = t.responsibleType === 'OTHER' ? t.responsibleUserId : record.ownerId;
+      const assignee =
+        t.responsibleType === 'OTHER'
+          ? t.responsibleUserId
+          : t.responsibleType === 'ON_DEMAND'
+            ? (record.ownerId || userId)
+            : record.ownerId;
       if (!assignee) {
         throw new BadRequestException(t.responsibleType === 'OTHER'
           ? `The activity "${t.activityType.name}" has no responsible user`
           : 'Assign a salesperson to this record first: the plan gives its activities to the salesperson');
       }
       const base = t.delayFrom === 'PREVIOUS_ACTIVITY' ? previous : planDate;
-      const dueDate = addDelay(base, t.delayCount, t.delayUnit);
+      const offset = t.delayFrom === 'BEFORE_PLAN_DATE' ? -Math.abs(t.delayCount) : t.delayCount;
+      const dueDate = addDelay(base, offset, t.delayUnit);
       previous = dueDate;
       return { t, assignee, dueDate };
     });

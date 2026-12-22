@@ -34,6 +34,18 @@ export const posManifest: ModuleManifest = {
     { id: 'pos-overview', label: 'Overview', icon: 'mdi-view-dashboard-outline', path: '/pos/overview', order: 10, permissions: READ },
     { id: 'pos-register', label: 'Open Register', icon: 'mdi-cash-register', path: '/pos/register', order: 20, permissions: ['pos.sell'] },
     { id: 'pos-orders', label: 'Orders', icon: 'mdi-receipt-text-outline', path: '/pos/orders', order: 30, permissions: READ },
+    {
+      id: 'pos-products-group',
+      label: 'Products',
+      icon: 'mdi-package-variant-closed',
+      path: '/products',
+      order: 35,
+      permissions: ['products.read'],
+      children: [
+        { id: 'pos-products', label: 'Products', icon: 'mdi-package-variant-closed', path: '/products', order: 10, permissions: ['products.read'] },
+        { id: 'pos-product-variants', label: 'Product Variants', icon: 'mdi-shape-plus-outline', path: '/products/templates', order: 20, permissions: ['products.read'] },
+      ],
+    },
     { id: 'pos-sessions', label: 'Sessions', icon: 'mdi-account-clock-outline', path: '/pos/sessions', order: 40, permissions: READ },
     { id: 'pos-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/pos/payments', order: 50, permissions: READ },
     { id: 'pos-reporting', label: 'Reporting', icon: 'mdi-chart-box-outline', path: '/pos/reporting', order: 60, permissions: ['pos.reports.read'] },

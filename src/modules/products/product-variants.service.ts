@@ -80,25 +80,69 @@ export class ProductVariantsService {
     return rows.map((a) => ({
       id: a.id,
       name: a.name,
+      displayType: (a.displayType as any) ?? 'RADIO',
+      createVariant: (a.createVariant as any) ?? 'ALWAYS',
       sequence: a.sequence,
-      values: a.values.map((v) => ({ id: v.id, name: v.name, code: v.code, sequence: v.sequence, priceExtra: v.priceExtra.toFixed(2) })),
+      isActive: Boolean(a.isActive),
+      values: a.values.map((v) => ({
+        id: v.id,
+        name: v.name,
+        code: v.code,
+        isCustom: Boolean(v.isCustom),
+        htmlColor: v.htmlColor ?? null,
+        sequence: v.sequence,
+        priceExtra: v.priceExtra.toFixed(2),
+      })),
     }));
+  }
+
+  async getAttribute(actor: ModuleActor, attributeId: string): Promise<ProductAttributeDto> {
+    await this.products.assertModuleActive(actor.tenantId);
+    const a = await this.prisma.productAttribute.findFirst({
+      where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId },
+      include: attributeInclude,
+    });
+    if (!a) throw new NotFoundException('Attribute not found');
+    return {
+      id: a.id,
+      name: a.name,
+      displayType: (a.displayType as any) ?? 'RADIO',
+      createVariant: (a.createVariant as any) ?? 'ALWAYS',
+      sequence: a.sequence,
+      isActive: Boolean(a.isActive),
+      values: a.values.map((v) => ({
+        id: v.id,
+        name: v.name,
+        code: v.code,
+        isCustom: Boolean(v.isCustom),
+        htmlColor: v.htmlColor ?? null,
+        sequence: v.sequence,
+        priceExtra: v.priceExtra.toFixed(2),
+      })),
+    };
   }
 
   async createAttribute(actor: ModuleActor, dto: AttributeDto): Promise<ProductAttributeDto[]> {
     await this.products.assertModuleActive(actor.tenantId);
     this.assertUniqueValues(dto.values);
+    const displayType = dto.displayType ?? 'RADIO';
+    const createVariant = displayType === 'MULTI' ? 'NO_VARIANT' : (dto.createVariant ?? 'ALWAYS');
     try {
       const row = await this.prisma.productAttribute.create({
         data: {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           name: dto.name.trim(),
+          displayType,
+          createVariant,
           sequence: dto.sequence ?? 0,
+          isActive: dto.isActive ?? true,
           values: {
             create: dto.values.map((v, i) => ({
               name: v.name.trim(),
               code: v.code.toUpperCase(),
+              isCustom: Boolean(v.isCustom),
+              htmlColor: v.htmlColor?.trim() || null,
               sequence: v.sequence ?? i,
               priceExtra: new Prisma.Decimal(v.priceExtra ?? 0),
             })),
@@ -115,18 +159,79 @@ export class ProductVariantsService {
 
   async updateAttribute(actor: ModuleActor, attributeId: string, dto: UpdateAttributeDto): Promise<ProductAttributeDto[]> {
     await this.products.assertModuleActive(actor.tenantId);
-    const existing = await this.prisma.productAttribute.findFirst({ where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId } });
+    const existing = await this.prisma.productAttribute.findFirst({
+      where: { id: attributeId, tenantId: actor.tenantId, companyId: actor.companyId },
+      include: { values: true },
+    });
     if (!existing) throw new NotFoundException('Attribute not found');
     const data: Prisma.ProductAttributeUpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name.trim();
+    if (dto.displayType !== undefined) data.displayType = dto.displayType;
+    if (dto.createVariant !== undefined) data.createVariant = dto.createVariant;
+    if (dto.displayType === 'MULTI') data.createVariant = 'NO_VARIANT';
     if (dto.sequence !== undefined) data.sequence = dto.sequence;
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.values !== undefined) this.assertUniqueValues(dto.values);
+
     try {
-      await this.prisma.productAttribute.update({ where: { id: attributeId }, data });
+      await this.prisma.$transaction(async (tx) => {
+        await tx.productAttribute.update({ where: { id: attributeId }, data });
+        if (dto.values !== undefined) {
+          const existingById = new Map(existing.values.map((v) => [v.id, v]));
+          const keepIds = new Set(dto.values.map((v) => v.id).filter((x): x is string => Boolean(x)));
+          const toDelete = existing.values.filter((v) => !keepIds.has(v.id));
+          if (toDelete.length) {
+            const usedCount = await tx.productVariantValue.count({
+              where: { attributeValueId: { in: toDelete.map((d) => d.id) } },
+            });
+            if (usedCount > 0) {
+              throw new BadRequestException('Cannot remove an attribute value that is currently used by existing product variants');
+            }
+            await tx.productAttributeValue.deleteMany({ where: { id: { in: toDelete.map((d) => d.id) } } });
+          }
+
+          let anyPriceChanged = false;
+          for (let i = 0; i < dto.values.length; i++) {
+            const v = dto.values[i]!;
+            const nextPrice = new Prisma.Decimal(v.priceExtra ?? 0);
+            if (v.id && existingById.has(v.id)) {
+              const prev = existingById.get(v.id)!;
+              if (!prev.priceExtra.equals(nextPrice)) anyPriceChanged = true;
+              await tx.productAttributeValue.update({
+                where: { id: v.id },
+                data: {
+                  name: v.name.trim(),
+                  code: v.code.toUpperCase(),
+                  isCustom: Boolean(v.isCustom),
+                  htmlColor: v.htmlColor?.trim() || null,
+                  sequence: v.sequence ?? i,
+                  priceExtra: nextPrice,
+                },
+              });
+            } else {
+              await tx.productAttributeValue.create({
+                data: {
+                  attributeId,
+                  name: v.name.trim(),
+                  code: v.code.toUpperCase(),
+                  isCustom: Boolean(v.isCustom),
+                  htmlColor: v.htmlColor?.trim() || null,
+                  sequence: v.sequence ?? i,
+                  priceExtra: nextPrice,
+                },
+              });
+            }
+          }
+          if (anyPriceChanged) {
+            await this.repriceVariants(tx, actor, { variantValues: { some: { attributeValue: { attributeId } } } });
+          }
+        }
+      });
     } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Attribute "${dto.name?.trim()}" already exists`);
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Attribute "${dto.name?.trim() || ''}" or its value already exists`);
       throw err;
     }
-    await this.log(actor, 'product.attribute.updated', attributeId, { ...dto });
+    await this.log(actor, 'product.attribute.updated', attributeId, { name: dto.name ?? existing.name });
     return this.attributes(actor);
   }
 
@@ -162,6 +267,8 @@ export class ProductVariantsService {
           attributeId,
           name: dto.name.trim(),
           code: dto.code.toUpperCase(),
+          isCustom: Boolean(dto.isCustom),
+          htmlColor: dto.htmlColor?.trim() || null,
           sequence: dto.sequence ?? 0,
           priceExtra: new Prisma.Decimal(dto.priceExtra ?? 0),
         },
@@ -183,6 +290,8 @@ export class ProductVariantsService {
     const data: Prisma.ProductAttributeValueUpdateInput = {};
     if (dto.name !== undefined) data.name = dto.name.trim();
     if (dto.code !== undefined) data.code = dto.code.toUpperCase();
+    if (dto.isCustom !== undefined) data.isCustom = dto.isCustom;
+    if (dto.htmlColor !== undefined) data.htmlColor = dto.htmlColor?.trim() || null;
     if (dto.sequence !== undefined) data.sequence = dto.sequence;
     if (dto.priceExtra !== undefined) data.priceExtra = new Prisma.Decimal(dto.priceExtra);
     const extraChanged = dto.priceExtra !== undefined && !val.priceExtra.equals(new Prisma.Decimal(dto.priceExtra));
@@ -279,8 +388,19 @@ export class ProductVariantsService {
       attributes: t.attributes.map(({ attribute: a }) => ({
         id: a.id,
         name: a.name,
+        displayType: (a.displayType as any) ?? 'RADIO',
+        createVariant: (a.createVariant as any) ?? 'ALWAYS',
         sequence: a.sequence,
-        values: a.values.map((v) => ({ id: v.id, name: v.name, code: v.code, sequence: v.sequence, priceExtra: v.priceExtra.toFixed(2) })),
+        isActive: Boolean(a.isActive),
+        values: a.values.map((v) => ({
+          id: v.id,
+          name: v.name,
+          code: v.code,
+          isCustom: Boolean(v.isCustom),
+          htmlColor: v.htmlColor ?? null,
+          sequence: v.sequence,
+          priceExtra: v.priceExtra.toFixed(2),
+        })),
       })),
       variants: t.variants.map((v) => toVariantDto(v)),
     };

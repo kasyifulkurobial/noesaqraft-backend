@@ -121,6 +121,18 @@ model Tenant {
   loyaltyPrograms          LoyaltyProgram[]
   subscriptionPlans        SubscriptionPlan[]
   subscriptionCloseReasons SubscriptionCloseReason[]
+  deliveryCarriers         DeliveryCarrier[]
+  productTags              ProductTag[]
+  productCombos            ProductCombo[]
+  quotationDocuments       QuotationDocument[]
+  paymentProviders         PaymentProvider[]
+  paymentMethods           PaymentMethod[]
+  mailTemplates            MailTemplate[]
+  avataxCategories         AvataxCategory[]
+  loyaltyCards             LoyaltyCard[]
+  loyaltyCardHistories     LoyaltyCardHistory[]
+  commissionPlans          CommissionPlan[]
+  commissionAdjustments    CommissionAdjustment[]
   AnalyticPlan             AnalyticPlan[]
   AnalyticAccount          AnalyticAccount[]
   AnalyticLine             AnalyticLine[]
@@ -258,6 +270,15 @@ model Company {
   loyaltyPrograms         LoyaltyProgram[]
   SubscriptionPlan        SubscriptionPlan[]
   SubscriptionCloseReason SubscriptionCloseReason[]
+  deliveryCarriers        DeliveryCarrier[]
+  productTags             ProductTag[]
+  productCombos           ProductCombo[]
+  quotationDocuments      QuotationDocument[]
+  paymentProviders        PaymentProvider[]
+  mailTemplates           MailTemplate[]
+  loyaltyCards            LoyaltyCard[]
+  commissionPlans         CommissionPlan[]
+  commissionAdjustments   CommissionAdjustment[]
   purchaseSettings        PurchaseSettings?
   analyticPlans           AnalyticPlan[]
   analyticAccounts        AnalyticAccount[]
@@ -384,6 +405,7 @@ model User {
   crmRecordsOwned          CrmRecord[]         @relation("CrmRecordOwner")
   crmActivitiesAssigned    CrmActivity[]       @relation("CrmActivityAssignee")
   crmPlanTemplates         CrmActivityPlanTemplate[] @relation("CrmPlanTemplateUser")
+  defaultActivityTypes     ActivityType[]            @relation("ActivityTypeDefaultUser")
   salesOrdersCreated       SalesOrder[]        @relation("SalesOrderCreator")
   salesOrdersUpdated       SalesOrder[]        @relation("SalesOrderUpdater")
   salesOrdersAssigned      SalesOrder[]        @relation("SalesOrderSalesperson")
@@ -416,6 +438,8 @@ model User {
 
   ledSalesTeams    SalesTeam[]       @relation("SalesTeamLeader")
   salesTeamMembers SalesTeamMember[]
+  commissionPlanUsers    CommissionPlanUser[]
+  commissionAdjustments  CommissionAdjustment[]
 
   recordActivitiesAssigned       RecordActivity[]         @relation("RecordActivityAssignee")
   recordActivitiesCreated        RecordActivity[]         @relation("RecordActivityCreator")
@@ -688,6 +712,7 @@ model Contact {
   analyticAccounts AnalyticAccount[]
   analyticLines    AnalyticLine[]
   dunningLogs      DunningLog[]
+  loyaltyCards     LoyaltyCard[]
 
   // Lists: filtered by company and active state, sorted by creation date (default) or name
   @@index([tenantId, companyId, isActive, createdAt(sort: Desc)])
@@ -818,11 +843,14 @@ model ProductCategory {
 
   tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company       Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  costingMethod CostingMethod     @default(AVCO)
-  valuationMode ValuationMode     @default(AUTOMATED)
-  parent        ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  costingMethod    CostingMethod     @default(AVCO)
+  valuationMode    ValuationMode     @default(AUTOMATED)
+  avataxCategoryId String?
+  avataxCategory   AvataxCategory?   @relation(fields: [avataxCategoryId], references: [id], onDelete: SetNull)
+  parent           ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children      ProductCategory[] @relation("CategoryHierarchy")
   products      Product[]
+  commissionAchievements CommissionPlanAchievement[]
 
   templates ProductTemplate[]
 
@@ -830,6 +858,22 @@ model ProductCategory {
   @@index([tenantId, companyId, isActive])
   @@index([parentId])
   @@map("mod_product_categories")
+}
+
+model AvataxCategory {
+  id          String   @id @default(uuid())
+  tenantId    String
+  code        String   @db.VarChar(40)
+  description String   @db.VarChar(255)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categories ProductCategory[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("mod_product_avatax_categories")
 }
 
 model UomCategory {
@@ -954,6 +998,10 @@ model Product {
 
   invoiceLines           InvoiceLine[]
   quotationTemplateLines QuotationTemplateLine[]
+  deliveryCarriers       DeliveryCarrier[]
+  productTagLinks        ProductTagVariantLink[]
+  productComboItems      ProductComboItem[]
+  commissionAchievements CommissionPlanAchievement[]
 
   posOrderLines PosOrderLine[]
 
@@ -1291,6 +1339,7 @@ model SalesOrder {
   garmentWorkOrders  GarmentWorkOrder[]
   projects           Project[]
   tags               SalesOrderTag[]
+  loyaltyCardHistories LoyaltyCardHistory[]
 
   // Subscriptions & Recurring Billing (Phase 18.6)
   isSubscription        Boolean            @default(false)
@@ -2312,8 +2361,9 @@ model FinancialJournal {
   manualEntries  ManualEntry[]
   statementLines BankStatementLine[]
 
-  posRegisters      PosRegister[]      @relation("PosRegisterCashJournal")
-  posPaymentMethods PosPaymentMethod[] @relation("PosPaymentMethodJournal")
+  posRegisters       PosRegister[]       @relation("PosRegisterCashJournal")
+  posPaymentMethods  PosPaymentMethod[]  @relation("PosPaymentMethodJournal")
+  quotationTemplates QuotationTemplate[]
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, type])
@@ -3269,13 +3319,16 @@ model PosRefundLine {
 // =============================================================
 
 model ProductAttribute {
-  id        String   @id @default(uuid())
-  tenantId  String
-  companyId String
-  name      String   @db.VarChar(60)
-  sequence  Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(uuid())
+  tenantId      String
+  companyId     String
+  name          String   @db.VarChar(60)
+  displayType   String   @default("RADIO") @db.VarChar(20) // 'RADIO' | 'PILLS' | 'SELECT' | 'COLOR' | 'MULTI' | 'IMAGE'
+  createVariant String   @default("ALWAYS") @db.VarChar(20) // 'ALWAYS' | 'DYNAMIC' | 'NO_VARIANT'
+  sequence      Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   tenant             Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company            Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -3294,6 +3347,8 @@ model ProductAttributeValue {
   name        String   @db.VarChar(60)
   /// Short code used in generated SKUs, e.g. "XL", "MRH"
   code        String   @db.VarChar(10)
+  isCustom    Boolean  @default(false)
+  htmlColor   String?  @db.VarChar(20)
   sequence    Int      @default(0)
   /// Extra sales price added to template base price when generating variants (Odoo 19 price_extra)
   priceExtra  Decimal  @default(0) @db.Decimal(15, 2)
@@ -3334,6 +3389,7 @@ model ProductTemplate {
   variants       Product[]                  @relation("ProductTemplateVariants")
   priceListItems PriceListItem[]
   garmentModels  GarmentModel[]
+  productTagLinks ProductTagTemplateLink[]
 
   @@unique([companyId, skuPrefix])
   @@index([tenantId, companyId, isActive])
@@ -3901,6 +3957,11 @@ model SalesTeam {
   currencyCode      String   @default("IDR") @db.VarChar(3)
   sequence          Int      @default(10)
   isActive          Boolean  @default(true)
+  // Odoo 19 crm_team configuration fields
+  useOpportunities  Boolean  @default(true)
+  useLeads          Boolean  @default(true)
+  emailAlias        String?  @db.VarChar(120)
+  acceptEmailsFrom  String   @default("EVERYONE") @db.VarChar(20)
   // Rule-based Lead Auto-Assignment (Odoo 19 crm_assignment)
   assignmentEnabled Boolean  @default(false)
   assignmentDomain  String?
@@ -3916,6 +3977,7 @@ model SalesTeam {
   members     SalesTeamMember[]
   crmRecords  CrmRecord[]
   salesOrders SalesOrder[]
+  commissionPlans CommissionPlan[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -4113,26 +4175,60 @@ model PaymentTermLine {
 // -------------------------------------------------------------
 
 model QuotationTemplate {
-  id                 String   @id @default(uuid())
-  tenantId           String
-  companyId          String
-  name               String   @db.VarChar(150)
-  validityDays       Int      @default(30)
-  notes              String?
-  termsAndConditions String?
-  isActive           Boolean  @default(true)
-  sequence           Int      @default(10)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                       String   @id @default(uuid())
+  tenantId                 String
+  companyId                String
+  name                     String   @db.VarChar(150)
+  validityDays             Int      @default(30)
+  subscriptionPlanId       String?
+  journalId                String?
+  quoteCalculator          String?  @db.VarChar(200)
+  mailTemplateId           String?
+  confirmationEmailSubject String?  @db.VarChar(255)
+  confirmationEmailBody    String?
+  requireSignature         Boolean  @default(false)
+  requirePayment           Boolean  @default(false)
+  prepaymentPercent        Decimal  @default(100.00) @db.Decimal(5, 2)
+  notes                    String?
+  termsAndConditions       String?
+  isActive                 Boolean  @default(true)
+  sequence                 Int      @default(10)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
 
-  tenant  Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  lines   QuotationTemplateLine[]
-  orders  SalesOrder[]
+  tenant           Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company          Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  subscriptionPlan SubscriptionPlan?       @relation(fields: [subscriptionPlanId], references: [id], onDelete: SetNull)
+  journal          FinancialJournal?       @relation(fields: [journalId], references: [id], onDelete: SetNull)
+  mailTemplate     MailTemplate?           @relation(fields: [mailTemplateId], references: [id], onDelete: SetNull)
+  lines            QuotationTemplateLine[]
+  orders           SalesOrder[]
+  documentLinks    QuotationDocumentTemplateLink[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
   @@map("mod_sales_quotation_templates")
+}
+
+model MailTemplate {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String?
+  name      String   @db.VarChar(150)
+  model     String   @default("sales.order") @db.VarChar(60)
+  subject   String   @db.VarChar(255)
+  body      String   @db.Text
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company            Company?            @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  quotationTemplates QuotationTemplate[]
+  loyaltyPrograms    LoyaltyProgram[]
+
+  @@index([tenantId, companyId, model, isActive])
+  @@map("mod_sales_mail_templates")
 }
 
 model QuotationTemplateLine {
@@ -4184,26 +4280,294 @@ model MailLog {
   @@map("mod_core_mail_logs")
 }
 
+model DeliveryCarrier {
+  id                  String   @id @default(uuid())
+  tenantId            String
+  companyId           String?
+  name                String   @db.VarChar(150)
+  sequence            Int      @default(10)
+  isActive            Boolean  @default(true)
+  deliveryType        String   @default("FIXED") @db.VarChar(20) // 'FIXED' | 'BASE_ON_RULE'
+  allowCashOnDelivery Boolean  @default(false)
+  productId           String
+  fixedPrice          Decimal  @default(0.00) @db.Decimal(18, 2)
+  margin              Decimal  @default(0.00) @db.Decimal(5, 2)
+  fixedMargin         Decimal  @default(0.00) @db.Decimal(18, 2)
+  freeOver            Boolean  @default(false)
+  amount              Decimal  @default(0.00) @db.Decimal(18, 2)
+  trackingUrl         String?  @db.VarChar(500)
+  countryCodes        String[] @default([])
+  stateCodes          String[] @default([])
+  zipPrefixes         String[] @default([])
+  maxWeight           Decimal? @db.Decimal(12, 3)
+  maxVolume           Decimal? @db.Decimal(12, 3)
+  carrierDescription  String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  tenant       Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company      Company?                     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  product      Product                      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  priceRules   DeliveryPriceRule[]
+  mustHaveTags DeliveryCarrierMustHaveTag[]
+  excludedTags DeliveryCarrierExcludedTag[]
+
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_sales_delivery_carriers")
+}
+
+model DeliveryPriceRule {
+  id             String   @id @default(uuid())
+  tenantId       String
+  companyId      String?
+  carrierId      String
+  sequence       Int      @default(10)
+  variable       String   @default("WEIGHT") @db.VarChar(20) // 'WEIGHT' | 'VOLUME' | 'WV' | 'PRICE' | 'QUANTITY'
+  operator       String   @default("LTE") @db.VarChar(10) // 'EQ' | 'LTE' | 'LT' | 'GTE' | 'GT'
+  maxValue       Decimal  @default(0.000) @db.Decimal(18, 3)
+  listBasePrice  Decimal  @default(0.00) @db.Decimal(18, 2)
+  listPrice      Decimal  @default(0.00) @db.Decimal(18, 2)
+  variableFactor String   @default("WEIGHT") @db.VarChar(20) // 'WEIGHT' | 'VOLUME' | 'WV' | 'PRICE' | 'QUANTITY'
+
+  carrier DeliveryCarrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+
+  @@index([carrierId, sequence])
+  @@map("mod_sales_delivery_price_rules")
+}
+
+model ProductTag {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  companyId          String?
+  name               String   @db.VarChar(120)
+  sequence           Int      @default(10)
+  color              String   @default("#1664C0") @db.VarChar(20)
+  visibleToCustomers Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant         Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company        Company?                     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  templateLinks  ProductTagTemplateLink[]
+  productLinks   ProductTagVariantLink[]
+  mustCarriers   DeliveryCarrierMustHaveTag[]
+  exclCarriers   DeliveryCarrierExcludedTag[]
+
+  @@index([tenantId, companyId])
+  @@map("mod_product_tags")
+}
+
+model ProductTagTemplateLink {
+  tagId      String
+  templateId String
+
+  tag      ProductTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  template ProductTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@id([tagId, templateId])
+  @@map("mod_product_tag_templates")
+}
+
+model ProductTagVariantLink {
+  tagId     String
+  productId String
+
+  tag     ProductTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([tagId, productId])
+  @@map("mod_product_tag_variants")
+}
+
+model DeliveryCarrierMustHaveTag {
+  carrierId String
+  tagId     String
+
+  carrier DeliveryCarrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  tag     ProductTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([carrierId, tagId])
+  @@map("mod_sales_carrier_must_tags")
+}
+
+model DeliveryCarrierExcludedTag {
+  carrierId String
+  tagId     String
+
+  carrier DeliveryCarrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  tag     ProductTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([carrierId, tagId])
+  @@map("mod_sales_carrier_excl_tags")
+}
+
+model ProductCombo {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String?
+  name      String   @db.VarChar(150)
+  sequence  Int      @default(10)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company?           @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  items   ProductComboItem[]
+
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_product_combos")
+}
+
+model ProductComboItem {
+  id         String   @id @default(uuid())
+  tenantId   String
+  comboId    String
+  sequence   Int      @default(10)
+  productId  String
+  extraPrice Decimal  @default(0.00) @db.Decimal(18, 2)
+
+  combo   ProductCombo @relation(fields: [comboId], references: [id], onDelete: Cascade)
+  product Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([comboId, sequence])
+  @@map("mod_product_combo_items")
+}
+
+model QuotationDocument {
+  id             String   @id @default(uuid())
+  tenantId       String
+  companyId      String?
+  name           String   @db.VarChar(200)
+  documentType   String   @default("HEADER") @db.VarChar(20) // 'HEADER' | 'FOOTER'
+  sequence       Int      @default(10)
+  isActive       Boolean  @default(true)
+  addByDefault   Boolean  @default(false)
+  fileName       String?  @db.VarChar(255)
+  mimeType       String?  @db.VarChar(100)
+  fileDataBase64 String?
+  htmlContent    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  tenant        Tenant                          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company       Company?                        @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  templateLinks QuotationDocumentTemplateLink[]
+
+  @@index([tenantId, companyId, documentType, isActive])
+  @@map("mod_sales_quotation_documents")
+}
+
+model QuotationDocumentTemplateLink {
+  documentId String
+  templateId String
+
+  document QuotationDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  template QuotationTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@id([documentId, templateId])
+  @@map("mod_sales_quotation_doc_templates")
+}
+
+model PaymentProvider {
+  id                   String   @id @default(uuid())
+  tenantId             String
+  companyId            String?
+  name                 String   @db.VarChar(150)
+  code                 String   @default("custom") @db.VarChar(50)
+  state                String   @default("DISABLED") @db.VarChar(20) // 'DISABLED' | 'ENABLED' | 'TEST'
+  isPublished          Boolean  @default(false)
+  sequence             Int      @default(10)
+  allowTokenization    Boolean  @default(false)
+  captureManually      Boolean  @default(false)
+  allowExpressCheckout Boolean  @default(false)
+  maximumAmount        Decimal? @db.Decimal(18, 2)
+  countryCodes         String[] @default([])
+  currencyCodes        String[] @default([])
+  credentials          Json?
+  preMsg               String?
+  pendingMsg           String?
+  authMsg              String?
+  doneMsg              String?
+  cancelMsg            String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  tenant      Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company     Company?                    @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  methodLinks PaymentProviderMethodLink[]
+
+  @@index([tenantId, companyId, state])
+  @@map("mod_sales_payment_providers")
+}
+
+model PaymentMethod {
+  id                     String   @id @default(uuid())
+  tenantId               String
+  name                   String   @db.VarChar(150)
+  code                   String   @db.VarChar(60)
+  sequence               Int      @default(10)
+  isActive               Boolean  @default(true)
+  primaryMethodId        String?
+  supportTokenization    Boolean  @default(false)
+  supportExpressCheckout Boolean  @default(false)
+  supportManualCapture   String   @default("NONE") @db.VarChar(20) // 'NONE' | 'FULL_ONLY' | 'PARTIAL'
+  supportRefund          String   @default("NONE") @db.VarChar(20) // 'NONE' | 'FULL_ONLY' | 'PARTIAL'
+  countryCodes           String[] @default([])
+  currencyCodes          String[] @default([])
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  tenant        Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  primaryMethod PaymentMethod?              @relation("PaymentMethodBrand", fields: [primaryMethodId], references: [id], onDelete: SetNull)
+  brandMethods  PaymentMethod[]             @relation("PaymentMethodBrand")
+  providerLinks PaymentProviderMethodLink[]
+
+  @@index([tenantId, isActive, sequence])
+  @@map("mod_sales_payment_methods")
+}
+
+model PaymentProviderMethodLink {
+  providerId String
+  methodId   String
+
+  provider PaymentProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  method   PaymentMethod   @relation(fields: [methodId], references: [id], onDelete: Cascade)
+
+  @@id([providerId, methodId])
+  @@map("mod_sales_provider_methods")
+}
+
 // -------------------------------------------------------------
 // PHASE 18.3 Ã¢â‚¬â€ UNIVERSAL COLLABORATION: ACTIVITIES & CHATTER
 // -------------------------------------------------------------
 
 model ActivityType {
-  id                 String   @id @default(uuid())
-  tenantId           String
-  companyId          String
-  name               String   @db.VarChar(100)
-  icon               String   @default("mdi-checkbox-marked-circle-outline") @db.VarChar(100)
-  sequence           Int      @default(10)
-  defaultSummary     String?  @db.VarChar(255)
-  defaultDelayDays   Int      @default(0)
-  nextActivityTypeId String?
-  isActive           Boolean  @default(true)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                   String   @id @default(uuid())
+  tenantId             String
+  companyId            String
+  name                 String   @db.VarChar(100)
+  category             String   @default("NONE") @db.VarChar(30) // 'NONE' | 'UPLOAD_DOCUMENT' | 'PHONECALL' | 'MEETING'
+  defaultUserId        String?
+  icon                 String   @default("mdi-checkbox-marked-circle-outline") @db.VarChar(100)
+  decorationType       String?  @db.VarChar(20) // 'WARNING' | 'DANGER'
+  sequence             Int      @default(10)
+  defaultSummary       String?  @db.VarChar(255)
+  defaultNote          String?  @db.Text
+  defaultDelayDays     Int      @default(0)
+  delayUnit            String   @default("DAYS") @db.VarChar(15) // 'DAYS' | 'WEEKS' | 'MONTHS'
+  delayFrom            String   @default("PREVIOUS_ACTIVITY") @db.VarChar(30) // 'CURRENT_DATE' | 'PREVIOUS_ACTIVITY'
+  resModel             String?  @db.VarChar(40)
+  chainingType         String   @default("SUGGEST") @db.VarChar(15) // 'SUGGEST' | 'TRIGGER'
+  suggestedNextTypeIds String[] @default([])
+  nextActivityTypeId   String?
+  isActive             Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company          Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  defaultUser      User?            @relation("ActivityTypeDefaultUser", fields: [defaultUserId], references: [id], onDelete: SetNull)
   nextActivityType ActivityType?    @relation("ActivityTypeChaining", fields: [nextActivityTypeId], references: [id], onDelete: SetNull)
   chainedFrom      ActivityType[]   @relation("ActivityTypeChaining")
   activities       RecordActivity[]
@@ -4297,6 +4661,7 @@ enum LoyaltyProgramType {
   COUPON
   LOYALTY_CARD
   EWALLET
+  GIFT_CARD
 }
 
 enum LoyaltyRewardType {
@@ -4306,35 +4671,83 @@ enum LoyaltyRewardType {
 }
 
 model LoyaltyProgram {
-  id               String             @id @default(uuid())
-  tenantId         String
-  companyId        String
-  name             String             @db.VarChar(200)
-  programType      LoyaltyProgramType @default(PROMOTION)
-  rewardType       LoyaltyRewardType  @default(PERCENT)
-  rewardValue      Decimal            @default(0.00) @db.Decimal(15, 2)
-  minPurchase      Decimal            @default(0.00) @db.Decimal(15, 2)
-  promoCode        String?            @db.VarChar(50)
+  id                String             @id @default(uuid())
+  tenantId          String
+  companyId         String
+  name              String             @db.VarChar(200)
+  programType       LoyaltyProgramType @default(PROMOTION)
+  rewardType        LoyaltyRewardType  @default(PERCENT)
+  rewardValue       Decimal            @default(0.00) @db.Decimal(15, 2)
+  minPurchase       Decimal            @default(0.00) @db.Decimal(15, 2)
+  promoCode         String?            @db.VarChar(50)
   /// How often the code may be used in total / per customer (null = unlimited); cancelled sales do not count
-  usageLimit       Int?
-  perCustomerLimit Int?
+  usageLimit        Int?
+  perCustomerLimit  Int?
   /// LOYALTY_CARD: Rupiah that earn one point, and the Rupiah one point is worth when redeemed
-  spendPerPoint    Decimal            @default(10000) @db.Decimal(15, 2)
-  pointValue       Decimal            @default(1000) @db.Decimal(15, 2)
-  isActive         Boolean            @default(true)
-  startDate        DateTime?
-  endDate          DateTime?
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
+  spendPerPoint     Decimal            @default(10000) @db.Decimal(15, 2)
+  pointValue        Decimal            @default(1000) @db.Decimal(15, 2)
+  mailTemplateId    String?
+  triggerProductIds String[]           @default([])
+  portalPointName   String?            @db.VarChar(40)
+  isActive          Boolean            @default(true)
+  startDate         DateTime?
+  endDate           DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
-  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  posOrders PosOrder[]
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  mailTemplate    MailTemplate?    @relation(fields: [mailTemplateId], references: [id], onDelete: SetNull)
+  posOrders       PosOrder[]
   salesOrderLines SalesOrderLine[]
+  cards           LoyaltyCard[]
 
   @@index([tenantId, companyId, isActive])
   @@index([tenantId, promoCode])
   @@map("mod_loyalty_programs")
+}
+
+model LoyaltyCard {
+  id             String    @id @default(uuid())
+  tenantId       String
+  companyId      String
+  programId      String
+  partnerId      String?
+  code           String    @db.VarChar(64)
+  points         Decimal   @default(0.00) @db.Decimal(15, 2)
+  expirationDate DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  tenant    Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company   Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  program   LoyaltyProgram       @relation(fields: [programId], references: [id], onDelete: Cascade)
+  partner   Contact?             @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  histories LoyaltyCardHistory[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, companyId, programId, isActive])
+  @@index([partnerId])
+  @@map("mod_loyalty_cards")
+}
+
+model LoyaltyCardHistory {
+  id           String   @id @default(uuid())
+  tenantId     String
+  cardId       String
+  salesOrderId String?
+  description  String   @db.VarChar(255)
+  issued       Decimal  @default(0.00) @db.Decimal(15, 2)
+  used         Decimal  @default(0.00) @db.Decimal(15, 2)
+  createdAt    DateTime @default(now())
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  card       LoyaltyCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  salesOrder SalesOrder? @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+
+  @@index([cardId, createdAt(sort: Desc)])
+  @@map("mod_loyalty_card_histories")
 }
 
 // -------------------------------------------------------------
@@ -4362,14 +4775,16 @@ model SubscriptionPlan {
   billingPeriodValue Int               @default(1)
   billingPeriodUnit  BillingPeriodUnit @default(MONTH)
   autoCloseLimit     Int               @default(15)
+  userClosable       Boolean           @default(true)
   sequence           Int               @default(10)
   isActive           Boolean           @default(true)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
-  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  salesOrders SalesOrder[]
+  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company            Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  salesOrders        SalesOrder[]
+  quotationTemplates QuotationTemplate[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -5007,6 +5422,7 @@ model MrpBomSubcontractor {
 // -------------------------------------------------------------
 
 enum CrmPlanResponsibleType {
+  ON_DEMAND
   SALESPERSON
   OTHER
 }
@@ -5020,6 +5436,8 @@ enum CrmPlanDelayUnit {
 enum CrmPlanDelayFrom {
   PLAN_DATE
   PREVIOUS_ACTIVITY
+  BEFORE_PLAN_DATE
+  AFTER_PLAN_DATE
 }
 
 model CrmRecurringPlan {
@@ -5049,6 +5467,7 @@ model CrmActivityPlan {
   tenantId    String
   companyId   String
   name        String   @db.VarChar(120)
+  resModel    String   @default("SALES_ORDER") @db.VarChar(40)
   isActive    Boolean  @default(true)
   version     Int      @default(1)
   createdById String?
@@ -5079,6 +5498,7 @@ model CrmActivityPlanTemplate {
   delayCount        Int                    @default(0)
   delayUnit         CrmPlanDelayUnit       @default(DAYS)
   delayFrom         CrmPlanDelayFrom       @default(PLAN_DATE)
+  nextActivityIds   String[]               @default([])
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
@@ -5111,4 +5531,149 @@ model CrmSetting {
 
   @@index([tenantId, companyId])
   @@map("mod_crm_settings")
+}
+
+// -------------------------------------------------------------
+// SALES COMMISSIONS (Odoo 19 sale_commission)
+// -------------------------------------------------------------
+enum CommissionPlanState {
+  DRAFT
+  APPROVED
+  DONE
+  CANCEL
+}
+
+enum CommissionPlanType {
+  TARGET
+  ACHIEVE
+}
+
+enum CommissionUserType {
+  PERSON
+  TEAM
+}
+
+enum CommissionPeriodicity {
+  MONTH
+  QUARTER
+  YEAR
+}
+
+enum CommissionAchievementType {
+  AMOUNT_INVOICED
+  AMOUNT_SOLD
+  QTY_INVOICED
+  QTY_SOLD
+}
+
+model CommissionPlan {
+  id               String                @id @default(uuid())
+  tenantId         String
+  companyId        String
+  name             String                @db.VarChar(200)
+  state            CommissionPlanState   @default(DRAFT)
+  isActive         Boolean               @default(true)
+  planType         CommissionPlanType    @default(TARGET)
+  userType         CommissionUserType    @default(PERSON)
+  teamId           String?
+  commissionAmount Decimal               @default(0.00) @db.Decimal(15, 2)
+  dateFrom         DateTime
+  dateTo           DateTime
+  periodicity      CommissionPeriodicity @default(MONTH)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  tenant       Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company      Company                     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  team         SalesTeam?                  @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  targets      CommissionPlanTarget[]
+  levels       CommissionPlanLevel[]
+  achievements CommissionPlanAchievement[]
+  users        CommissionPlanUser[]
+  adjustments  CommissionAdjustment[]
+
+  @@index([tenantId, companyId, isActive, state])
+  @@map("mod_sales_commission_plans")
+}
+
+model CommissionPlanLevel {
+  id         String  @id @default(uuid())
+  planId     String
+  sequence   Int     @default(10)
+  targetRate Decimal @default(0.00) @db.Decimal(7, 2)
+  amount     Decimal @default(0.00) @db.Decimal(15, 2)
+  amountRate Decimal @default(0.00) @db.Decimal(7, 2)
+
+  plan CommissionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([planId, sequence])
+  @@map("mod_sales_commission_plan_levels")
+}
+
+model CommissionPlanTarget {
+  id            String   @id @default(uuid())
+  planId        String
+  name          String   @db.VarChar(80)
+  dateFrom      DateTime
+  dateTo        DateTime
+  paymentDate   DateTime
+  amount        Decimal  @default(0.00) @db.Decimal(15, 2)
+  paymentAmount Decimal  @default(0.00) @db.Decimal(15, 2)
+
+  plan CommissionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([planId, dateFrom])
+  @@map("mod_sales_commission_plan_targets")
+}
+
+model CommissionPlanAchievement {
+  id                String                    @id @default(uuid())
+  planId            String
+  achievementType   CommissionAchievementType @default(AMOUNT_INVOICED)
+  rate              Decimal                   @default(100.00) @db.Decimal(7, 2)
+  productId         String?
+  productCategoryId String?
+
+  plan            CommissionPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+  product         Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productCategory ProductCategory? @relation(fields: [productCategoryId], references: [id], onDelete: SetNull)
+
+  @@index([planId])
+  @@map("mod_sales_commission_plan_achievements")
+}
+
+model CommissionPlanUser {
+  id       String    @id @default(uuid())
+  planId   String
+  userId   String
+  dateFrom DateTime?
+  dateTo   DateTime?
+
+  plan CommissionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  user User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, userId])
+  @@index([userId])
+  @@map("mod_sales_commission_plan_users")
+}
+
+model CommissionAdjustment {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String
+  planId    String
+  userId    String
+  date      DateTime @default(now())
+  achieved  Decimal  @default(0.00) @db.Decimal(15, 2)
+  note      String?  @db.VarChar(255)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  plan    CommissionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, companyId, planId, userId])
+  @@map("mod_sales_commission_adjustments")
 }

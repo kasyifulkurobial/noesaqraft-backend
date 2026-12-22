@@ -208,6 +208,7 @@ export class SalesService {
     let expirationDate = dto.expirationDate ? new Date(dto.expirationDate) : null;
     let termsAndConditions = dto.termsAndConditions || null;
     let notes = dto.notes || null;
+    let subscriptionPlanId = dto.subscriptionPlanId || null;
 
     if (dto.templateId) {
       const template = await this.prisma.quotationTemplate.findFirst({
@@ -238,6 +239,9 @@ export class SalesService {
         }
         if (!notes && template.notes) {
           notes = template.notes;
+        }
+        if (!subscriptionPlanId && template.subscriptionPlanId) {
+          subscriptionPlanId = template.subscriptionPlanId;
         }
       }
     }
@@ -286,7 +290,7 @@ export class SalesService {
       priceList: [dto.priceListId],
       paymentTerm: [dto.paymentTermId],
       quotationTemplate: [(dto as { templateId?: string | null }).templateId],
-      subscriptionPlan: [(dto as { subscriptionPlanId?: string | null }).subscriptionPlanId],
+      subscriptionPlan: [subscriptionPlanId],
       warehouse: [dto.warehouseId],
       salesTeam: [dto.teamId],
       user: [dto.salespersonId],
@@ -302,10 +306,10 @@ export class SalesService {
       await this.computeOrderLines(tenantId, companyId, lines, dto.priceListId, effectiveOrderDate);
 
     let recurringMonthly: number | null = null;
-    const isSubscription = dto.isSubscription ?? Boolean(dto.subscriptionPlanId);
-    if (dto.subscriptionPlanId) {
+    const isSubscription = dto.isSubscription ?? Boolean(subscriptionPlanId);
+    if (subscriptionPlanId) {
       const plan = await this.prisma.subscriptionPlan.findFirst({
-        where: { id: dto.subscriptionPlanId, tenantId, companyId, isActive: true },
+        where: { id: subscriptionPlanId, tenantId, companyId, isActive: true },
       });
       if (plan) {
         recurringMonthly = calculateMrr(Number(docSubtotal), plan.billingPeriodValue, plan.billingPeriodUnit);
@@ -372,7 +376,7 @@ export class SalesService {
           notes,
           termsAndConditions,
           isSubscription,
-          subscriptionPlanId: dto.subscriptionPlanId || null,
+          subscriptionPlanId,
           subscriptionState: isSubscription ? ('DRAFT' as any) : null,
           recurringMonthly: recurringMonthly ? new Prisma.Decimal(recurringMonthly) : undefined,
           createdById: userId,

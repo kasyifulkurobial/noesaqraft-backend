@@ -38,11 +38,42 @@ export class ActivitiesService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  private toTypeDto(t: any): ActivityTypeDto {
+    return {
+      id: t.id,
+      companyId: t.companyId,
+      name: t.name,
+      category: (t.category as any) ?? 'NONE',
+      defaultUserId: t.defaultUserId ?? null,
+      defaultUserName: t.defaultUser?.fullName ?? null,
+      icon: t.icon,
+      decorationType: (t.decorationType as any) ?? null,
+      sequence: t.sequence,
+      defaultSummary: t.defaultSummary ?? null,
+      defaultNote: t.defaultNote ?? null,
+      defaultDelayDays: t.defaultDelayDays,
+      delayUnit: (t.delayUnit as any) ?? 'DAYS',
+      delayFrom: (t.delayFrom as any) ?? 'PREVIOUS_ACTIVITY',
+      resModel: t.resModel ?? null,
+      chainingType: (t.chainingType as any) ?? 'SUGGEST',
+      suggestedNextTypeIds: t.suggestedNextTypeIds ?? [],
+      nextActivityTypeId: t.nextActivityTypeId ?? null,
+      nextActivityTypeName: t.nextActivityType?.name ?? null,
+      isActive: t.isActive,
+      createdAt: t.createdAt.toISOString(),
+      updatedAt: t.updatedAt.toISOString(),
+    };
+  }
+
   // -------------------------------------------------------------
   // ACTIVITY TYPES (CONFIGURABLE MASTER)
   // -------------------------------------------------------------
 
   async listActivityTypes(actor: CollaborationActor, includeInactive = false): Promise<ActivityTypeDto[]> {
+    const include = {
+      defaultUser: { select: { fullName: true } },
+      nextActivityType: { select: { name: true } },
+    };
     let types = await this.prisma.activityType.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -50,11 +81,7 @@ export class ActivitiesService {
         ...(includeInactive ? {} : { isActive: true }),
       },
       orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
-      include: {
-        nextActivityType: {
-          select: { name: true },
-        },
-      },
+      include,
     });
 
     // Auto-seed defaults if brand new company
@@ -67,119 +94,107 @@ export class ActivitiesService {
           ...(includeInactive ? {} : { isActive: true }),
         },
         orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
-        include: {
-          nextActivityType: {
-            select: { name: true },
-          },
-        },
+        include,
       });
     }
 
-    return types.map((t) => ({
-      id: t.id,
-      companyId: t.companyId,
-      name: t.name,
-      icon: t.icon,
-      sequence: t.sequence,
-      defaultSummary: t.defaultSummary,
-      defaultDelayDays: t.defaultDelayDays,
-      nextActivityTypeId: t.nextActivityTypeId,
-      nextActivityTypeName: t.nextActivityType?.name ?? null,
-      isActive: t.isActive,
-      createdAt: t.createdAt.toISOString(),
-      updatedAt: t.updatedAt.toISOString(),
-    }));
+    return types.map((t) => this.toTypeDto(t));
   }
 
   async getActivityType(actor: CollaborationActor, id: string): Promise<ActivityTypeDto> {
     const t = await this.prisma.activityType.findFirst({
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
-      include: { nextActivityType: { select: { name: true } } },
+      include: {
+        defaultUser: { select: { fullName: true } },
+        nextActivityType: { select: { name: true } },
+      },
     });
     if (!t) throw new NotFoundException(`Activity type ${id} not found`);
-    return {
-      id: t.id,
-      companyId: t.companyId,
-      name: t.name,
-      icon: t.icon,
-      sequence: t.sequence,
-      defaultSummary: t.defaultSummary,
-      defaultDelayDays: t.defaultDelayDays,
-      nextActivityTypeId: t.nextActivityTypeId,
-      nextActivityTypeName: t.nextActivityType?.name ?? null,
-      isActive: t.isActive,
-      createdAt: t.createdAt.toISOString(),
-      updatedAt: t.updatedAt.toISOString(),
-    };
+    return this.toTypeDto(t);
   }
 
   async createActivityType(actor: CollaborationActor, dto: CreateActivityTypeDto): Promise<ActivityTypeDto> {
     const name = dto.name?.trim();
     if (!name) throw new BadRequestException('Name is required');
 
-    await assertOwned(this.prisma, actor, { activityType: [dto.nextActivityTypeId] });
+    await assertOwned(this.prisma, actor, {
+      activityType: [dto.nextActivityTypeId, ...(dto.suggestedNextTypeIds ?? [])],
+      user: [dto.defaultUserId],
+    });
+    const chainingType = dto.chainingType ?? 'SUGGEST';
     const created = await this.prisma.activityType.create({
       data: {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
         name,
+        category: dto.category ?? 'NONE',
+        defaultUserId: dto.defaultUserId || null,
         icon: dto.icon?.trim() || 'mdi-checkbox-marked-circle-outline',
+        decorationType: dto.decorationType || null,
         sequence: dto.sequence ?? 10,
         defaultSummary: dto.defaultSummary?.trim() || null,
+        defaultNote: dto.defaultNote?.trim() || null,
         defaultDelayDays: dto.defaultDelayDays ?? 0,
-        nextActivityTypeId: dto.nextActivityTypeId || null,
+        delayUnit: dto.delayUnit ?? 'DAYS',
+        delayFrom: dto.delayFrom ?? 'PREVIOUS_ACTIVITY',
+        resModel: dto.resModel?.trim() || null,
+        chainingType,
+        suggestedNextTypeIds: chainingType === 'SUGGEST' ? Array.from(new Set(dto.suggestedNextTypeIds ?? [])) : [],
+        nextActivityTypeId: chainingType === 'TRIGGER' ? (dto.nextActivityTypeId || null) : null,
         isActive: dto.isActive ?? true,
       },
-      include: { nextActivityType: { select: { name: true } } },
+      include: {
+        defaultUser: { select: { fullName: true } },
+        nextActivityType: { select: { name: true } },
+      },
     });
 
-    return {
-      id: created.id,
-      companyId: created.companyId,
-      name: created.name,
-      icon: created.icon,
-      sequence: created.sequence,
-      defaultSummary: created.defaultSummary,
-      defaultDelayDays: created.defaultDelayDays,
-      nextActivityTypeId: created.nextActivityTypeId,
-      nextActivityTypeName: created.nextActivityType?.name ?? null,
-      isActive: created.isActive,
-      createdAt: created.createdAt.toISOString(),
-      updatedAt: created.updatedAt.toISOString(),
-    };
+    return this.toTypeDto(created);
   }
 
   async updateActivityType(actor: CollaborationActor, id: string, dto: UpdateActivityTypeDto): Promise<ActivityTypeDto> {
-    await this.getActivityType(actor, id);
-    await assertOwned(this.prisma, actor, { activityType: [dto.nextActivityTypeId] });
+    const existing = await this.getActivityType(actor, id);
+    await assertOwned(this.prisma, actor, {
+      activityType: [dto.nextActivityTypeId, ...(dto.suggestedNextTypeIds ?? [])],
+      user: [dto.defaultUserId],
+    });
+    const nextChaining = dto.chainingType ?? existing.chainingType;
     const updated = await this.prisma.activityType.update({
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.category !== undefined ? { category: dto.category } : {}),
+        ...(dto.defaultUserId !== undefined ? { defaultUserId: dto.defaultUserId || null } : {}),
         ...(dto.icon !== undefined ? { icon: dto.icon.trim() } : {}),
+        ...(dto.decorationType !== undefined ? { decorationType: dto.decorationType || null } : {}),
         ...(dto.sequence !== undefined ? { sequence: dto.sequence } : {}),
         ...(dto.defaultSummary !== undefined ? { defaultSummary: dto.defaultSummary?.trim() || null } : {}),
+        ...(dto.defaultNote !== undefined ? { defaultNote: dto.defaultNote?.trim() || null } : {}),
         ...(dto.defaultDelayDays !== undefined ? { defaultDelayDays: dto.defaultDelayDays } : {}),
-        ...(dto.nextActivityTypeId !== undefined ? { nextActivityTypeId: dto.nextActivityTypeId || null } : {}),
+        ...(dto.delayUnit !== undefined ? { delayUnit: dto.delayUnit } : {}),
+        ...(dto.delayFrom !== undefined ? { delayFrom: dto.delayFrom } : {}),
+        ...(dto.resModel !== undefined ? { resModel: dto.resModel?.trim() || null } : {}),
+        ...(dto.chainingType !== undefined ? { chainingType: dto.chainingType } : {}),
+        ...(dto.suggestedNextTypeIds !== undefined || dto.chainingType === 'TRIGGER'
+          ? {
+              suggestedNextTypeIds:
+                nextChaining === 'SUGGEST' ? Array.from(new Set(dto.suggestedNextTypeIds ?? existing.suggestedNextTypeIds)) : [],
+            }
+          : {}),
+        ...(dto.nextActivityTypeId !== undefined || dto.chainingType === 'SUGGEST'
+          ? {
+              nextActivityTypeId: nextChaining === 'TRIGGER' ? (dto.nextActivityTypeId ?? existing.nextActivityTypeId) || null : null,
+            }
+          : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
-      include: { nextActivityType: { select: { name: true } } },
+      include: {
+        defaultUser: { select: { fullName: true } },
+        nextActivityType: { select: { name: true } },
+      },
     });
 
-    return {
-      id: updated.id,
-      companyId: updated.companyId,
-      name: updated.name,
-      icon: updated.icon,
-      sequence: updated.sequence,
-      defaultSummary: updated.defaultSummary,
-      defaultDelayDays: updated.defaultDelayDays,
-      nextActivityTypeId: updated.nextActivityTypeId,
-      nextActivityTypeName: updated.nextActivityType?.name ?? null,
-      isActive: updated.isActive,
-      createdAt: updated.createdAt.toISOString(),
-      updatedAt: updated.updatedAt.toISOString(),
-    };
+    return this.toTypeDto(updated);
   }
 
   async deleteActivityType(actor: CollaborationActor, id: string): Promise<{ success: boolean }> {
