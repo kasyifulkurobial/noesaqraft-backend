@@ -33,7 +33,18 @@ import {
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.userId || user.id };
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.userId || user.id,
+    isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+    permissions: user.permissions ?? [],
+  };
+}
+
+function canManageCommissions(user: any): boolean {
+  if (user?.roles?.includes('system-admin')) return true;
+  return Array.isArray(user?.permissions) && user.permissions.includes('sales.manage');
 }
 
 export const CommissionsActiveGuard = ModuleActiveGuard('sales', 'Sales');
@@ -178,8 +189,9 @@ export class CommissionsController {
     @Query('my') my?: string,
     @Query('planId') planId?: string,
   ) {
+    const forceMy = !canManageCommissions(user);
     return this.service.listAchievements(toActor(user), {
-      myOnly: my === '1' || my === 'true',
+      myOnly: forceMy || my === '1' || my === 'true',
       planId,
     });
   }
@@ -191,8 +203,9 @@ export class CommissionsController {
     @Query('my') my?: string,
     @Query('planId') planId?: string,
   ) {
+    const forceMy = !canManageCommissions(user);
     return this.service.getReport(toActor(user), {
-      myOnly: my === '1' || my === 'true',
+      myOnly: forceMy || my === '1' || my === 'true',
       planId,
     });
   }

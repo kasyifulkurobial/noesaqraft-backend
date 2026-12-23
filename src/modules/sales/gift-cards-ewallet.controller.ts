@@ -30,7 +30,12 @@ import {
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.userId || user.id };
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.userId || user.id,
+    isSystemAdmin: user?.roles?.includes('system-admin') ?? false,
+  };
 }
 
 export const GiftCardsEwalletActiveGuard = ModuleActiveGuard('sales', 'Sales');

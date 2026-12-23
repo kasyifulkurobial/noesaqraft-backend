@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type {
   CreatePaymentProviderInput,
   PaymentProviderDto,
@@ -18,6 +19,8 @@ export interface PaymentActor {
   tenantId: string;
   companyId: string;
   userId?: string;
+  isSystemAdmin?: boolean;
+  canManagePayment?: boolean;
 }
 
 const PROVIDER_INCLUDE = {
@@ -59,16 +62,45 @@ function uniqueIds(values?: string[] | null): string[] {
   return Array.from(new Set(values.filter(Boolean)));
 }
 
-function sanitizeCredentials(raw?: Record<string, unknown> | null): Record<string, string> {
+const MASKED_SECRET = '••••••••';
+
+function isSecretCredentialKey(key: string): boolean {
+  if (/^clientkey$/i.test(key) || /^merchantid$/i.test(key)) return false;
+  return /secret|apikey|api_key|private|token|password|serverkey|server_key|webhook/i.test(key);
+}
+
+function sanitizeCredentials(
+  raw?: Record<string, unknown> | null,
+  existing?: Record<string, unknown> | null,
+): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const prev = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
   const result: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k ?? '').trim().slice(0, 80);
     if (!key) continue;
     if (v === undefined || v === null) continue;
-    result[key] = String(v).slice(0, 2000);
+    const text = String(v).slice(0, 2000);
+    if (text === MASKED_SECRET && isSecretCredentialKey(key)) {
+      const prior = prev[key];
+      if (typeof prior === 'string' && prior.trim()) {
+        result[key] = prior.slice(0, 2000);
+      }
+      continue;
+    }
+    if (!text.trim()) continue;
+    result[key] = text;
   }
   return result;
+}
+
+function presentCredentials(raw?: Record<string, unknown> | null): Record<string, string> {
+  const clean = sanitizeCredentials(raw);
+  const masked: Record<string, string> = {};
+  for (const [k, v] of Object.entries(clean)) {
+    masked[k] = isSecretCredentialKey(k) ? MASKED_SECRET : v;
+  }
+  return masked;
 }
 
 /**
@@ -99,7 +131,7 @@ export class PaymentProvidersService {
       maximumAmount: p.maximumAmount != null ? Number(p.maximumAmount) : null,
       countryCodes: p.countryCodes ?? [],
       currencyCodes: p.currencyCodes ?? [],
-      credentials: sanitizeCredentials(p.credentials),
+      credentials: presentCredentials(p.credentials),
       preMsg: p.preMsg ?? null,
       pendingMsg: p.pendingMsg ?? null,
       authMsg: p.authMsg ?? null,
@@ -118,10 +150,12 @@ export class PaymentProvidersService {
     };
   }
 
-  private async assertCompanyOwned(tx: Prisma.TransactionClient, tenantId: string, companyId?: string | null) {
-    if (!companyId) return;
-    const company = await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { id: true } });
-    if (!company) throw new BadRequestException('Selected company does not belong to your tenant');
+  private assertCompanyOwned(
+    tx: Prisma.TransactionClient,
+    actor: PaymentActor,
+    companyId?: string | null,
+  ) {
+    return assertActorCompanyAccess(tx, actor, companyId, { allowNull: true, resourceLabel: 'payment providers' });
   }
 
   private async assertMethodsOwned(tx: Prisma.TransactionClient, tenantId: string, methodIds: string[]) {
@@ -181,7 +215,7 @@ export class PaymentProvidersService {
     const methodIds = uniqueIds(dto.paymentMethodIds);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      await this.assertCompanyOwned(tx, actor.tenantId, resolvedCompanyId);
+      await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertMethodsOwned(tx, actor.tenantId, methodIds);
       await this.assertNameFree(tx, actor.tenantId, name);
 
@@ -224,15 +258,18 @@ export class PaymentProvidersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true, credentials: true },
     });
     if (!existing) throw new NotFoundException('Payment provider not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can modify a tenant-wide payment provider');
+    }
 
     const methodIds = dto.paymentMethodIds !== undefined ? uniqueIds(dto.paymentMethodIds) : undefined;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.companyId !== undefined) {
-        await this.assertCompanyOwned(tx, actor.tenantId, dto.companyId);
+        await this.assertCompanyOwned(tx, actor, dto.companyId);
       }
       if (methodIds !== undefined) {
         await this.assertMethodsOwned(tx, actor.tenantId, methodIds);
@@ -258,7 +295,9 @@ export class PaymentProvidersService {
           ...(dto.maximumAmount !== undefined ? { maximumAmount: dto.maximumAmount } : {}),
           ...(dto.countryCodes !== undefined ? { countryCodes: normalizeCodes(dto.countryCodes) } : {}),
           ...(dto.currencyCodes !== undefined ? { currencyCodes: normalizeCodes(dto.currencyCodes) } : {}),
-          ...(dto.credentials !== undefined ? { credentials: sanitizeCredentials(dto.credentials) } : {}),
+          ...(dto.credentials !== undefined
+            ? { credentials: sanitizeCredentials(dto.credentials, existing.credentials as Record<string, unknown> | null) }
+            : {}),
           ...(dto.preMsg !== undefined ? { preMsg: dto.preMsg } : {}),
           ...(dto.pendingMsg !== undefined ? { pendingMsg: dto.pendingMsg } : {}),
           ...(dto.authMsg !== undefined ? { authMsg: dto.authMsg } : {}),
@@ -287,9 +326,12 @@ export class PaymentProvidersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) throw new NotFoundException('Payment provider not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can delete a tenant-wide payment provider');
+    }
 
     await this.prisma.paymentProvider.delete({ where: { id } });
     return { deleted: true, id };

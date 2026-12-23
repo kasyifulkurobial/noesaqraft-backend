@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type { ModuleActor } from '../../core/modules/module-active.guard';
 import type {
   CreateProductComboInput,
@@ -75,9 +76,19 @@ export class ProductCombosService {
     }
   }
 
-  private async assertProductsOwned(tx: Prisma.TransactionClient, tenantId: string, productIds: string[]) {
+  private async assertProductsOwned(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    companyId: string | null,
+    productIds: string[],
+  ) {
     const found = await tx.product.findMany({
-      where: { id: { in: productIds }, tenantId, isActive: true },
+      where: {
+        id: { in: productIds },
+        tenantId,
+        ...(companyId ? { companyId } : {}),
+        isActive: true,
+      },
       select: { id: true },
     });
     if (found.length !== productIds.length) {
@@ -85,13 +96,12 @@ export class ProductCombosService {
     }
   }
 
-  private async assertCompanyOwned(tx: Prisma.TransactionClient, tenantId: string, companyId?: string | null) {
-    if (!companyId) return;
-    const company = await tx.company.findFirst({
-      where: { id: companyId, tenantId },
-      select: { id: true },
-    });
-    if (!company) throw new BadRequestException('Selected company does not belong to your tenant');
+  private assertCompanyOwned(
+    tx: Prisma.TransactionClient,
+    actor: Pick<ModuleActor, 'tenantId' | 'companyId'> & { userId?: string | null; isSystemAdmin?: boolean },
+    companyId?: string | null,
+  ) {
+    return assertActorCompanyAccess(tx, actor, companyId, { allowNull: true, resourceLabel: 'combo choices' });
   }
 
   private async assertNameFree(tx: Prisma.TransactionClient, tenantId: string, name: string, exceptId?: string) {
@@ -132,16 +142,24 @@ export class ProductCombosService {
     return this.toDto(combo);
   }
 
-  async create(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, dto: CreateProductComboInput): Promise<ProductComboDto> {
+  async create(
+    actor: Pick<ModuleActor, 'tenantId' | 'companyId'> & { userId?: string | null; isSystemAdmin?: boolean },
+    dto: CreateProductComboInput,
+  ): Promise<ProductComboDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Combo choice name is required');
     this.assertItemsValid(dto.items);
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
 
     const created = await this.prisma.$transaction(async (tx) => {
-      await this.assertCompanyOwned(tx, actor.tenantId, resolvedCompanyId);
+      await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertNameFree(tx, actor.tenantId, name);
-      await this.assertProductsOwned(tx, actor.tenantId, dto.items.map((i) => i.productId));
+      await this.assertProductsOwned(
+        tx,
+        actor.tenantId,
+        resolvedCompanyId ?? actor.companyId,
+        dto.items.map((i) => i.productId),
+      );
 
       return tx.productCombo.create({
         data: {
@@ -166,21 +184,30 @@ export class ProductCombosService {
     return this.toDto(created);
   }
 
-  async update(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string, dto: UpdateProductComboInput): Promise<ProductComboDto> {
+  async update(
+    actor: Pick<ModuleActor, 'tenantId' | 'companyId'> & { userId?: string | null; isSystemAdmin?: boolean },
+    id: string,
+    dto: UpdateProductComboInput,
+  ): Promise<ProductComboDto> {
     const existing = await this.prisma.productCombo.findFirst({
       where: {
         id,
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) throw new NotFoundException('Combo choice not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can modify a tenant-wide combo choice');
+    }
     if (dto.items !== undefined) this.assertItemsValid(dto.items);
+
+    const targetCompanyId = dto.companyId !== undefined ? dto.companyId : existing.companyId;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.companyId !== undefined) {
-        await this.assertCompanyOwned(tx, actor.tenantId, dto.companyId);
+        await this.assertCompanyOwned(tx, actor, dto.companyId);
       }
       if (dto.name !== undefined) {
         const clean = dto.name.trim();
@@ -188,7 +215,12 @@ export class ProductCombosService {
         await this.assertNameFree(tx, actor.tenantId, clean, id);
       }
       if (dto.items !== undefined) {
-        await this.assertProductsOwned(tx, actor.tenantId, dto.items.map((i) => i.productId));
+        await this.assertProductsOwned(
+          tx,
+          actor.tenantId,
+          targetCompanyId ?? actor.companyId,
+          dto.items.map((i) => i.productId),
+        );
         await tx.productComboItem.deleteMany({ where: { comboId: id } });
       }
 
@@ -218,16 +250,22 @@ export class ProductCombosService {
     return this.toDto(updated);
   }
 
-  async delete(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string): Promise<{ success: boolean; id: string }> {
+  async delete(
+    actor: Pick<ModuleActor, 'tenantId' | 'companyId'> & { userId?: string | null; isSystemAdmin?: boolean },
+    id: string,
+  ): Promise<{ success: boolean; id: string }> {
     const existing = await this.prisma.productCombo.findFirst({
       where: {
         id,
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) throw new NotFoundException('Combo choice not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can delete a tenant-wide combo choice');
+    }
     await this.prisma.productCombo.delete({ where: { id } });
     return { success: true, id };
   }

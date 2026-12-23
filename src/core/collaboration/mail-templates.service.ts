@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type {
   CreateMailTemplateInput,
   MailTemplateDto,
@@ -12,6 +13,7 @@ export interface MailTemplateActor {
   tenantId: string;
   companyId: string;
   userId?: string;
+  isSystemAdmin?: boolean;
 }
 
 /**
@@ -35,6 +37,10 @@ export class MailTemplatesService {
       createdAt: t.createdAt.toISOString(),
       updatedAt: t.updatedAt.toISOString(),
     };
+  }
+
+  private assertCompanyOwned(tx: Prisma.TransactionClient, actor: MailTemplateActor, companyId?: string | null) {
+    return assertActorCompanyAccess(tx, actor, companyId, { allowNull: true, resourceLabel: 'email templates' });
   }
 
   private async assertNameFree(tx: Prisma.TransactionClient, tenantId: string, name: string, exceptId?: string) {
@@ -86,6 +92,7 @@ export class MailTemplatesService {
 
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
     const created = await this.prisma.$transaction(async (tx) => {
+      await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertNameFree(tx, actor.tenantId, name);
       return tx.mailTemplate.create({
         data: {
@@ -104,8 +111,14 @@ export class MailTemplatesService {
   }
 
   async update(actor: MailTemplateActor, id: string, dto: UpdateMailTemplateInput): Promise<MailTemplateDto> {
-    await this.getById(actor, id);
+    const existing = await this.getById(actor, id);
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can modify a tenant-wide email template');
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.companyId !== undefined) {
+        await this.assertCompanyOwned(tx, actor, dto.companyId);
+      }
       if (dto.name !== undefined) {
         const trimmed = dto.name.trim();
         if (!trimmed) throw new BadRequestException('Template name is required');
@@ -128,7 +141,10 @@ export class MailTemplatesService {
   }
 
   async delete(actor: MailTemplateActor, id: string): Promise<{ deleted: true; id: string }> {
-    await this.getById(actor, id);
+    const existing = await this.getById(actor, id);
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can delete a tenant-wide email template');
+    }
     await this.prisma.mailTemplate.delete({ where: { id } });
     return { deleted: true, id };
   }

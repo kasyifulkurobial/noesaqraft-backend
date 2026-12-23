@@ -41,7 +41,10 @@ export class PosLoyaltyService {
    */
   async getPrograms(tenantId: string, companyId: string): Promise<PosLoyaltyProgramDto[]> {
     const today = programToday();
-    const active = await this.prisma.loyaltyProgram.findMany({ where: { tenantId, companyId, isActive: true }, orderBy: { createdAt: 'desc' } });
+    const active = await this.prisma.loyaltyProgram.findMany({
+      where: { tenantId, companyId, isActive: true, availableOnPos: true },
+      orderBy: { createdAt: 'desc' },
+    });
     const programs = active.filter((p) => !programDayProblem(p, today));
 
     return programs.map((p) => ({
@@ -73,6 +76,7 @@ export class PosLoyaltyService {
         tenantId,
         companyId,
         isActive: true,
+        availableOnPos: true,
         promoCode: { equals: code, mode: 'insensitive' },
       },
     });

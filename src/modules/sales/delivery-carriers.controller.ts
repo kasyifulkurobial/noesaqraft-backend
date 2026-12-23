@@ -32,6 +32,7 @@ function toActor(user: any): SalesActor {
     tenantId: user.tenantId,
     companyId,
     userId: user.userId || user.id,
+    isSystemAdmin: user?.roles?.includes('system-admin') ?? false,
   };
 }
 

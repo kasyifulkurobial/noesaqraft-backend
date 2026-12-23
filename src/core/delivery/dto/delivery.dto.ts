@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -102,6 +103,7 @@ export class CreateDeliveryCarrierDto {
   @Transform(trimText)
   @IsString()
   @MaxLength(500, { message: 'Tracking URL must be at most 500 characters' })
+  @Matches(/^https?:\/\/\S+$/i, { message: 'Tracking URL must start with http:// or https://' })
   trackingUrl?: string | null;
 
   @IsOptional()
@@ -218,6 +220,7 @@ export class UpdateDeliveryCarrierDto {
   @Transform(trimText)
   @IsString()
   @MaxLength(500, { message: 'Tracking URL must be at most 500 characters' })
+  @Matches(/^https?:\/\/\S+$/i, { message: 'Tracking URL must start with http:// or https://' })
   trackingUrl?: string | null;
 
   @IsOptional()

@@ -136,6 +136,8 @@ function present(p: ProgramWithRelations) {
 
 export interface LoyaltyProgramScopeOptions {
   requireSalesModule?: boolean;
+  permissions?: string[];
+  isSystemAdmin?: boolean;
 }
 
 /** Shared Discount & Loyalty programs (`mod_loyalty_programs`), usable independently or via Sales/POS. */
@@ -183,6 +185,8 @@ export class LoyaltyProgramsService {
   ) {
     if (options?.requireSalesModule) await this.assertSales(tenantId);
     const resolved = this.validated(dto);
+    this.assertChannelPermissions(options, dto.availableOnSales ?? true, dto.availableOnPos ?? true);
+    await this.assertReferencedEntitiesOwned(tenantId, companyId, dto, resolved);
     if (isPosOnly(dto.programType, resolved.rewardType)) throw new BadRequestException(POS_ONLY_MESSAGE);
 
     const created = await this.prisma.$transaction(async (tx) => {
@@ -250,11 +254,17 @@ export class LoyaltyProgramsService {
   ) {
     if (options?.requireSalesModule) await this.assertSales(tenantId);
     const resolved = this.validated(dto);
+    await this.assertReferencedEntitiesOwned(tenantId, companyId, dto, resolved);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await this.lockCodes(tx, companyId);
       const current = await tx.loyaltyProgram.findFirst({ where: { id, tenantId, companyId } });
       if (!current) throw new NotFoundException('Loyalty program not found');
+      this.assertChannelPermissions(
+        options,
+        current.availableOnSales || (dto.availableOnSales ?? true),
+        current.availableOnPos || (dto.availableOnPos ?? true),
+      );
       if (isPosOnly(current.programType, current.rewardType) || isPosOnly(dto.programType, resolved.rewardType)) {
         throw new BadRequestException(POS_ONLY_MESSAGE);
       }
@@ -299,6 +309,7 @@ export class LoyaltyProgramsService {
     if (options?.requireSalesModule) await this.assertSales(tenantId);
     const program = await this.prisma.loyaltyProgram.findFirst({ where: { id, tenantId, companyId } });
     if (!program) throw new NotFoundException('Loyalty program not found');
+    this.assertChannelPermissions(options, program.availableOnSales, program.availableOnPos);
     const [used, onOrders] = await Promise.all([
       this.prisma.posOrder.count({ where: { tenantId, companyId, loyaltyProgramId: id } }),
       this.prisma.salesOrder.count({ where: { tenantId, companyId, lines: { some: { loyaltyProgramId: id } } } }),
@@ -325,6 +336,86 @@ export class LoyaltyProgramsService {
       });
     });
     return { deleted: true };
+  }
+
+  private assertChannelPermissions(
+    options: LoyaltyProgramScopeOptions | undefined,
+    touchesSales: boolean,
+    touchesPos: boolean,
+  ) {
+    if (!options?.permissions || options.isSystemAdmin) return;
+    const perms = new Set(options.permissions);
+    if (touchesPos && !perms.has('pos.config.manage')) {
+      throw new ForbiddenException('Managing Point of Sale promotions requires the pos.config.manage permission');
+    }
+    if (touchesSales && !perms.has('sales.manage')) {
+      throw new ForbiddenException('Managing Sales promotions requires the sales.manage permission');
+    }
+  }
+
+  private async assertReferencedEntitiesOwned(
+    tenantId: string,
+    companyId: string,
+    dto: CreateLoyaltyProgramDto,
+    resolved: ReturnType<LoyaltyProgramsService['validated']>,
+  ) {
+    const pricelistIds = Array.from(new Set((dto.pricelistIds ?? []).filter(Boolean)));
+    const productIds = new Set<string>();
+    const categoryIds = new Set<string>();
+    const tagIds = new Set<string>();
+
+    for (const r of resolved.rules) {
+      r.productIds.forEach((id) => id && productIds.add(id));
+      r.categoryIds.forEach((id) => id && categoryIds.add(id));
+      if (r.productTagId) tagIds.add(r.productTagId);
+    }
+    for (const rw of resolved.rewards) {
+      rw.discountProductIds.forEach((id) => id && productIds.add(id));
+      rw.discountProductCategoryIds.forEach((id) => id && categoryIds.add(id));
+      if (rw.discountProductTagId) tagIds.add(rw.discountProductTagId);
+      if (rw.rewardProductId) productIds.add(rw.rewardProductId);
+      if (rw.rewardProductTagId) tagIds.add(rw.rewardProductTagId);
+    }
+
+    if (pricelistIds.length) {
+      const found = await this.prisma.priceList.findMany({
+        where: { id: { in: pricelistIds }, tenantId, companyId },
+        select: { id: true },
+      });
+      if (found.length !== pricelistIds.length) {
+        throw new BadRequestException('One or more selected pricelists do not belong to your company');
+      }
+    }
+    if (productIds.size) {
+      const ids = Array.from(productIds);
+      const found = await this.prisma.product.findMany({
+        where: { id: { in: ids }, tenantId, companyId },
+        select: { id: true },
+      });
+      if (found.length !== ids.length) {
+        throw new BadRequestException('One or more selected products do not belong to your company');
+      }
+    }
+    if (categoryIds.size) {
+      const ids = Array.from(categoryIds);
+      const found = await this.prisma.productCategory.findMany({
+        where: { id: { in: ids }, tenantId },
+        select: { id: true },
+      });
+      if (found.length !== ids.length) {
+        throw new BadRequestException('One or more selected categories do not belong to your tenant');
+      }
+    }
+    if (tagIds.size) {
+      const ids = Array.from(tagIds);
+      const found = await this.prisma.productTag.findMany({
+        where: { id: { in: ids }, tenantId },
+        select: { id: true },
+      });
+      if (found.length !== ids.length) {
+        throw new BadRequestException('One or more selected product tags do not belong to your tenant');
+      }
+    }
   }
 
   private async assertSales(tenantId: string) {

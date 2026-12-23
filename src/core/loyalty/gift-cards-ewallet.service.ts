@@ -1,6 +1,8 @@
-import { randomBytes } from 'crypto';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomBytes, randomUUID } from 'crypto';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type {
   AdjustLoyaltyCardInput,
   CreateGiftCardProgramInput,
@@ -15,6 +17,7 @@ export interface LoyaltyActor {
   tenantId: string;
   companyId: string;
   userId?: string;
+  isSystemAdmin?: boolean;
 }
 
 const GIFT_CARD_TYPES: SalesGiftCardProgramType[] = ['GIFT_CARD', 'EWALLET'];
@@ -31,6 +34,51 @@ function generateVoucherCode(prefix: string): string {
 @Injectable()
 export class GiftCardsEwalletService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private assertTargetCompany(actor: LoyaltyActor, companyId: string) {
+    return assertActorCompanyAccess(this.prisma, actor, companyId, { allowNull: false, resourceLabel: 'loyalty program' });
+  }
+
+  private async assertMailTemplateOwned(tenantId: string, companyId: string, mailTemplateId?: string | null) {
+    if (!mailTemplateId) return;
+    const tpl = await this.prisma.mailTemplate.findFirst({
+      where: {
+        id: mailTemplateId,
+        tenantId,
+        OR: [{ companyId }, { companyId: null }],
+      },
+      select: { id: true },
+    });
+    if (!tpl) throw new BadRequestException('Selected email template does not exist');
+  }
+
+  private async assertProductsOwned(tenantId: string, companyId: string, productIds?: string[]) {
+    const ids = Array.from(new Set((productIds ?? []).filter(Boolean)));
+    if (!ids.length) return;
+    const found = await this.prisma.product.findMany({
+      where: { id: { in: ids }, tenantId, companyId },
+      select: { id: true },
+    });
+    if (found.length !== ids.length) {
+      throw new BadRequestException('One or more selected products do not belong to your company');
+    }
+  }
+
+  private async assertPartnersOwned(tenantId: string, companyId: string, partnerIds: string[]) {
+    const ids = Array.from(new Set(partnerIds.filter(Boolean)));
+    if (!ids.length) return;
+    const found = await this.prisma.contact.findMany({
+      where: {
+        id: { in: ids },
+        tenantId,
+        companyId,
+      },
+      select: { id: true },
+    });
+    if (found.length !== ids.length) {
+      throw new BadRequestException('One or more selected customers do not belong to your company');
+    }
+  }
 
   private toCardDto(card: any): LoyaltyCardDto {
     return {
@@ -66,7 +114,7 @@ export class GiftCardsEwalletService {
     const triggerIds = program.triggerProductIds ?? [];
     const triggerProducts = triggerIds.length
       ? await this.prisma.product.findMany({
-          where: { id: { in: triggerIds }, tenantId: program.tenantId },
+          where: { id: { in: triggerIds }, tenantId: program.tenantId, companyId: program.companyId },
           select: { id: true, name: true, internalReference: true },
         })
       : [];
@@ -109,13 +157,56 @@ export class GiftCardsEwalletService {
       include: {
         company: { select: { name: true } },
         mailTemplate: { select: { name: true } },
-        cards: {
-          select: { id: true, points: true },
-        },
       },
     });
+    if (programs.length === 0) return [];
 
-    return Promise.all(programs.map((p) => this.hydrateProgram(p, false)));
+    const programIds = programs.map((p) => p.id);
+    const allTriggerIds = Array.from(new Set(programs.flatMap((p) => p.triggerProductIds ?? [])));
+
+    const [cardStats, triggerProducts] = await Promise.all([
+      this.prisma.loyaltyCard.groupBy({
+        by: ['programId'],
+        where: { programId: { in: programIds }, tenantId: actor.tenantId, companyId: actor.companyId },
+        _count: { _all: true },
+        _sum: { points: true },
+      }),
+      allTriggerIds.length > 0
+        ? this.prisma.product.findMany({
+            where: { id: { in: allTriggerIds }, tenantId: actor.tenantId, companyId: actor.companyId },
+            select: { id: true, name: true, internalReference: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const statsByProgram = new Map(
+      cardStats.map((s) => [s.programId, { count: s._count._all, balance: Number(s._sum.points ?? 0) }]),
+    );
+    const productById = new Map(triggerProducts.map((pr) => [pr.id, pr]));
+
+    return programs.map((program) => {
+      const triggerIds = program.triggerProductIds ?? [];
+      const stats = statsByProgram.get(program.id);
+      return {
+        id: program.id,
+        companyId: program.companyId,
+        companyName: program.company?.name ?? null,
+        name: program.name,
+        programType: program.programType as SalesGiftCardProgramType,
+        portalPointName: program.portalPointName ?? 'Rp',
+        mailTemplateId: program.mailTemplateId ?? null,
+        mailTemplateName: program.mailTemplate?.name ?? null,
+        triggerProductIds: triggerIds,
+        triggerProducts: triggerIds.map((id) => productById.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p)),
+        isActive: Boolean(program.isActive),
+        startDate: program.startDate ? program.startDate.toISOString() : null,
+        endDate: program.endDate ? program.endDate.toISOString() : null,
+        cardCount: stats?.count ?? 0,
+        totalBalance: stats?.balance ?? 0,
+        createdAt: program.createdAt.toISOString(),
+        updatedAt: program.updatedAt.toISOString(),
+      };
+    });
   }
 
   async getById(actor: LoyaltyActor, id: string): Promise<GiftCardProgramDto> {
@@ -147,14 +238,11 @@ export class GiftCardsEwalletService {
     if (!name) throw new BadRequestException('Program name is required');
     const programType: SalesGiftCardProgramType = dto.programType === 'EWALLET' ? 'EWALLET' : 'GIFT_CARD';
     const companyId = dto.companyId || actor.companyId;
+    const triggerProductIds = Array.from(new Set((dto.triggerProductIds ?? []).filter(Boolean)));
 
-    if (dto.mailTemplateId) {
-      const tpl = await this.prisma.mailTemplate.findFirst({
-        where: { id: dto.mailTemplateId, tenantId: actor.tenantId },
-        select: { id: true },
-      });
-      if (!tpl) throw new BadRequestException('Selected email template does not exist');
-    }
+    await this.assertTargetCompany(actor, companyId);
+    await this.assertMailTemplateOwned(actor.tenantId, companyId, dto.mailTemplateId);
+    await this.assertProductsOwned(actor.tenantId, companyId, triggerProductIds);
 
     const created = await this.prisma.loyaltyProgram.create({
       data: {
@@ -167,7 +255,7 @@ export class GiftCardsEwalletService {
         minPurchase: 0,
         portalPointName: dto.portalPointName?.trim() || 'Rp',
         mailTemplateId: dto.mailTemplateId ?? null,
-        triggerProductIds: dto.triggerProductIds ?? [],
+        triggerProductIds,
         isActive: dto.isActive ?? true,
         startDate: dto.startDate ? new Date(dto.startDate) : null,
         endDate: dto.endDate ? new Date(dto.endDate) : null,
@@ -189,11 +277,12 @@ export class GiftCardsEwalletService {
     if (!existing) throw new NotFoundException('Gift Card / eWallet program not found');
 
     if (dto.mailTemplateId) {
-      const tpl = await this.prisma.mailTemplate.findFirst({
-        where: { id: dto.mailTemplateId, tenantId: actor.tenantId },
-        select: { id: true },
-      });
-      if (!tpl) throw new BadRequestException('Selected email template does not exist');
+      await this.assertMailTemplateOwned(actor.tenantId, existing.companyId, dto.mailTemplateId);
+    }
+    const triggerProductIds =
+      dto.triggerProductIds !== undefined ? Array.from(new Set(dto.triggerProductIds.filter(Boolean))) : undefined;
+    if (triggerProductIds !== undefined) {
+      await this.assertProductsOwned(actor.tenantId, existing.companyId, triggerProductIds);
     }
 
     await this.prisma.loyaltyProgram.update({
@@ -203,7 +292,7 @@ export class GiftCardsEwalletService {
         ...(dto.programType !== undefined ? { programType: dto.programType } : {}),
         ...(dto.portalPointName !== undefined ? { portalPointName: dto.portalPointName?.trim() || 'Rp' } : {}),
         ...(dto.mailTemplateId !== undefined ? { mailTemplateId: dto.mailTemplateId ?? null } : {}),
-        ...(dto.triggerProductIds !== undefined ? { triggerProductIds: dto.triggerProductIds } : {}),
+        ...(triggerProductIds !== undefined ? { triggerProductIds } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
         ...(dto.startDate !== undefined ? { startDate: dto.startDate ? new Date(dto.startDate) : null } : {}),
         ...(dto.endDate !== undefined ? { endDate: dto.endDate ? new Date(dto.endDate) : null } : {}),
@@ -258,6 +347,7 @@ export class GiftCardsEwalletService {
       if (partnerIds.length === 0) {
         throw new BadRequestException('Select at least one customer when generating customer cards');
       }
+      await this.assertPartnersOwned(actor.tenantId, actor.companyId, partnerIds);
       for (const partnerId of partnerIds) {
         targets.push({ partnerId });
       }
@@ -268,32 +358,36 @@ export class GiftCardsEwalletService {
       }
     }
 
-    const createdIds: string[] = [];
+    const prepared = targets.map((target) => ({
+      id: randomUUID(),
+      partnerId: target.partnerId,
+      code: generateVoucherCode(prefix),
+    }));
+    const createdIds = prepared.map((p) => p.id);
+
     await this.prisma.$transaction(async (tx) => {
-      for (const target of targets) {
-        const card = await tx.loyaltyCard.create({
-          data: {
-            tenantId: actor.tenantId,
-            companyId: actor.companyId,
-            programId: program.id,
-            partnerId: target.partnerId,
-            code: generateVoucherCode(prefix),
-            points,
-            expirationDate,
-            isActive: true,
-          },
-        });
-        createdIds.push(card.id);
-        await tx.loyaltyCardHistory.create({
-          data: {
-            tenantId: actor.tenantId,
-            cardId: card.id,
-            description,
-            issued: points,
-            used: 0,
-          },
-        });
-      }
+      await tx.loyaltyCard.createMany({
+        data: prepared.map((p) => ({
+          id: p.id,
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          programId: program.id,
+          partnerId: p.partnerId,
+          code: p.code,
+          points,
+          expirationDate,
+          isActive: true,
+        })),
+      });
+      await tx.loyaltyCardHistory.createMany({
+        data: prepared.map((p) => ({
+          tenantId: actor.tenantId,
+          cardId: p.id,
+          description,
+          issued: points,
+          used: 0,
+        })),
+      });
     });
 
     const cards = await this.prisma.loyaltyCard.findMany({
@@ -316,6 +410,7 @@ export class GiftCardsEwalletService {
         id: cardId,
         tenantId: actor.tenantId,
         companyId: actor.companyId,
+        program: { programType: { in: GIFT_CARD_TYPES } },
       },
       include: {
         partner: { select: { name: true } },
@@ -331,25 +426,43 @@ export class GiftCardsEwalletService {
   }
 
   async adjustCard(actor: LoyaltyActor, cardId: string, dto: AdjustLoyaltyCardInput): Promise<LoyaltyCardDto> {
-    const existing = await this.prisma.loyaltyCard.findFirst({
-      where: { id: cardId, tenantId: actor.tenantId, companyId: actor.companyId },
-    });
-    if (!existing) throw new NotFoundException('Gift card / eWallet not found');
-
-    const currentPoints = Number(existing.points ?? 0);
-    let nextPoints = currentPoints;
-    let delta = 0;
-
-    if (dto.delta !== undefined) {
-      delta = Number(dto.delta);
-      nextPoints = currentPoints + delta;
-    } else if (dto.points !== undefined) {
-      nextPoints = Number(dto.points);
-      delta = nextPoints - currentPoints;
+    if (dto.partnerId) {
+      await this.assertPartnersOwned(actor.tenantId, actor.companyId, [dto.partnerId]);
     }
-    if (nextPoints < 0) throw new BadRequestException('Card / eWallet balance cannot be negative');
 
     await this.prisma.$transaction(async (tx) => {
+      // Lock the card row inside the transaction to prevent concurrent double-spend or lost balance updates
+      const lockedRows = await tx.$queryRaw<Array<{ id: string; points: Prisma.Decimal | string | number }>>(
+        Prisma.sql`
+          SELECT c.id, c.points
+          FROM mod_loyalty_cards c
+          INNER JOIN mod_loyalty_programs p ON p.id = c."programId"
+          WHERE c.id = ${cardId}
+            AND c."tenantId" = ${actor.tenantId}
+            AND c."companyId" = ${actor.companyId}
+            AND p."programType"::text IN ('GIFT_CARD', 'EWALLET')
+          FOR UPDATE OF c
+        `,
+      );
+      if (!lockedRows.length) {
+        throw new NotFoundException('Gift card / eWallet not found');
+      }
+
+      const currentPoints = Number(lockedRows[0].points ?? 0);
+      let nextPoints = currentPoints;
+      let delta = 0;
+
+      if (dto.delta !== undefined) {
+        delta = Number(dto.delta);
+        if (!Number.isFinite(delta)) throw new BadRequestException('Invalid balance adjustment');
+        nextPoints = currentPoints + delta;
+      } else if (dto.points !== undefined) {
+        nextPoints = Number(dto.points);
+        if (!Number.isFinite(nextPoints)) throw new BadRequestException('Invalid balance');
+        delta = nextPoints - currentPoints;
+      }
+      if (nextPoints < 0) throw new BadRequestException('Card / eWallet balance cannot be negative');
+
       await tx.loyaltyCard.update({
         where: { id: cardId },
         data: {
@@ -381,7 +494,12 @@ export class GiftCardsEwalletService {
 
   async deleteCard(actor: LoyaltyActor, cardId: string) {
     const existing = await this.prisma.loyaltyCard.findFirst({
-      where: { id: cardId, tenantId: actor.tenantId, companyId: actor.companyId },
+      where: {
+        id: cardId,
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        program: { programType: { in: GIFT_CARD_TYPES } },
+      },
     });
     if (!existing) throw new NotFoundException('Gift card / eWallet not found');
     await this.prisma.loyaltyCard.delete({ where: { id: cardId } });

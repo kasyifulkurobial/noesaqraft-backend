@@ -35,11 +35,14 @@ import {
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
+import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 
+export const SalesOrdersActiveGuard = ModuleActiveGuard('sales', 'Sales');
+
 @Controller('sales')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, SalesOrdersActiveGuard)
 export class SalesController {
   constructor(
     private readonly salesService: SalesService,

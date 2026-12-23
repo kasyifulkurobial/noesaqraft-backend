@@ -17,7 +17,12 @@ const FEED_LIMIT = 200;
 /** Most files one document keeps, and the largest stored file (the base64 text of a data URI) */
 const MAX_ATTACHMENTS_PER_DOCUMENT = 100;
 const MAX_FILE_DATA_LENGTH = 7_000_000;
-const DATA_URI = /^data:[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*(;[a-z0-9-]+=[^;,]+)*;base64,[A-Za-z0-9+/]*={0,2}$/i;
+const SAFE_ATTACHMENT_MIME =
+  '(image\\/(?:png|jpe?g|gif|webp|bmp)|application\\/pdf|text\\/(?:plain|csv)|application\\/(?:msword|zip|x-zip-compressed|vnd\\.openxmlformats-officedocument\\.[a-z0-9.-]+|vnd\\.ms-(?:excel|powerpoint)))';
+const DATA_URI = new RegExp(
+  `^data:${SAFE_ATTACHMENT_MIME}(;[a-z0-9-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/]*={0,2}$`,
+  'i',
+);
 
 @Injectable()
 export class ChatterService {
@@ -309,10 +314,12 @@ export class ChatterService {
     if (!dto.fileData) {
       throw new BadRequestException('fileData is required');
     }
-    // The file is kept as a base64 data URI and the browser downloads it through that text: nothing else (a javascript: or http: URL)
-    // may be stored, and the size is that of the stored text, not what the client says
+    // The file is kept as a base64 data URI and the browser downloads it through that text: nothing else (a javascript: or http: URL,
+    // or active HTML/SVG content) may be stored, and the size is that of the stored text, not what the client says
     if (typeof dto.fileData !== 'string' || dto.fileData.length > MAX_FILE_DATA_LENGTH || !DATA_URI.test(dto.fileData)) {
-      throw new BadRequestException('The file has to be a base64 data URI of at most about 5 MB');
+      throw new BadRequestException(
+        'The file must be a base64 data URI of an allowed document or image type (max ~5 MB)',
+      );
     }
     const heldFiles = await this.prisma.chatterAttachment.count({ where: { tenantId: actor.tenantId, companyId: actor.companyId, documentType: dto.documentType, documentId: dto.documentId } });
     if (heldFiles >= MAX_ATTACHMENTS_PER_DOCUMENT) throw new BadRequestException(`A document keeps at most ${MAX_ATTACHMENTS_PER_DOCUMENT} files`);

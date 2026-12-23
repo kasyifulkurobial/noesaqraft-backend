@@ -14,13 +14,16 @@ import {
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { CurrentUser, type AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
+import { AnyModuleActiveGuard } from '../modules/module-active.guard';
 import { LoyaltyProgramsService } from './loyalty-programs.service';
 import { CreateLoyaltyProgramDto, QueryLoyaltyProgramDto } from './dto/loyalty-program.dto';
 
+export const CoreLoyaltyActiveGuard = AnyModuleActiveGuard(['sales', 'pos'], 'Discount & Loyalty');
+
 @Controller('loyalty/programs')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, CoreLoyaltyActiveGuard)
 export class LoyaltyProgramsController {
   constructor(private readonly loyaltyPrograms: LoyaltyProgramsService) {}
 
@@ -30,37 +33,63 @@ export class LoyaltyProgramsController {
     return companyId;
   }
 
+  private scopeOptions(user: AuthenticatedRequestUser) {
+    return {
+      permissions: user.permissions ?? [],
+      isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+    };
+  }
+
   @Get()
-  @RequireAnyPermission('sales.read', 'pos.read', 'modules.manage')
-  findAll(@CurrentUser() user: TenantContext, @Query() query: QueryLoyaltyProgramDto) {
+  @RequireAnyPermission('sales.read', 'pos.read')
+  findAll(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: QueryLoyaltyProgramDto) {
     return this.loyaltyPrograms.findAll(user.tenantId, this.getActiveCompanyId(user), query);
   }
 
   @Post()
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
-  create(@CurrentUser() user: TenantContext, @Body() dto: CreateLoyaltyProgramDto) {
-    return this.loyaltyPrograms.create(user.tenantId, this.getActiveCompanyId(user), user.userId, dto);
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
+  create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateLoyaltyProgramDto) {
+    return this.loyaltyPrograms.create(
+      user.tenantId,
+      this.getActiveCompanyId(user),
+      user.id,
+      dto,
+      this.scopeOptions(user),
+    );
   }
 
   @Get(':id')
-  @RequireAnyPermission('sales.read', 'pos.read', 'modules.manage')
-  get(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
+  @RequireAnyPermission('sales.read', 'pos.read')
+  get(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.loyaltyPrograms.get(user.tenantId, this.getActiveCompanyId(user), id);
   }
 
   @Patch(':id')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   update(
-    @CurrentUser() user: TenantContext,
+    @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CreateLoyaltyProgramDto,
   ) {
-    return this.loyaltyPrograms.update(user.tenantId, this.getActiveCompanyId(user), user.userId, id, dto);
+    return this.loyaltyPrograms.update(
+      user.tenantId,
+      this.getActiveCompanyId(user),
+      user.id,
+      id,
+      dto,
+      this.scopeOptions(user),
+    );
   }
 
   @Delete(':id')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
-  delete(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
-    return this.loyaltyPrograms.delete(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
+  delete(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.loyaltyPrograms.delete(
+      user.tenantId,
+      this.getActiveCompanyId(user),
+      user.id,
+      id,
+      this.scopeOptions(user),
+    );
   }
 }

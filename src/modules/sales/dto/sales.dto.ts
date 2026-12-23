@@ -112,7 +112,7 @@ export class CreateSalesOrderLineDto {
 
   @IsOptional()
   @IsPercent('Discount')
-  discountPercent?: number = 0;
+  discountPercent?: number;
 
   /** PPN code of the line (Phase 17.2); null or absent = no tax */
   @IsOptional()
@@ -641,6 +641,7 @@ export class SendOrderEmailDto {
   @IsOptional()
   @IsString()
   @MaxLength(255, { message: 'Recipient name is too long' })
+  @Matches(/^[^\r\n]*$/, { message: 'Recipient name must be a single line' })
   recipientName?: string;
 
   @IsNotEmpty({ message: 'Subject is required' })

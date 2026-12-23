@@ -26,9 +26,12 @@ import { AuthGuard } from '../auth/guards/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
+import { AnyModuleActiveGuard } from '../modules/module-active.guard';
+
+export const CoreSubscriptionsActiveGuard = AnyModuleActiveGuard(['sales', 'invoicing'], 'Subscriptions');
 
 @Controller('subscriptions')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, CoreSubscriptionsActiveGuard)
 export class SubscriptionsController {
   constructor(private readonly subscriptionsService: SubscriptionsService) {}
 
@@ -41,19 +44,19 @@ export class SubscriptionsController {
   }
 
   @Get('plans')
-  @RequireAnyPermission('sales.read', 'invoicing.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'invoicing.read')
   async getPlans(@CurrentUser() user: TenantContext) {
     return this.subscriptionsService.getPlans(user.tenantId, this.getActiveCompanyId(user));
   }
 
   @Post('plans')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async createPlan(@CurrentUser() user: TenantContext, @Body() dto: CreateSubscriptionPlanDto) {
     return this.subscriptionsService.createPlan(user.tenantId, this.getActiveCompanyId(user), dto);
   }
 
   @Patch('plans/:id')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async updatePlan(
     @CurrentUser() user: TenantContext,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -63,25 +66,25 @@ export class SubscriptionsController {
   }
 
   @Delete('plans/:id')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async deletePlan(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.subscriptionsService.deletePlan(user.tenantId, this.getActiveCompanyId(user), id);
   }
 
   @Get('close-reasons')
-  @RequireAnyPermission('sales.read', 'invoicing.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'invoicing.read')
   async getCloseReasons(@CurrentUser() user: TenantContext) {
     return this.subscriptionsService.getCloseReasons(user.tenantId, this.getActiveCompanyId(user));
   }
 
   @Post('close-reasons')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async createCloseReason(@CurrentUser() user: TenantContext, @Body() dto: CreateSubscriptionCloseReasonDto) {
     return this.subscriptionsService.createCloseReason(user.tenantId, this.getActiveCompanyId(user), dto);
   }
 
   @Patch('close-reasons/:id')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async updateCloseReason(
     @CurrentUser() user: TenantContext,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -91,37 +94,37 @@ export class SubscriptionsController {
   }
 
   @Delete('close-reasons/:id')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async deleteCloseReason(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.subscriptionsService.deleteCloseReason(user.tenantId, this.getActiveCompanyId(user), id);
   }
 
   @Get('kpis')
-  @RequireAnyPermission('sales.read', 'invoicing.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'invoicing.read')
   async getKpis(@CurrentUser() user: TenantContext) {
     return this.subscriptionsService.getSubscriptionKpis(user.tenantId, this.getActiveCompanyId(user));
   }
 
   @Get()
-  @RequireAnyPermission('sales.read', 'invoicing.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'invoicing.read')
   async findSubscriptions(@CurrentUser() user: TenantContext, @Query() query: QuerySubscriptionsDto) {
     return this.subscriptionsService.findSubscriptions(user.tenantId, this.getActiveCompanyId(user), query);
   }
 
   @Post(':id/pause')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async pauseSubscription(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.subscriptionsService.pauseSubscription(user.tenantId, this.getActiveCompanyId(user), id, user.userId);
   }
 
   @Post(':id/resume')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async resumeSubscription(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.subscriptionsService.resumeSubscription(user.tenantId, this.getActiveCompanyId(user), id, user.userId);
   }
 
   @Post(':id/close')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async closeSubscription(
     @CurrentUser() user: TenantContext,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -131,13 +134,13 @@ export class SubscriptionsController {
   }
 
   @Post(':id/renew')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async renewSubscription(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.subscriptionsService.renewSubscription(user.tenantId, this.getActiveCompanyId(user), id, user.userId);
   }
 
   @Patch(':id/settings')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async updateSettings(
     @CurrentUser() user: TenantContext,
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -147,7 +150,7 @@ export class SubscriptionsController {
   }
 
   @Post(':id/generate-invoice')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async generateInvoice(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string) {
     const companyId = this.getActiveCompanyId(user);
     const actor = {
@@ -161,7 +164,7 @@ export class SubscriptionsController {
   }
 
   @Post('process-recurring')
-  @RequireAnyPermission('sales.manage', 'invoicing.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'invoicing.manage')
   async processRecurring(@CurrentUser() user: TenantContext) {
     const companyId = this.getActiveCompanyId(user);
     const actor = {

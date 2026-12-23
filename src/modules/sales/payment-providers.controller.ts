@@ -17,13 +17,20 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { PaymentProvidersService } from '../../core/payment/payment-providers.service';
+import { PaymentProvidersService, type PaymentActor } from '../../core/payment/payment-providers.service';
 import { CreatePaymentProviderDto, UpdatePaymentProviderDto } from '../../core/payment/dto/payment.dto';
 
-function toActor(user: any): SalesActor {
+function toActor(user: any): PaymentActor {
   const companyId = user?.activeCompanyId || user?.companyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.userId || user.id };
+  const perms = new Set(user?.permissions ?? []);
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.userId || user.id,
+    isSystemAdmin: user?.roles?.includes('system-admin') ?? false,
+    canManagePayment: perms.has('sales.manage') || perms.has('invoicing.manage') || perms.has('pos.config.manage'),
+  };
 }
 
 export const PaymentProvidersActiveGuard = ModuleActiveGuard('sales', 'Sales');

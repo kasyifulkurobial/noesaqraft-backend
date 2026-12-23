@@ -47,6 +47,40 @@ export function ModuleActiveGuard(moduleId: string, label: string): Type<CanActi
   return Guard;
 }
 
+/**
+ * Guard factory allowing access whenever at least one consuming module in `moduleIds` is installed
+ * and entitled for the tenant (used by shared core domains like Delivery, Payment, Loyalty, Subscriptions, Mail).
+ */
+export function AnyModuleActiveGuard(moduleIds: string[], label: string): Type<CanActivate> {
+  @Injectable()
+  class AnyGuard implements CanActivate {
+    constructor(
+      readonly prisma: PrismaService,
+      readonly entitlements: EntitlementsService,
+    ) {}
+
+    async canActivate(context: ExecutionContext): Promise<boolean> {
+      const user = context.switchToHttp().getRequest().user as AuthenticatedRequestUser | undefined;
+      if (!user) throw new ForbiddenException('Access denied: authentication required');
+      const active = await this.prisma.moduleInstallation.findFirst({
+        where: {
+          tenantId: user.tenantId,
+          moduleId: { in: moduleIds },
+          status: 'INSTALLED',
+        },
+        select: { moduleId: true },
+      });
+      if (!active) {
+        throw new ForbiddenException(`The ${label} feature requires an active consuming module (${moduleIds.join(', ')}).`);
+      }
+      await this.entitlements.assertModuleEntitlement(active.moduleId);
+      return true;
+    }
+  }
+  Object.defineProperty(AnyGuard, 'name', { value: `${label.replace(/\W/g, '')}AnyActiveGuard` });
+  return AnyGuard;
+}
+
 /** Whether a module is installed for a tenant (for optional cross-module features). */
 export async function isModuleInstalled(prisma: { moduleInstallation: PrismaService['moduleInstallation'] }, tenantId: string, moduleId: string): Promise<boolean> {
   const inst = await prisma.moduleInstallation.findUnique({ where: { tenantId_moduleId: { tenantId, moduleId } }, select: { status: true } });

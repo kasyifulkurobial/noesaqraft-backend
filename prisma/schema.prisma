@@ -1120,6 +1120,7 @@ model PriceList {
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
+  @@index([registerId])
   @@map("mod_product_price_lists")
 }
 
@@ -1150,6 +1151,10 @@ model PriceListItem {
 
   @@unique([priceListId, productId, minQuantity])
   @@unique([priceListId, templateId, minQuantity])
+  @@unique([priceListId, categoryId, minQuantity])
+  @@index([productId])
+  @@index([templateId])
+  @@index([categoryId])
   @@map("mod_product_price_list_items")
 }
 
@@ -1468,6 +1473,10 @@ model SalesOrder {
   @@index([priceListId])
   @@index([warehouseId])
   @@index([documentNumber])
+  @@index([tenantId, companyId, isSubscription, subscriptionState, nextInvoiceDate])
+  @@index([subscriptionParentId])
+  @@index([subscriptionPlanId])
+  @@index([closeReasonId])
   @@map("mod_sales_orders")
 }
 
@@ -1543,6 +1552,8 @@ model SalesOrderLine {
   @@index([salesOrderId, sequence])
   @@index([tenantId, companyId])
   @@index([productId])
+  @@index([uomId])
+  @@index([taxCodeId])
   @@index([loyaltyProgramId])
   @@map("mod_sales_order_lines")
 }
@@ -4372,6 +4383,7 @@ model DeliveryCarrier {
   excludedTags DeliveryCarrierExcludedTag[]
 
   @@index([tenantId, companyId, isActive])
+  @@index([productId])
   @@map("mod_core_delivery_carriers")
 }
 
@@ -4391,6 +4403,7 @@ model DeliveryPriceRule {
   carrier DeliveryCarrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
 
   @@index([carrierId, sequence])
+  @@index([tenantId, companyId])
   @@map("mod_core_delivery_price_rules")
 }
 
@@ -4490,6 +4503,7 @@ model ProductComboItem {
   product Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
 
   @@index([comboId, sequence])
+  @@index([productId])
   @@map("mod_product_combo_items")
 }
 
@@ -4583,6 +4597,7 @@ model PaymentMethod {
   providerLinks PaymentProviderMethodLink[]
 
   @@index([tenantId, isActive, sequence])
+  @@index([primaryMethodId])
   @@map("mod_core_payment_methods")
 }
 
@@ -4794,6 +4809,8 @@ model LoyaltyRule {
   program LoyaltyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
 
   @@index([programId, sequence])
+  @@index([tenantId, companyId])
+  @@index([productTagId])
   @@map("mod_loyalty_rules")
 }
 
@@ -4822,6 +4839,7 @@ model LoyaltyReward {
   program LoyaltyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
 
   @@index([programId, sequence])
+  @@index([tenantId, companyId])
   @@map("mod_loyalty_rewards")
 }
 
@@ -4865,6 +4883,7 @@ model LoyaltyCardHistory {
   salesOrder SalesOrder? @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
 
   @@index([cardId, createdAt(sort: Desc)])
+  @@index([salesOrderId])
   @@map("mod_loyalty_card_histories")
 }
 
@@ -5711,6 +5730,7 @@ model CommissionPlan {
   adjustments  CommissionAdjustment[]
 
   @@index([tenantId, companyId, isActive, state])
+  @@index([teamId])
   @@map("mod_sales_commission_plans")
 }
 
@@ -5757,6 +5777,8 @@ model CommissionPlanAchievement {
   productCategory ProductCategory? @relation(fields: [productCategoryId], references: [id], onDelete: SetNull)
 
   @@index([planId])
+  @@index([productId])
+  @@index([productCategoryId])
   @@map("mod_sales_commission_plan_achievements")
 }
 

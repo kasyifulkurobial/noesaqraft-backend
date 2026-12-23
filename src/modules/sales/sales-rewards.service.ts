@@ -27,6 +27,9 @@ export interface RewardBasisLine {
   sequence?: number;
   lineType?: string | null;
   isOptional?: boolean | null;
+  productId?: string | null;
+  quantity?: Prisma.Decimal | number | null;
+  unitPrice?: Prisma.Decimal | number | null;
   taxCodeId: string | null;
   taxNameSnapshot: string | null;
   taxRate: Prisma.Decimal;
@@ -42,6 +45,7 @@ interface OrderFacts {
   companyId: string;
   orderId?: string;
   customerId?: string;
+  priceListId?: string | null;
   /** Jakarta day of the quotation date, YYYY-MM-DD */
   day: string;
   isSubscription: boolean;
@@ -60,37 +64,120 @@ export function rewardTextOf(program: Pick<LoyaltyProgram, 'rewardType' | 'rewar
   return program.rewardType === 'PERCENT' ? `${Number(program.rewardValue)}% off` : `${idr(program.rewardValue)} off`;
 }
 
+export type ProgramWithRulesAndRewards = LoyaltyProgram & {
+  rules?: Array<{
+    code?: string | null;
+    minimumQty?: number;
+    minimumAmount?: Prisma.Decimal | number;
+    minimumAmountTaxMode?: string;
+    productIds?: string[];
+    categoryIds?: string[];
+  }>;
+  rewards?: Array<{
+    rewardType: string;
+    discount: Prisma.Decimal | number;
+    discountMode: string;
+    discountApplicability: string;
+    discountMaxAmount: Prisma.Decimal | number;
+    discountProductIds?: string[];
+    discountProductCategoryIds?: string[];
+    rewardProductId?: string | null;
+    rewardProductQty?: number;
+    description?: string | null;
+  }>;
+};
+
 /**
- * The reward lines of one program (Odoo's discount line of a loyalty reward). The discount is a share of the untaxed amount of the
- * sold lines (a percentage of it, or a fixed amount capped at it), and never more than `room` (what earlier rewards left). It is
- * spread over the tax codes of those lines in proportion to their untaxed amount, one negative line per code, so the PPN of the
- * order falls by the PPN of the discounted goods. Null when the program gives nothing on these lines.
+ * The reward lines of one program (Odoo's discount line of a loyalty reward). Supports legacy header programs as well as
+ * child LoyaltyReward rules (`discount` on `'order'|'cheapest'|'specific'`, `discountMaxAmount`, `free_shipping`, and `product`).
  */
 export function rewardLinesOf(
-  program: Pick<LoyaltyProgram, 'id' | 'name' | 'rewardType' | 'rewardValue'>,
+  program: Pick<LoyaltyProgram, 'id' | 'name' | 'rewardType' | 'rewardValue'> & {
+    rewards?: ProgramWithRulesAndRewards['rewards'];
+  },
   lines: RewardBasisLine[],
   alreadyGiven: Prisma.Decimal,
   lastSequence: number,
+  options?: { productCategoryById?: Map<string, string | null>; deliveryProductIds?: Set<string> },
 ): { lines: ComputedOrderLine[]; untaxed: Prisma.Decimal } | null {
+  const soldLines = lines.filter(isSold);
+  const allBase = untaxedOf(soldLines);
+  if (!allBase.gt(0)) return null;
+
+  const rw = program.rewards?.[0];
+  let targetLines = soldLines;
+  let wanted = ZERO;
+
+  if (!rw) {
+    wanted =
+      program.rewardType === 'PERCENT'
+        ? allBase.mul(program.rewardValue).div(100)
+        : Prisma.Decimal.min(program.rewardValue, allBase);
+  } else if (rw.rewardType === 'points') {
+    return null;
+  } else if (rw.rewardType === 'free_shipping') {
+    const carrierIds = options?.deliveryProductIds;
+    if (carrierIds && carrierIds.size > 0) {
+      targetLines = soldLines.filter((l) => l.productId && carrierIds.has(l.productId));
+    }
+    if (targetLines.length === 0) return null;
+    const shipBase = untaxedOf(targetLines);
+    const cap = new Prisma.Decimal(rw.discountMaxAmount ?? 0);
+    wanted = cap.gt(0) ? Prisma.Decimal.min(shipBase, cap) : shipBase;
+  } else if (rw.rewardType === 'product') {
+    if (!rw.rewardProductId) return null;
+    targetLines = soldLines.filter((l) => l.productId === rw.rewardProductId);
+    if (targetLines.length === 0) return null;
+    const qtyReward = new Prisma.Decimal(rw.rewardProductQty ?? 1);
+    const first = targetLines[0]!;
+    const unitNet = lineUntaxed(first).div(
+      new Prisma.Decimal(first.quantity ?? 1).gt(0) ? new Prisma.Decimal(first.quantity ?? 1) : ONE,
+    );
+    wanted = Prisma.Decimal.min(untaxedOf(targetLines), money(unitNet.mul(qtyReward)));
+  } else {
+    // rewardType === 'discount'
+    if (rw.discountApplicability === 'cheapest') {
+      const sorted = [...soldLines].sort((a, b) => Number(a.unitPrice ?? 0) - Number(b.unitPrice ?? 0));
+      targetLines = sorted.length > 0 ? [sorted[0]!] : [];
+    } else if (rw.discountApplicability === 'specific') {
+      const allowedProducts = new Set(rw.discountProductIds ?? []);
+      const allowedCats = new Set(rw.discountProductCategoryIds ?? []);
+      if (allowedProducts.size > 0 || allowedCats.size > 0) {
+        targetLines = soldLines.filter((l) => {
+          if (l.productId && allowedProducts.has(l.productId)) return true;
+          const catId = l.productId ? options?.productCategoryById?.get(l.productId) : null;
+          return Boolean(catId && allowedCats.has(catId));
+        });
+      }
+    }
+    if (targetLines.length === 0) return null;
+    const targetBase = untaxedOf(targetLines);
+    const val = new Prisma.Decimal(rw.discount ?? 0);
+    wanted = rw.discountMode === 'per_order' ? Prisma.Decimal.min(val, targetBase) : targetBase.mul(val).div(100);
+    const cap = new Prisma.Decimal(rw.discountMaxAmount ?? 0);
+    if (cap.gt(0)) {
+      wanted = Prisma.Decimal.min(wanted, cap);
+    }
+  }
+
+  const targetBase = untaxedOf(targetLines);
+  if (!targetBase.gt(0)) return null;
   const groups = new Map<string, { line: RewardBasisLine; untaxed: Prisma.Decimal; gross: Prisma.Decimal }>();
-  for (const l of lines.filter(isSold)) {
+  for (const l of targetLines) {
     const key = l.taxCodeId ?? 'none';
     const g = groups.get(key) ?? { line: l, untaxed: ZERO, gross: ZERO };
     g.untaxed = g.untaxed.add(lineUntaxed(l));
     g.gross = g.gross.add(l.totalAmount);
     groups.set(key, g);
   }
-  const base = untaxedOf(lines);
-  if (!base.gt(0)) return null;
-  const wanted = program.rewardType === 'PERCENT' ? base.mul(program.rewardValue).div(100) : Prisma.Decimal.min(program.rewardValue, base);
-  const reward = Prisma.Decimal.min(money(wanted), base.sub(alreadyGiven));
+  const reward = Prisma.Decimal.min(money(wanted), Prisma.Decimal.min(targetBase, allBase.sub(alreadyGiven)));
   if (!reward.gt(0)) return null;
 
   const list = [...groups.values()];
   let left = reward;
   const out: ComputedOrderLine[] = [];
   list.forEach((g, i) => {
-    const part = Prisma.Decimal.min(i === list.length - 1 ? left : money(reward.mul(g.untaxed).div(base)), left);
+    const part = Prisma.Decimal.min(i === list.length - 1 ? left : money(reward.mul(g.untaxed).div(targetBase)), left);
     left = left.sub(part);
     if (!part.gt(0) || !g.untaxed.gt(0)) return;
     // A tax-inclusive price carries its PPN: the discount is stated the same way so the tax of the line comes out of it
@@ -98,12 +185,13 @@ export function rewardLinesOf(
     const snapshot = snapshotOfLine(g.line);
     const amounts = taxedLineAmounts(ONE, gross.neg(), ZERO, taxRuleOfLine(snapshot));
     const taxLabel = list.length > 1 && snapshot.taxNameSnapshot ? ` - ${snapshot.taxNameSnapshot}` : '';
+    const title = rw?.description?.trim() ? `${REWARD_NAME_PREFIX}${rw.description.trim()}${taxLabel}` : `${REWARD_NAME_PREFIX}${program.name}${taxLabel}`;
     out.push({
       sequence: lastSequence + 10 * (out.length + 1),
       lineType: 'REWARD',
       isOptional: false,
       productId: null,
-      productNameSnapshot: `${REWARD_NAME_PREFIX}${program.name}${taxLabel}`.slice(0, 255),
+      productNameSnapshot: title.slice(0, 255),
       productSkuSnapshot: null,
       description: null,
       quantity: ONE,
@@ -141,17 +229,44 @@ export class SalesRewardsService {
   // -------------------------------------------------------------
 
   /** Why the program cannot discount an order (null when it can); `checkUsage` adds the limits, counted from the confirmed sales */
-  private async problemOf(db: Db, program: LoyaltyProgram, facts: OrderFacts, base: Prisma.Decimal, checkUsage: boolean): Promise<string | null> {
-    if ((program.programType !== 'PROMOTION' && program.programType !== 'COUPON') || (program.rewardType !== 'PERCENT' && program.rewardType !== 'FIXED')) {
+  private async problemOf(
+    db: Db,
+    program: ProgramWithRulesAndRewards,
+    facts: OrderFacts,
+    lines: RewardBasisLine[],
+    checkUsage: boolean,
+  ): Promise<string | null> {
+    if (
+      (program.programType !== 'PROMOTION' && program.programType !== 'COUPON') ||
+      (program.rewardType !== 'PERCENT' && program.rewardType !== 'FIXED') ||
+      program.rewards?.[0]?.rewardType === 'points'
+    ) {
       return 'This program type can only be used at the Point of Sale';
     }
     if (!program.availableOnSales) return `The program "${program.name}" is not enabled for Sales`;
     if (!program.isActive) return `The program "${program.name}" is not active`;
     if (facts.isSubscription) return 'Promotions cannot be applied to a subscription order';
+    if (program.pricelistIds && program.pricelistIds.length > 0 && !program.pricelistIds.includes(facts.priceListId ?? '')) {
+      return `The program "${program.name}" is not valid for the selected price list`;
+    }
     const dayProblem = programDayProblem(program, facts.day);
     if (dayProblem?.reason === 'upcoming') return `The program "${program.name}" starts on ${dayProblem.on}`;
     if (dayProblem?.reason === 'expired') return `The program "${program.name}" expired on ${dayProblem.on}`;
-    if (base.lt(program.minPurchase)) return `Minimum purchase of ${idr(program.minPurchase)} not reached`;
+
+    const soldLines = lines.filter(isSold);
+    const untaxedBase = untaxedOf(soldLines);
+    const taxedBase = soldLines.reduce((acc, l) => acc.add(l.taxPriceIncluded ? l.totalAmount : l.totalAmount.add(l.taxAmount)), ZERO);
+    const primaryRule = program.rules?.[0];
+    if (primaryRule) {
+      const ruleMin = new Prisma.Decimal(primaryRule.minimumAmount ?? 0);
+      const effectiveBase = primaryRule.minimumAmountTaxMode === 'tax_included' ? taxedBase : untaxedBase;
+      if (effectiveBase.lt(ruleMin)) return `Minimum purchase of ${idr(ruleMin)} not reached`;
+      const minQty = Number(primaryRule.minimumQty ?? 1);
+      const totalQty = soldLines.reduce((acc, l) => acc + Number(l.quantity ?? 0), 0);
+      if (minQty > 0 && totalQty < minQty) return `Minimum quantity of ${minQty} item(s) not reached`;
+    } else if (untaxedBase.lt(program.minPurchase)) {
+      return `Minimum purchase of ${idr(program.minPurchase)} not reached`;
+    }
     if (checkUsage) {
       if (program.usageLimit !== null && (await countProgramUses(db, program.id, undefined, facts.orderId)) >= program.usageLimit) {
         return `The program "${program.name}" has reached its usage limit`;
@@ -163,12 +278,30 @@ export class SalesRewardsService {
     return null;
   }
 
-  private factsOf(order: { id: string; tenantId: string; companyId: string; customerId: string; quotationDate: Date; isSubscription: boolean; subscriptionPlanId: string | null }): OrderFacts {
+  private async loadRewardOptions(db: Db, facts: { tenantId: string; companyId: string }, lines: RewardBasisLine[]) {
+    const prodIds = [...new Set(lines.map((l) => l.productId).filter((v): v is string => Boolean(v)))];
+    const [products, carriers] = await Promise.all([
+      prodIds.length > 0
+        ? db.product.findMany({ where: { id: { in: prodIds }, tenantId: facts.tenantId }, select: { id: true, categoryId: true } })
+        : Promise.resolve([]),
+      db.deliveryCarrier.findMany({
+        where: { tenantId: facts.tenantId, OR: [{ companyId: facts.companyId }, { companyId: null }] },
+        select: { productId: true },
+      }),
+    ]);
+    return {
+      productCategoryById: new Map(products.map((p) => [p.id, p.categoryId])),
+      deliveryProductIds: new Set(carriers.map((c) => c.productId)),
+    };
+  }
+
+  private factsOf(order: { id: string; tenantId: string; companyId: string; customerId: string; priceListId?: string | null; quotationDate: Date; isSubscription: boolean; subscriptionPlanId: string | null }): OrderFacts {
     return {
       tenantId: order.tenantId,
       companyId: order.companyId,
       orderId: order.id,
       customerId: order.customerId,
+      priceListId: order.priceListId ?? null,
       day: jakartaDay(order.quotationDate).toISOString().slice(0, 10),
       isSubscription: Boolean(order.isSubscription || order.subscriptionPlanId),
     };
@@ -181,16 +314,19 @@ export class SalesRewardsService {
    */
   async rebuild(db: Db, facts: OrderFacts, programIds: string[], lines: RewardBasisLine[]): Promise<ComputedOrderLine[]> {
     if (programIds.length === 0) return [];
-    const programs = await db.loyaltyProgram.findMany({ where: { id: { in: programIds }, tenantId: facts.tenantId, companyId: facts.companyId } });
+    const programs = await db.loyaltyProgram.findMany({
+      where: { id: { in: programIds }, tenantId: facts.tenantId, companyId: facts.companyId },
+      include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } },
+    });
     const byId = new Map(programs.map((p) => [p.id, p]));
-    const base = untaxedOf(lines);
+    const opts = await this.loadRewardOptions(db, facts, lines);
     let sequence = Math.max(0, ...lines.map((l, i) => l.sequence ?? (i + 1) * 10));
     let given = ZERO;
     const out: ComputedOrderLine[] = [];
     for (const id of programIds) {
       const program = byId.get(id);
-      if (!program || (await this.problemOf(db, program, facts, base, false))) continue;
-      const built = rewardLinesOf(program, lines, given, sequence);
+      if (!program || (await this.problemOf(db, program, facts, lines, false))) continue;
+      const built = rewardLinesOf(program, lines, given, sequence, opts);
       if (!built) continue;
       out.push(...built.lines);
       given = given.add(built.untaxed);
@@ -206,16 +342,18 @@ export class SalesRewardsService {
   }
 
   /** Confirming re-checks every reward of the order, usage limits included: a reward is never dropped silently, the order is refused */
-  async assertConfirmable(tx: Prisma.TransactionClient, order: { id: string; tenantId: string; companyId: string; customerId: string; quotationDate: Date; isSubscription: boolean; subscriptionPlanId: string | null }): Promise<void> {
+  async assertConfirmable(tx: Prisma.TransactionClient, order: { id: string; tenantId: string; companyId: string; customerId: string; priceListId?: string | null; quotationDate: Date; isSubscription: boolean; subscriptionPlanId: string | null }): Promise<void> {
     const programIds = await this.appliedProgramIds(tx, order.id);
     if (programIds.length === 0) return;
     const lines = await tx.salesOrderLine.findMany({ where: { salesOrderId: order.id, lineType: 'PRODUCT', isOptional: false } });
-    const base = untaxedOf(lines);
     const facts = this.factsOf(order);
     for (const id of programIds) {
       await lockProgramUsage(tx, id);
-      const program = await tx.loyaltyProgram.findUniqueOrThrow({ where: { id } });
-      const problem = await this.problemOf(tx, program, facts, base, true);
+      const program = await tx.loyaltyProgram.findUniqueOrThrow({
+        where: { id },
+        include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } },
+      });
+      const problem = await this.problemOf(tx, program, facts, lines, true);
       if (problem) throw new BadRequestException(`The discount "${program.name}" can no longer be applied: ${problem}. Remove it from the order to confirm.`);
     }
   }
@@ -244,14 +382,14 @@ export class SalesRewardsService {
         companyId: actor.companyId,
         OR: [{ id: { in: [...appliedIds] } }, ...(editable ? [{ isActive: true, programType: 'PROMOTION' as const, promoCode: null, rewardType: { in: ['PERCENT', 'FIXED'] as Array<'PERCENT' | 'FIXED'> } }] : [])],
       },
+      include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } },
       orderBy: { createdAt: 'desc' },
     });
     const facts = this.factsOf(order);
-    const base = untaxedOf(lines);
     const result: SalesPromotionDto[] = [];
     for (const p of programs) {
       const applied = appliedIds.has(p.id);
-      if (!applied && (await this.problemOf(this.prisma, p, facts, base, true))) continue;
+      if (!applied && (await this.problemOf(this.prisma, p, facts, lines, true))) continue;
       result.push({
         programId: p.id,
         name: p.name,
@@ -271,7 +409,16 @@ export class SalesRewardsService {
     await this.assertSales(actor.tenantId);
     const code = normalizePromoCode(rawCode, 'PROMOTION');
     if (!code) throw new BadRequestException('Enter a promo code');
-    const program = await this.prisma.loyaltyProgram.findFirst({ where: { tenantId: actor.tenantId, companyId: actor.companyId, promoCode: { equals: code, mode: 'insensitive' } } });
+    const program = await this.prisma.loyaltyProgram.findFirst({
+      where: {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        OR: [
+          { promoCode: { equals: code, mode: 'insensitive' } },
+          { rules: { some: { code: { equals: code, mode: 'insensitive' } } } },
+        ],
+      },
+    });
     if (!program) throw new BadRequestException(`The promo code ${code} is not valid`);
     return this.apply(actor, orderId, program.id, code);
   }
@@ -310,15 +457,21 @@ export class SalesRewardsService {
     await this.prisma.$transaction(async (tx) => {
       const order = await this.claimEditable(tx, actor, orderId);
       const lines = await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId } });
-      const programs = new Map((await tx.loyaltyProgram.findMany({ where: { id: { in: programIds }, tenantId: actor.tenantId, companyId: actor.companyId } })).map((p) => [p.id, p]));
+      const programs = new Map(
+        (
+          await tx.loyaltyProgram.findMany({
+            where: { id: { in: programIds }, tenantId: actor.tenantId, companyId: actor.companyId },
+            include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } },
+          })
+        ).map((p) => [p.id, p]),
+      );
       const facts = this.factsOf(order);
-      const base = untaxedOf(lines);
       const usable: string[] = [];
       for (const id of programIds) {
         const program = programs.get(id);
         if (!program) continue;
         await lockProgramUsage(tx, id);
-        if (await this.problemOf(tx, program, facts, base, true)) skipped.push(program.name);
+        if (await this.problemOf(tx, program, facts, lines, true)) skipped.push(program.name);
         else usable.push(id);
       }
       await this.replaceRewards(tx, order, usable);
@@ -332,13 +485,16 @@ export class SalesRewardsService {
     let programName = '';
     await this.prisma.$transaction(async (tx) => {
       const order = await this.claimEditable(tx, actor, orderId);
-      const program = await tx.loyaltyProgram.findUniqueOrThrow({ where: { id: programId } });
+      const program = await tx.loyaltyProgram.findUniqueOrThrow({
+        where: { id: programId },
+        include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } },
+      });
       programName = program.name;
       const existing = await this.appliedProgramIds(tx, orderId);
       if (existing.includes(programId)) throw new ConflictException(`"${program.name}" is already applied to this order`);
       await lockProgramUsage(tx, programId);
       const lines = await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId } });
-      const problem = await this.problemOf(tx, program, this.factsOf(order), untaxedOf(lines), true);
+      const problem = await this.problemOf(tx, program, this.factsOf(order), lines, true);
       if (problem) throw new BadRequestException(problem);
       await this.replaceRewards(tx, order, [...existing, programId]);
       if (!(await this.appliedProgramIds(tx, orderId)).includes(programId)) {

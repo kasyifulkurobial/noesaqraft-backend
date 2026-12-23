@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
-import { Authenticated } from '../auth/decorators/authenticated.decorator';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
+import { AnyModuleActiveGuard } from '../modules/module-active.guard';
 import { CurrentUser, type AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { MailTemplatesService, type MailTemplateActor } from './mail-templates.service';
 import { CreateMailTemplateDto, UpdateMailTemplateDto } from './dto/mail-template.dto';
@@ -22,22 +22,32 @@ import { CreateMailTemplateDto, UpdateMailTemplateDto } from './dto/mail-templat
 function toActor(user: AuthenticatedRequestUser): MailTemplateActor {
   const companyId = user?.activeCompanyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.id };
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.id,
+    isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+  };
 }
 
+export const CoreMailTemplatesActiveGuard = AnyModuleActiveGuard(
+  ['sales', 'invoicing', 'crm', 'products'],
+  'Email Templates',
+);
+
 @Controller('mail-templates')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, CoreMailTemplatesActiveGuard)
 export class MailTemplatesController {
   constructor(private readonly service: MailTemplatesService) {}
 
-  @Authenticated()
   @Get()
+  @RequireAnyPermission('sales.read', 'products.read', 'invoicing.read', 'crm.read')
   list(@CurrentUser() user: AuthenticatedRequestUser, @Query('model') model?: string) {
     return this.service.list(toActor(user), model);
   }
 
-  @Authenticated()
   @Get(':id')
+  @RequireAnyPermission('sales.read', 'products.read', 'invoicing.read', 'crm.read')
   getById(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -46,13 +56,13 @@ export class MailTemplatesController {
   }
 
   @Post()
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
   create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateMailTemplateDto) {
     return this.service.create(toActor(user), dto);
   }
 
   @Put(':id')
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
   update(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -62,7 +72,7 @@ export class MailTemplatesController {
   }
 
   @Delete(':id')
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
   delete(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

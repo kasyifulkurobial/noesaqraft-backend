@@ -185,6 +185,12 @@ export class BootstrapService implements OnApplicationBootstrap {
         description: 'Mengatur kategori satuan ukuran, satuan dasar, dan rasio konversi',
       },
       {
+        code: CORE_PERMISSIONS.PRODUCTS_PRICELISTS_MANAGE,
+        name: 'Kelola Daftar Harga (Pricelist)',
+        category: 'Produk',
+        description: 'Membuat dan mengatur daftar harga serta aturan harga produk',
+      },
+      {
         code: CORE_PERMISSIONS.CRM_READ,
         name: 'Lihat CRM',
         category: 'CRM',
@@ -382,6 +388,7 @@ export class BootstrapService implements OnApplicationBootstrap {
           CORE_PERMISSIONS.PRODUCTS_ARCHIVE,
           CORE_PERMISSIONS.PRODUCTS_CATEGORIES_MANAGE,
           CORE_PERMISSIONS.PRODUCTS_UOM_MANAGE,
+          CORE_PERMISSIONS.PRODUCTS_PRICELISTS_MANAGE,
           CORE_PERMISSIONS.CRM_READ,
           CORE_PERMISSIONS.CRM_CREATE,
           CORE_PERMISSIONS.CRM_UPDATE,

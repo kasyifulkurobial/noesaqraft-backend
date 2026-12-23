@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type { SalesActor } from './quotation-templates.service';
 import type {
   CommissionAchievementRowDto,
@@ -82,9 +83,11 @@ function interpolateTargetCommission(
       payout: lvl.amount > 0 ? lvl.amount : (commissionAmount * lvl.amountRate) / 100,
     }));
 
-  if (achievedRate <= sorted[0].targetRate) {
-    if (sorted[0].targetRate === 0) return sorted[0].payout;
+  if (achievedRate < sorted[0].targetRate) {
     return 0;
+  }
+  if (achievedRate === sorted[0].targetRate) {
+    return Math.round(sorted[0].payout * 100) / 100;
   }
   const last = sorted[sorted.length - 1];
   if (achievedRate >= last.targetRate) {
@@ -181,13 +184,97 @@ export class CommissionsService {
     };
   }
 
+  private isCommissionManager(actor: SalesActor): boolean {
+    if (!actor.permissions || actor.isSystemAdmin) return true;
+    return actor.permissions.includes('sales.manage');
+  }
+
+  private assertCompanyOwned(actor: SalesActor, companyId: string) {
+    return assertActorCompanyAccess(this.prisma, actor, companyId, { allowNull: false, resourceLabel: 'commission plan' });
+  }
+
+  private async assertPlanRelationsOwned(
+    tenantId: string,
+    companyId: string,
+    input: {
+      teamId?: string | null;
+      userIds?: string[];
+      productIds?: string[];
+      categoryIds?: string[];
+    },
+  ) {
+    if (input.teamId) {
+      const team = await this.prisma.salesTeam.findFirst({
+        where: { id: input.teamId, tenantId, companyId },
+        select: { id: true },
+      });
+      if (!team) throw new BadRequestException('Selected sales team does not belong to your company');
+    }
+
+    const userIds = Array.from(new Set((input.userIds ?? []).filter(Boolean)));
+    if (userIds.length > 0) {
+      const foundUsers = await this.prisma.user.findMany({
+        where: { id: { in: userIds }, tenantId },
+        select: { id: true },
+      });
+      if (foundUsers.length !== userIds.length) {
+        throw new BadRequestException('One or more selected salespersons do not belong to your tenant');
+      }
+    }
+
+    const productIds = Array.from(new Set((input.productIds ?? []).filter(Boolean)));
+    if (productIds.length > 0) {
+      const foundProducts = await this.prisma.product.findMany({
+        where: { id: { in: productIds }, tenantId, companyId },
+        select: { id: true },
+      });
+      if (foundProducts.length !== productIds.length) {
+        throw new BadRequestException('One or more selected achievement products do not belong to your company');
+      }
+    }
+
+    const categoryIds = Array.from(new Set((input.categoryIds ?? []).filter(Boolean)));
+    if (categoryIds.length > 0) {
+      const foundCats = await this.prisma.productCategory.findMany({
+        where: { id: { in: categoryIds }, tenantId },
+        select: { id: true },
+      });
+      if (foundCats.length !== categoryIds.length) {
+        throw new BadRequestException('One or more selected achievement categories do not belong to your tenant');
+      }
+    }
+  }
+
   async listPlans(actor: SalesActor): Promise<CommissionPlanDto[]> {
+    const canManage = this.isCommissionManager(actor);
     const plans = await this.prisma.commissionPlan.findMany({
-      where: { tenantId: actor.tenantId, companyId: actor.companyId },
+      where: {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        ...(!canManage && actor.userId
+          ? {
+              isActive: true,
+              state: { in: ['APPROVED', 'DONE'] },
+              OR: [
+                { users: { some: { userId: actor.userId } } },
+                { team: { members: { some: { userId: actor.userId } } } },
+              ],
+            }
+          : {}),
+      },
       orderBy: [{ dateFrom: 'desc' }, { name: 'asc' }],
       include: this.planInclude(),
     });
-    return plans.map((p) => this.toPlanDto(p));
+    return plans.map((p) => {
+      const dto = this.toPlanDto(p);
+      if (!canManage) {
+        return {
+          ...dto,
+          users: dto.users.filter((u) => u.userId === actor.userId),
+        };
+      }
+      return dto;
+    });
   }
 
   async getPlan(actor: SalesActor, id: string): Promise<CommissionPlanDto> {
@@ -196,6 +283,20 @@ export class CommissionsService {
       include: this.planInclude(),
     });
     if (!plan) throw new NotFoundException('Commission plan not found');
+    if (!this.isCommissionManager(actor)) {
+      const isParticipant = plan.users.some((u) => u.userId === actor.userId);
+      const isTeamMember = plan.teamId
+        ? Boolean(
+            await this.prisma.salesTeamMember.findFirst({
+              where: { teamId: plan.teamId, userId: actor.userId, tenantId: actor.tenantId },
+              select: { id: true },
+            }),
+          )
+        : false;
+      if (!isParticipant && !isTeamMember) {
+        throw new ForbiddenException('You do not have permission to view this commission plan');
+      }
+    }
     return this.toPlanDto(plan);
   }
 
@@ -209,8 +310,23 @@ export class CommissionsService {
     }
 
     const companyId = dto.companyId || actor.companyId;
+    await this.assertCompanyOwned(actor, companyId);
+
     const periodicity = dto.periodicity ?? 'MONTH';
     const planType = dto.planType ?? 'TARGET';
+
+    const achievementsInput: CommissionPlanAchievementDto[] =
+      dto.achievements && dto.achievements.length > 0
+        ? dto.achievements
+        : [{ achievementType: 'AMOUNT_INVOICED', rate: planType === 'TARGET' ? 100 : 5 }];
+
+    await this.assertPlanRelationsOwned(actor.tenantId, companyId, {
+      teamId: dto.teamId,
+      userIds: (dto.users ?? []).map((u) => u.userId),
+      productIds: achievementsInput.map((a) => a.productId).filter(Boolean) as string[],
+      categoryIds: achievementsInput.map((a) => a.productCategoryId).filter(Boolean) as string[],
+    });
+
     const targetsInput =
       dto.targets && dto.targets.length > 0 ? dto.targets : buildGeneratedTargets(dateFrom, dateTo, periodicity);
 
@@ -225,11 +341,6 @@ export class CommissionsService {
               { sequence: 40, targetRate: 120, amount: (dto.commissionAmount ?? 0) * 1.5, amountRate: 150 },
             ]
           : [];
-
-    const achievementsInput: CommissionPlanAchievementDto[] =
-      dto.achievements && dto.achievements.length > 0
-        ? dto.achievements
-        : [{ achievementType: 'AMOUNT_INVOICED', rate: planType === 'TARGET' ? 100 : 5 }];
 
     const created = await this.prisma.commissionPlan.create({
       data: {
@@ -292,6 +403,13 @@ export class CommissionsService {
     if (nextDateTo < nextDateFrom) {
       throw new BadRequestException('Date To must be on or after Date From');
     }
+
+    await this.assertPlanRelationsOwned(actor.tenantId, actor.companyId, {
+      teamId: dto.teamId,
+      userIds: dto.users?.map((u) => u.userId),
+      productIds: dto.achievements?.map((a) => a.productId).filter(Boolean) as string[] | undefined,
+      categoryIds: dto.achievements?.map((a) => a.productCategoryId).filter(Boolean) as string[] | undefined,
+    });
 
     await this.prisma.$transaction(async (tx) => {
       await tx.commissionPlan.update({
@@ -416,11 +534,13 @@ export class CommissionsService {
   }
 
   async listAdjustments(actor: SalesActor, planId?: string): Promise<CommissionAdjustmentDto[]> {
+    const canManage = this.isCommissionManager(actor);
     const rows = await this.prisma.commissionAdjustment.findMany({
       where: {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
         ...(planId ? { planId } : {}),
+        ...(!canManage && actor.userId ? { userId: actor.userId } : {}),
       },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       include: {
@@ -433,10 +553,18 @@ export class CommissionsService {
   }
 
   async createAdjustment(actor: SalesActor, dto: CreateCommissionAdjustmentInput): Promise<CommissionAdjustmentDto> {
-    const plan = await this.prisma.commissionPlan.findFirst({
-      where: { id: dto.planId, tenantId: actor.tenantId, companyId: actor.companyId },
-    });
+    const [plan, user] = await Promise.all([
+      this.prisma.commissionPlan.findFirst({
+        where: { id: dto.planId, tenantId: actor.tenantId, companyId: actor.companyId },
+        select: { id: true },
+      }),
+      this.prisma.user.findFirst({
+        where: { id: dto.userId, tenantId: actor.tenantId },
+        select: { id: true },
+      }),
+    ]);
     if (!plan) throw new BadRequestException('Commission plan not found');
+    if (!user) throw new BadRequestException('Selected salesperson does not belong to your tenant');
 
     const created = await this.prisma.commissionAdjustment.create({
       data: {
@@ -466,6 +594,21 @@ export class CommissionsService {
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
     });
     if (!existing) throw new NotFoundException('Commission adjustment not found');
+
+    if (dto.planId !== undefined) {
+      const plan = await this.prisma.commissionPlan.findFirst({
+        where: { id: dto.planId, tenantId: actor.tenantId, companyId: actor.companyId },
+        select: { id: true },
+      });
+      if (!plan) throw new BadRequestException('Commission plan not found');
+    }
+    if (dto.userId !== undefined) {
+      const user = await this.prisma.user.findFirst({
+        where: { id: dto.userId, tenantId: actor.tenantId },
+        select: { id: true },
+      });
+      if (!user) throw new BadRequestException('Selected salesperson does not belong to your tenant');
+    }
 
     const updated = await this.prisma.commissionAdjustment.update({
       where: { id },
@@ -498,10 +641,36 @@ export class CommissionsService {
   // ACHIEVEMENTS & COMMISSION REPORT COMPUTATION
   // -----------------------------------------------------------
 
-  private async resolvePlanParticipants(
-    actor: SalesActor,
+  private async resolveTeamMembersMap(tenantId: string, plans: any[]) {
+    const teamIds = Array.from(
+      new Set(
+        plans
+          .filter((p) => (!p.users || p.users.length === 0) && p.userType === 'TEAM' && p.teamId)
+          .map((p) => p.teamId as string),
+      ),
+    );
+    const map = new Map<string, Array<{ userId: string; userName: string }>>();
+    if (teamIds.length === 0) return map;
+
+    const members = await this.prisma.salesTeamMember.findMany({
+      where: { teamId: { in: teamIds }, tenantId },
+      include: { user: { select: { id: true, fullName: true, email: true } } },
+    });
+    for (const m of members) {
+      const arr = map.get(m.teamId) ?? [];
+      arr.push({
+        userId: m.userId,
+        userName: m.user?.fullName || m.user?.email || 'Salesperson',
+      });
+      map.set(m.teamId, arr);
+    }
+    return map;
+  }
+
+  private resolvePlanParticipantsFromMap(
     plan: any,
-  ): Promise<Array<{ userId: string; userName: string; teamId: string | null; teamName: string | null; dateFrom: Date | null; dateTo: Date | null }>> {
+    teamMembersMap: Map<string, Array<{ userId: string; userName: string }>>,
+  ): Array<{ userId: string; userName: string; teamId: string | null; teamName: string | null; dateFrom: Date | null; dateTo: Date | null }> {
     if (plan.users && plan.users.length > 0) {
       return plan.users.map((u: any) => ({
         userId: u.userId,
@@ -514,13 +683,10 @@ export class CommissionsService {
     }
 
     if (plan.userType === 'TEAM' && plan.teamId) {
-      const members = await this.prisma.salesTeamMember.findMany({
-        where: { teamId: plan.teamId, tenantId: actor.tenantId },
-        include: { user: { select: { id: true, fullName: true, email: true } } },
-      });
+      const members = teamMembersMap.get(plan.teamId) ?? [];
       return members.map((m) => ({
         userId: m.userId,
-        userName: m.user?.fullName || m.user?.email || 'Salesperson',
+        userName: m.userName,
         teamId: plan.teamId,
         teamName: plan.team?.name ?? null,
         dateFrom: null,
@@ -534,8 +700,10 @@ export class CommissionsService {
   private async gatherRawSources(actor: SalesActor, plans: any[]) {
     if (plans.length === 0) return { orders: [], invoices: [], adjustments: [] };
 
-    const minDate = new Date(Math.min(...plans.map((p) => p.dateFrom.getTime())));
-    const maxDate = new Date(Math.max(...plans.map((p) => p.dateTo.getTime())));
+    const minRaw = new Date(Math.min(...plans.map((p) => p.dateFrom.getTime())));
+    const maxRaw = new Date(Math.max(...plans.map((p) => p.dateTo.getTime())));
+    const minDate = new Date(Date.UTC(minRaw.getUTCFullYear(), minRaw.getUTCMonth(), minRaw.getUTCDate(), 0, 0, 0, 0));
+    const maxDate = new Date(Date.UTC(maxRaw.getUTCFullYear(), maxRaw.getUTCMonth(), maxRaw.getUTCDate(), 23, 59, 59, 999));
 
     const [orders, invoices, adjustments] = await Promise.all([
       this.prisma.salesOrder.findMany({
@@ -543,7 +711,10 @@ export class CommissionsService {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           status: 'CONFIRMED',
-          quotationDate: { lte: maxDate },
+          OR: [
+            { confirmedAt: { gte: minDate, lte: maxDate } },
+            { confirmedAt: null, quotationDate: { gte: minDate, lte: maxDate } },
+          ],
         },
         select: {
           id: true,
@@ -564,6 +735,9 @@ export class CommissionsService {
               productId: true,
               quantity: true,
               subtotal: true,
+              totalAmount: true,
+              taxAmount: true,
+              taxPriceIncluded: true,
               product: { select: { categoryId: true } },
             },
           },
@@ -601,6 +775,9 @@ export class CommissionsService {
               productId: true,
               quantity: true,
               subtotal: true,
+              totalAmount: true,
+              taxAmount: true,
+              taxPriceIncluded: true,
               product: { select: { categoryId: true } },
             },
           },
@@ -636,8 +813,12 @@ export class CommissionsService {
     if (rule.productId && line.productId !== rule.productId) return null;
     if (rule.productCategoryId && line.product?.categoryId !== rule.productCategoryId) return null;
     const isQty = rule.achievementType === 'QTY_INVOICED' || rule.achievementType === 'QTY_SOLD';
-    const raw = isQty ? Number(line.quantity ?? 0) : Number(line.subtotal ?? 0);
-    return raw * sign;
+    if (isQty) {
+      return Number(line.quantity ?? 0) * sign;
+    }
+    const total = Number(line.totalAmount ?? line.subtotal ?? 0);
+    const untaxed = line.taxPriceIncluded ? total - Number(line.taxAmount ?? 0) : total;
+    return untaxed * sign;
   }
 
   async listAchievements(
@@ -656,7 +837,10 @@ export class CommissionsService {
     });
     if (plans.length === 0) return [];
 
-    const { orders, invoices, adjustments } = await this.gatherRawSources(actor, plans);
+    const [{ orders, invoices, adjustments }, teamMembersMap] = await Promise.all([
+      this.gatherRawSources(actor, plans),
+      this.resolveTeamMembersMap(actor.tenantId, plans),
+    ]);
     const findPeriod = (plan: any, d: Date) => {
       const t = d.getTime();
       return (plan.targets ?? []).find((trg: any) => {
@@ -669,7 +853,7 @@ export class CommissionsService {
     const rows: CommissionAchievementRowDto[] = [];
 
     for (const plan of plans) {
-      const participants = await this.resolvePlanParticipants(actor, plan);
+      const participants = this.resolvePlanParticipantsFromMap(plan, teamMembersMap);
       const participantMap = new Map(participants.map((p) => [p.userId, p]));
       const commissionTargetAmount = Number(plan.commissionAmount ?? 0);
 
@@ -818,11 +1002,14 @@ export class CommissionsService {
     });
     if (plans.length === 0) return [];
 
-    const { orders, invoices, adjustments } = await this.gatherRawSources(actor, plans);
+    const [{ orders, invoices, adjustments }, teamMembersMap] = await Promise.all([
+      this.gatherRawSources(actor, plans),
+      this.resolveTeamMembersMap(actor.tenantId, plans),
+    ]);
     const reportRows: CommissionReportRowDto[] = [];
 
     for (const plan of plans) {
-      const participants = await this.resolvePlanParticipants(actor, plan);
+      const participants = this.resolvePlanParticipantsFromMap(plan, teamMembersMap);
       const levels: CommissionPlanLevelDto[] = plan.levels.map((l: any) => ({
         id: l.id,
         sequence: l.sequence,

@@ -177,8 +177,15 @@ export class SalesService {
    * The items of the price list of a document on its date. A list that is inactive or outside its dates is refused (strict), so a
    * price taken from it can never be saved on the document; a confirmed order being edited only stops using it.
    */
-  private async priceListItemsFor(tenantId: string, companyId: string, priceListId: string, orderDate: Date | null | undefined, strict: boolean) {
-    const priceList = await this.prisma.priceList.findFirst({ where: { id: priceListId, tenantId, companyId }, include: { items: true } });
+  private async priceListItemsFor(
+    tenantId: string,
+    companyId: string,
+    priceListId: string,
+    orderDate: Date | null | undefined,
+    strict: boolean,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    const priceList = await db.priceList.findFirst({ where: { id: priceListId, tenantId, companyId }, include: { items: true } });
     if (!priceList) {
       if (strict) throw new BadRequestException('The price list was not found in the active company');
       return [];
@@ -227,7 +234,7 @@ export class SalesService {
             quantity: Number(tl.quantity) || 1,
             uomId: tl.uomId,
             unitPrice: tl.unitPrice ? Number(tl.unitPrice) : undefined,
-            discountPercent: Number(tl.discountPercent) || 0,
+            discountPercent: tl.discountPercent && Number(tl.discountPercent) > 0 ? Number(tl.discountPercent) : undefined,
           }));
         }
         if (!expirationDate && template.validityDays > 0) {
@@ -559,6 +566,21 @@ export class SalesService {
       let docMarginPercent = existing.marginPercent;
 
       const priceListIdToUse = dto.priceListId !== undefined ? dto.priceListId : existing.priceListId;
+      const effectiveDate = dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate;
+      const nextIsSubscription = Boolean(
+        (dto.isSubscription !== undefined ? dto.isSubscription : existing.isSubscription) ||
+          (dto.subscriptionPlanId !== undefined ? dto.subscriptionPlanId : existing.subscriptionPlanId),
+      );
+      const nextSubscriptionPlanId =
+        dto.subscriptionPlanId !== undefined ? (dto.subscriptionPlanId || null) : existing.subscriptionPlanId;
+      const rewardFacts = {
+        tenantId,
+        companyId,
+        priceListId: priceListIdToUse ?? null,
+        day: jakartaDay(effectiveDate).toISOString().slice(0, 10),
+        isSubscription: nextIsSubscription,
+      };
+      const rewardProgramIds = await this.rewards.appliedProgramIds(tx, id);
 
       if (dto.lines) {
         const userLines = dto.lines.filter((l) => l.lineType !== 'REWARD');
@@ -566,16 +588,16 @@ export class SalesService {
           throw new BadRequestException('A sales document needs at least one line');
         }
 
-        const effectiveDate = dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate;
-        // The rewards of the order are worked out again on the new lines: the ones it no longer qualifies for are dropped
-        const rewardFacts = {
+        const comp = await this.computeOrderLines(
           tenantId,
           companyId,
-          day: jakartaDay(effectiveDate).toISOString().slice(0, 10),
-          isSubscription: Boolean((dto.isSubscription !== undefined ? dto.isSubscription : existing.isSubscription) || (dto.subscriptionPlanId !== undefined ? dto.subscriptionPlanId : existing.subscriptionPlanId)),
-        };
-        const rewardProgramIds = await this.rewards.appliedProgramIds(tx, id);
-        const comp = await this.computeOrderLines(tenantId, companyId, userLines, priceListIdToUse, effectiveDate, true, (productLines) => this.rewards.rebuild(tx, rewardFacts, rewardProgramIds, productLines));
+          userLines,
+          priceListIdToUse,
+          effectiveDate,
+          true,
+          (productLines) => this.rewards.rebuild(tx, rewardFacts, rewardProgramIds, productLines),
+          tx,
+        );
         docSubtotal = comp.docSubtotal;
         docDiscountTotal = comp.docDiscountTotal;
         docTaxTotal = comp.docTaxTotal;
@@ -616,6 +638,66 @@ export class SalesService {
             ...taxFieldsOf(line),
           })),
         });
+      } else if (
+        rewardProgramIds.length > 0 &&
+        (dto.quotationDate !== undefined ||
+          dto.priceListId !== undefined ||
+          dto.isSubscription !== undefined ||
+          dto.subscriptionPlanId !== undefined)
+      ) {
+        const currentNonReward = await tx.salesOrderLine.findMany({
+          where: { salesOrderId: id, lineType: { not: 'REWARD' } },
+          orderBy: { sequence: 'asc' },
+        });
+        const rebuiltRewards = await this.rewards.rebuild(tx, rewardFacts, rewardProgramIds, currentNonReward);
+        await tx.salesOrderLine.deleteMany({ where: { salesOrderId: id, lineType: 'REWARD' } });
+        if (rebuiltRewards.length > 0) {
+          await tx.salesOrderLine.createMany({
+            data: rebuiltRewards.map((line, idx) => ({
+              tenantId,
+              companyId,
+              salesOrderId: id,
+              sequence: line.sequence ?? (idx + 1) * 10,
+              lineType: line.lineType,
+              isOptional: false,
+              productNameSnapshot: line.productNameSnapshot,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              discountPercent: line.discountPercent,
+              costPrice: line.costPrice,
+              margin: line.margin,
+              marginPercent: line.marginPercent,
+              subtotal: line.subtotal,
+              discountAmount: line.discountAmount,
+              totalAmount: line.totalAmount,
+              loyaltyProgramId: line.loyaltyProgramId ?? null,
+              ...taxFieldsOf(line),
+            })),
+          });
+        }
+        const refreshed = await tx.salesOrderLine.findMany({ where: { salesOrderId: id } });
+        const totals = orderTotalsOf(refreshed);
+        docSubtotal = totals.docSubtotal;
+        docDiscountTotal = totals.docDiscountTotal;
+        docTaxTotal = totals.docTaxTotal;
+        docTotalAmount = totals.docTotalAmount;
+        docMargin = totals.docMargin;
+        docMarginPercent = totals.docMarginPercent;
+      }
+
+      let nextRecurringMonthly = existing.recurringMonthly;
+      if (nextIsSubscription && nextSubscriptionPlanId) {
+        const plan = await tx.subscriptionPlan.findFirst({
+          where: { id: nextSubscriptionPlanId, tenantId, companyId },
+          select: { billingPeriodValue: true, billingPeriodUnit: true },
+        });
+        if (plan) {
+          nextRecurringMonthly = new Prisma.Decimal(
+            calculateMrr(Number(docSubtotal), plan.billingPeriodValue, plan.billingPeriodUnit),
+          );
+        }
+      } else if (!nextIsSubscription) {
+        nextRecurringMonthly = new Prisma.Decimal(0);
       }
 
       if (dto.tagIds !== undefined) {
@@ -659,8 +741,10 @@ export class SalesService {
           margin: docMargin,
           marginPercent: docMarginPercent,
           templateId: dto.templateId !== undefined ? (dto.templateId || null) : existing.templateId,
-          isSubscription: dto.isSubscription !== undefined ? dto.isSubscription : existing.isSubscription,
-          subscriptionPlanId: dto.subscriptionPlanId !== undefined ? (dto.subscriptionPlanId || null) : existing.subscriptionPlanId,
+          isSubscription: nextIsSubscription,
+          subscriptionPlanId: nextSubscriptionPlanId,
+          subscriptionState: nextIsSubscription ? existing.subscriptionState : null,
+          recurringMonthly: nextRecurringMonthly,
           notes: dto.notes !== undefined ? dto.notes : existing.notes,
           termsAndConditions: dto.termsAndConditions !== undefined ? dto.termsAndConditions : existing.termsAndConditions,
           updatedById: userId,
@@ -733,7 +817,13 @@ export class SalesService {
       const ids = userLines.map((l) => l.id).filter(Boolean);
       if (new Set(ids).size !== ids.length) throw new BadRequestException('A line is listed twice');
       comp = await this.computeOrderLines(tenantId, companyId, userLines, existing.priceListId, existing.quotationDate, false);
+      if (!comp.computedLines.some((l) => l.lineType === 'PRODUCT' && !l.isOptional)) {
+        throw new BadRequestException('A confirmed order must keep at least one billable product line');
+      }
       totals = orderTotalsOf([...comp.computedLines, ...keptRewards]);
+      if (totals.docTotalAmount.lt(0)) {
+        throw new BadRequestException('Order total cannot become negative after applying existing rewards');
+      }
 
       const kept = new Set(ids);
       for (const old of current) {
@@ -1249,8 +1339,10 @@ export class SalesService {
           cancelledAt: new Date(),
           cancelReason: dto.reason,
           invoiceStatus: 'NOTHING',
-          // A cancelled subscription order is a closed subscription: it no longer counts in the recurring revenue
-          ...(existing.isSubscription ? { subscriptionState: 'CLOSED' as const, subscriptionEndDate: new Date() } : {}),
+          // Only a confirmed recurring subscription counts as closed churn; cancelled quotations remain draft/non-active
+          ...(existing.isSubscription && existing.status === 'CONFIRMED'
+            ? { subscriptionState: 'CLOSED' as const, subscriptionEndDate: new Date() }
+            : {}),
           updatedById: userId,
           version: { increment: 1 },
         },
@@ -1291,24 +1383,25 @@ export class SalesService {
     orderDate?: Date | null,
     strictPriceList = true,
     rewards?: (productLines: ComputedOrderLine[]) => Promise<ComputedOrderLine[]>,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
     const taxCodes = await this.taxes.resolveForLines(
-      this.prisma,
+      db as PrismaService,
       tenantId,
       companyId,
       lines.map((l) => l.taxCodeId).filter((v): v is string => Boolean(v)),
       'SALE',
     );
 
-    const distributions = await Promise.all(lines.map((l) => validateDistribution(this.prisma, tenantId, companyId, l.analyticDistribution)));
+    const distributions = await Promise.all(lines.map((l) => validateDistribution(db as PrismaService, tenantId, companyId, l.analyticDistribution)));
 
-    const priceListItems = priceListId ? await this.priceListItemsFor(tenantId, companyId, priceListId, orderDate, strictPriceList) : [];
+    const priceListItems = priceListId ? await this.priceListItemsFor(tenantId, companyId, priceListId, orderDate, strictPriceList, db) : [];
 
     // The products and units of every line are read once, not once per line (a 500-line order was ~1000 queries)
     const productIds = [...new Set(lines.filter((l) => (l.lineType || 'PRODUCT') === 'PRODUCT' && l.productId).map((l) => l.productId as string))];
     const productById = new Map(
       (productIds.length > 0
-        ? await this.prisma.product.findMany({ where: { id: { in: productIds }, tenantId, companyId, isActive: true }, include: { baseUom: true } })
+        ? await db.product.findMany({ where: { id: { in: productIds }, tenantId, companyId, isActive: true }, include: { baseUom: true } })
         : []
       ).map((p) => [p.id, p]),
     );
@@ -1319,7 +1412,7 @@ export class SalesService {
       else if (l.productId && productById.get(l.productId)) uomIds.add(productById.get(l.productId)!.baseUomId);
     }
     const uomById = new Map(
-      (uomIds.size > 0 ? await this.prisma.uom.findMany({ where: { id: { in: [...uomIds] }, tenantId, isActive: true } }) : []).map((u) => [u.id, u]),
+      (uomIds.size > 0 ? await db.uom.findMany({ where: { id: { in: [...uomIds] }, tenantId, isActive: true } }) : []).map((u) => [u.id, u]),
     );
 
     const computedLines: ComputedOrderLine[] = [];
@@ -1733,20 +1826,22 @@ export class SalesService {
     if (existing.status === 'CONFIRMED' && !canCancel) {
       throw new ForbiddenException('Setting a confirmed order back to quotation needs the permission to cancel orders (sales.cancel)');
     }
-    if (existing.invoices.length > 0) {
-      throw new BadRequestException(
-        `Cannot set order ${existing.documentNumber} to quotation because ${existing.invoices.length} active invoice(s) exist. Please cancel the invoices first.`,
-      );
-    }
-    if (existing.stockOperations.length > 0) {
-      throw new BadRequestException(
-        `Cannot set order ${existing.documentNumber} to quotation because completed delivery operations exist.`,
-      );
-    }
-
-    // One transaction, conditional on the status and version that were checked: the delivery documents are cancelled only
-    // if the order really goes back (a concurrent change leaves both untouched)
+    // Check invoices and stock operations inside the transaction so a concurrent billing/delivery cannot race past
     await this.prisma.$transaction(async (tx) => {
+      const [activeInvoices, doneDeliveries] = await Promise.all([
+        tx.invoice.count({ where: { salesOrderId: id, tenantId, companyId, status: { not: 'CANCELLED' } } }),
+        tx.stockOperation.count({ where: { salesOrderId: id, tenantId, companyId, status: 'DONE' } }),
+      ]);
+      if (activeInvoices > 0) {
+        throw new BadRequestException(
+          `Cannot set order ${existing.documentNumber} to quotation because ${activeInvoices} active invoice(s) exist. Please cancel the invoices first.`,
+        );
+      }
+      if (doneDeliveries > 0) {
+        throw new BadRequestException(
+          `Cannot set order ${existing.documentNumber} to quotation because completed delivery operations exist.`,
+        );
+      }
       const reset = await tx.salesOrder.updateMany({
         where: { id, tenantId, companyId, status: existing.status, version: existing.version, isLocked: false },
         data: {
@@ -1758,8 +1853,17 @@ export class SalesService {
           isLocked: false,
           lockedAt: null,
           lockedById: null,
-          // A quotation is not a running subscription: it must not be picked up by the recurring invoicing again
-          ...(existing.isSubscription ? { subscriptionState: 'DRAFT' as const, nextInvoiceDate: null, subscriptionStartDate: null } : {}),
+          // A quotation is not a running or closed subscription: clear all subscription billing/close state
+          ...(existing.isSubscription
+            ? {
+                subscriptionState: 'DRAFT' as const,
+                nextInvoiceDate: null,
+                subscriptionStartDate: null,
+                subscriptionEndDate: null,
+                closeReasonId: null,
+                closeReasonDetail: null,
+              }
+            : {}),
           updatedById: userId,
           version: { increment: 1 },
         },
@@ -1948,25 +2052,38 @@ export class SalesService {
     scope: 'product' | 'template' = 'product',
   ): Promise<{ soldQuantity: number; orderCount: number }> {
     await this.assertModuleActive(tenantId);
-    const productFilter: Prisma.SalesOrderLineWhereInput =
-      scope === 'template' ? { product: { templateId: targetId } } : { productId: targetId };
-
-    const lines = await this.prisma.salesOrderLine.findMany({
-      where: {
-        ...productFilter,
-        isOptional: false,
-        lineType: 'PRODUCT',
-        salesOrder: { tenantId, companyId, status: 'CONFIRMED' },
-      },
-      select: { salesOrderId: true, quantity: true },
-    });
-
-    const orderIds = new Set<string>();
-    let soldQuantity = 0;
-    for (const l of lines) {
-      orderIds.add(l.salesOrderId);
-      soldQuantity += Number(l.quantity);
-    }
-    return { soldQuantity, orderCount: orderIds.size };
+    const rows = await this.prisma.$queryRaw<Array<{ soldQuantity: Prisma.Decimal | null; orderCount: bigint }>>(
+      scope === 'template'
+        ? Prisma.sql`
+            SELECT COALESCE(SUM(l."quantity"), 0) AS "soldQuantity",
+                   COUNT(DISTINCT l."salesOrderId") AS "orderCount"
+            FROM mod_sales_order_lines l
+            INNER JOIN mod_sales_orders o ON o.id = l."salesOrderId"
+            INNER JOIN mod_products p ON p.id = l."productId"
+            WHERE o."tenantId" = ${tenantId}
+              AND o."companyId" = ${companyId}
+              AND o."status" = 'CONFIRMED'
+              AND l."lineType" = 'PRODUCT'
+              AND l."isOptional" = false
+              AND p."templateId" = ${targetId}
+          `
+        : Prisma.sql`
+            SELECT COALESCE(SUM(l."quantity"), 0) AS "soldQuantity",
+                   COUNT(DISTINCT l."salesOrderId") AS "orderCount"
+            FROM mod_sales_order_lines l
+            INNER JOIN mod_sales_orders o ON o.id = l."salesOrderId"
+            WHERE o."tenantId" = ${tenantId}
+              AND o."companyId" = ${companyId}
+              AND o."status" = 'CONFIRMED'
+              AND l."lineType" = 'PRODUCT'
+              AND l."isOptional" = false
+              AND l."productId" = ${targetId}
+          `,
+    );
+    const row = rows[0];
+    return {
+      soldQuantity: Number(row?.soldQuantity ?? 0),
+      orderCount: Number(row?.orderCount ?? 0),
+    };
   }
 }

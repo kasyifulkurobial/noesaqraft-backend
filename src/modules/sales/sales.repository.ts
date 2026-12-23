@@ -578,52 +578,59 @@ export class SalesRepository {
         skip,
         take: limit,
         orderBy: { name: 'asc' },
-        include: {
-          salesOrders: {
-            where: { tenantId, companyId },
-            select: {
-              id: true,
-              status: true,
-              totalAmount: true,
-              taxTotal: true,
-              quotationDate: true,
-              createdAt: true,
-            },
-          },
-        },
       }),
     ]);
 
-    const data = contacts.map((c) => {
-      const orders = c.salesOrders || [];
-      const quotations = orders.filter((o) => o.status === 'DRAFT' || o.status === 'SENT');
-      const confirmedOrders = orders.filter((o) => o.status === 'CONFIRMED');
-      // Turnover excludes PPN, like the reports
-      const totalSpent = Number(
-        confirmedOrders
-          .reduce((sum, o) => sum.add(o.totalAmount ?? 0).sub(o.taxTotal ?? 0), new Prisma.Decimal(0))
-          .toFixed(2),
-      );
+    const contactIds = contacts.map((c) => c.id);
+    const groups =
+      contactIds.length > 0
+        ? await this.prisma.salesOrder.groupBy({
+            by: ['customerId', 'status'],
+            where: { tenantId, companyId, customerId: { in: contactIds } },
+            _count: { _all: true },
+            _sum: { totalAmount: true, taxTotal: true },
+            _max: { quotationDate: true, createdAt: true },
+          })
+        : [];
 
-      let lastOrderDate: string | null = null;
-      const liveOrders = orders.filter((o) => o.status !== 'CANCELLED');
-      if (liveOrders.length > 0) {
-        const sorted = [...liveOrders].sort(
-          (a, b) => new Date(b.quotationDate || b.createdAt).getTime() - new Date(a.quotationDate || a.createdAt).getTime(),
-        );
-        lastOrderDate = (sorted[0].quotationDate || sorted[0].createdAt).toISOString();
+    const statsByCustomer = new Map<
+      string,
+      { quotationsCount: number; ordersCount: number; totalSpent: Prisma.Decimal; lastOrderDate: Date | null }
+    >();
+    for (const g of groups) {
+      const stat = statsByCustomer.get(g.customerId) ?? {
+        quotationsCount: 0,
+        ordersCount: 0,
+        totalSpent: new Prisma.Decimal(0),
+        lastOrderDate: null,
+      };
+      if (g.status === 'DRAFT' || g.status === 'SENT') {
+        stat.quotationsCount += g._count._all;
+      } else if (g.status === 'CONFIRMED') {
+        stat.ordersCount += g._count._all;
+        stat.totalSpent = stat.totalSpent.add(g._sum.totalAmount ?? 0).sub(g._sum.taxTotal ?? 0);
       }
+      if (g.status !== 'CANCELLED') {
+        const dt = g._max.quotationDate ?? g._max.createdAt;
+        if (dt && (!stat.lastOrderDate || dt > stat.lastOrderDate)) {
+          stat.lastOrderDate = dt;
+        }
+      }
+      statsByCustomer.set(g.customerId, stat);
+    }
 
+    const data = contacts.map((c) => {
+      const stat = statsByCustomer.get(c.id);
       return {
         id: c.id,
         name: c.name,
         email: c.email,
         phone: c.phone,
         type: c.type,
-        quotationsCount: quotations.length,
-        ordersCount: confirmedOrders.length,
-        totalSales: totalSpent,
-        lastOrderDate,
+        quotationsCount: stat?.quotationsCount ?? 0,
+        ordersCount: stat?.ordersCount ?? 0,
+        totalSales: Number((stat?.totalSpent ?? new Prisma.Decimal(0)).toFixed(2)),
+        lastOrderDate: stat?.lastOrderDate ? stat.lastOrderDate.toISOString() : null,
         isActive: c.isActive,
       };
     });
@@ -704,7 +711,7 @@ export class SalesRepository {
                MIN(l."productSkuSnapshot") AS sku,
                MIN(l."uomNameSnapshot") AS uom,
                SUM(l."quantity") AS "unitsSold",
-               SUM(l."totalAmount" - l."taxAmount") AS revenue,
+               SUM(CASE WHEN l."taxPriceIncluded" THEN l."totalAmount" - l."taxAmount" ELSE l."totalAmount" END) AS revenue,
                COUNT(DISTINCT l."salesOrderId") AS "ordersCount"
         FROM mod_sales_order_lines l
         JOIN mod_sales_orders o ON o.id = l."salesOrderId"

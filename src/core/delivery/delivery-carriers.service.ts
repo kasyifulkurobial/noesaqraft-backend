@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type {
   CreateDeliveryCarrierInput,
   DeliveryCarrierDto,
@@ -21,6 +22,7 @@ export interface DeliveryActor {
   tenantId: string;
   companyId: string;
   userId?: string;
+  isSystemAdmin?: boolean;
 }
 
 const CARRIER_INCLUDE = {
@@ -109,14 +111,16 @@ export class DeliveryCarriersService {
     };
   }
 
-  private async assertCompanyOwned(tx: Prisma.TransactionClient, tenantId: string, companyId?: string | null) {
-    if (!companyId) return;
-    const company = await tx.company.findFirst({
-      where: { id: companyId, tenantId },
-      select: { id: true },
-    });
-    if (!company) {
-      throw new BadRequestException('Selected company does not belong to your tenant');
+  private assertCompanyOwned(tx: Prisma.TransactionClient, actor: DeliveryActor, companyId?: string | null) {
+    return assertActorCompanyAccess(tx, actor, companyId, { allowNull: true, resourceLabel: 'delivery methods' });
+  }
+
+  private assertValidTrackingUrl(url?: string | null) {
+    if (!url) return;
+    const clean = url.trim();
+    if (!clean) return;
+    if (!/^https?:\/\/\S+$/i.test(clean)) {
+      throw new BadRequestException('Tracking URL must start with http:// or https://');
     }
   }
 
@@ -202,12 +206,13 @@ export class DeliveryCarriersService {
   async create(actor: DeliveryActor, dto: CreateDeliveryCarrierInput): Promise<DeliveryCarrierDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Delivery method name is required');
+    this.assertValidTrackingUrl(dto.trackingUrl);
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
     const mustHaveTagIds = uniqueIds(dto.mustHaveTagIds);
     const excludedTagIds = uniqueIds(dto.excludedTagIds);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      await this.assertCompanyOwned(tx, actor.tenantId, resolvedCompanyId);
+      await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertNameFree(tx, actor.tenantId, name);
       await this.assertProductOwned(tx, actor, dto.productId, resolvedCompanyId);
       await this.assertTagsOwned(tx, actor.tenantId, [...mustHaveTagIds, ...excludedTagIds]);
@@ -275,6 +280,12 @@ export class DeliveryCarriersService {
     if (!existing) {
       throw new NotFoundException('Delivery method not found');
     }
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can modify a tenant-wide delivery method');
+    }
+    if (dto.trackingUrl !== undefined) {
+      this.assertValidTrackingUrl(dto.trackingUrl);
+    }
 
     const nextCompanyId = dto.companyId !== undefined ? dto.companyId : existing.companyId;
     const mustHaveTagIds = dto.mustHaveTagIds !== undefined ? uniqueIds(dto.mustHaveTagIds) : undefined;
@@ -282,7 +293,7 @@ export class DeliveryCarriersService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.companyId !== undefined) {
-        await this.assertCompanyOwned(tx, actor.tenantId, dto.companyId);
+        await this.assertCompanyOwned(tx, actor, dto.companyId);
       }
       if (dto.name !== undefined) {
         const cleanName = dto.name.trim();
@@ -367,10 +378,13 @@ export class DeliveryCarriersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) {
       throw new NotFoundException('Delivery method not found');
+    }
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can delete a tenant-wide delivery method');
     }
     await this.prisma.deliveryCarrier.delete({ where: { id } });
     return { success: true, id };

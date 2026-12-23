@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { assertActorCompanyAccess } from '../../common/company-scope';
 import type { SalesActor } from './quotation-templates.service';
 import type {
   CreateQuotationDocumentInput,
@@ -28,7 +29,10 @@ function uniqueIds(values?: string[] | null): string[] {
 }
 
 function assertPdfValidity(dto: { mimeType?: string | null; fileDataBase64?: string | null; fileName?: string | null }) {
-  if (!dto.fileDataBase64) return;
+  if (dto.fileDataBase64 === undefined || dto.fileDataBase64 === null) return;
+  if (dto.fileDataBase64.trim() === '') {
+    throw new BadRequestException('Uploaded file is not a valid PDF document');
+  }
   if (dto.mimeType && !dto.mimeType.toLowerCase().includes('pdf')) {
     throw new BadRequestException('Only PDF documents can be used as header or footer');
   }
@@ -65,16 +69,23 @@ export class HeadersFootersService {
     };
   }
 
-  private async assertCompanyOwned(tx: Prisma.TransactionClient, tenantId: string, companyId?: string | null) {
-    if (!companyId) return;
-    const company = await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { id: true } });
-    if (!company) throw new BadRequestException('Selected company does not belong to your tenant');
+  private assertCompanyOwned(tx: Prisma.TransactionClient, actor: SalesActor, companyId?: string | null) {
+    return assertActorCompanyAccess(tx, actor, companyId, { allowNull: true, resourceLabel: 'headers or footers' });
   }
 
-  private async assertTemplatesOwned(tx: Prisma.TransactionClient, tenantId: string, templateIds: string[]) {
+  private async assertTemplatesOwned(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    companyId: string | null,
+    templateIds: string[],
+  ) {
     if (!templateIds.length) return;
     const found = await tx.quotationTemplate.findMany({
-      where: { id: { in: templateIds }, tenantId },
+      where: {
+        id: { in: templateIds },
+        tenantId,
+        ...(companyId ? { companyId } : {}),
+      },
       select: { id: true },
     });
     if (found.length !== templateIds.length) {
@@ -146,9 +157,9 @@ export class HeadersFootersService {
     const templateIds = uniqueIds(dto.quotationTemplateIds);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      await this.assertCompanyOwned(tx, actor.tenantId, resolvedCompanyId);
+      await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertNameFree(tx, actor.tenantId, name);
-      await this.assertTemplatesOwned(tx, actor.tenantId, templateIds);
+      await this.assertTemplatesOwned(tx, actor.tenantId, resolvedCompanyId, templateIds);
 
       return tx.quotationDocument.create({
         data: {
@@ -179,22 +190,26 @@ export class HeadersFootersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) throw new NotFoundException('Header/Footer document not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can modify a tenant-wide header or footer');
+    }
     assertPdfValidity(dto);
 
     const templateIds = dto.quotationTemplateIds !== undefined ? uniqueIds(dto.quotationTemplateIds) : undefined;
+    const targetCompanyId = dto.companyId !== undefined ? dto.companyId : existing.companyId;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dto.companyId !== undefined) await this.assertCompanyOwned(tx, actor.tenantId, dto.companyId);
+      if (dto.companyId !== undefined) await this.assertCompanyOwned(tx, actor, dto.companyId);
       if (dto.name !== undefined) {
         const clean = dto.name.trim();
         if (!clean) throw new BadRequestException('Document name is required');
         await this.assertNameFree(tx, actor.tenantId, clean, id);
       }
       if (templateIds !== undefined) {
-        await this.assertTemplatesOwned(tx, actor.tenantId, templateIds);
+        await this.assertTemplatesOwned(tx, actor.tenantId, targetCompanyId, templateIds);
         await tx.quotationDocumentTemplateLink.deleteMany({ where: { documentId: id } });
       }
 
@@ -227,9 +242,12 @@ export class HeadersFootersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true },
+      select: { id: true, companyId: true },
     });
     if (!existing) throw new NotFoundException('Header/Footer document not found');
+    if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
+      throw new BadRequestException('Only a system administrator can delete a tenant-wide header or footer');
+    }
     await this.prisma.quotationDocument.delete({ where: { id } });
     return { success: true, id };
   }

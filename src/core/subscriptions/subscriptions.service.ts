@@ -186,20 +186,19 @@ export class SubscriptionsService {
   }
 
   private async seedDefaultPlans(tenantId: string, companyId: string) {
-    for (const item of DEFAULT_SUBSCRIPTION_PLANS) {
-      await this.prisma.subscriptionPlan.create({
-        data: {
-          tenantId,
-          companyId,
-          name: item.name,
-          billingPeriodValue: item.billingPeriodValue,
-          billingPeriodUnit: item.billingPeriodUnit,
-          autoCloseLimit: item.autoCloseLimit,
-          sequence: item.sequence,
-          isActive: true,
-        },
-      });
-    }
+    await this.prisma.subscriptionPlan.createMany({
+      data: DEFAULT_SUBSCRIPTION_PLANS.map((item) => ({
+        tenantId,
+        companyId,
+        name: item.name,
+        billingPeriodValue: item.billingPeriodValue,
+        billingPeriodUnit: item.billingPeriodUnit,
+        autoCloseLimit: item.autoCloseLimit,
+        sequence: item.sequence,
+        isActive: true,
+      })),
+      skipDuplicates: true,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -286,17 +285,16 @@ export class SubscriptionsService {
   }
 
   private async seedDefaultCloseReasons(tenantId: string, companyId: string) {
-    for (const item of DEFAULT_CLOSE_REASONS) {
-      await this.prisma.subscriptionCloseReason.create({
-        data: {
-          tenantId,
-          companyId,
-          name: item.name,
-          sequence: item.sequence,
-          isActive: true,
-        },
-      });
-    }
+    await this.prisma.subscriptionCloseReason.createMany({
+      data: DEFAULT_CLOSE_REASONS.map((item) => ({
+        tenantId,
+        companyId,
+        name: item.name,
+        sequence: item.sequence,
+        isActive: true,
+      })),
+      skipDuplicates: true,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -568,8 +566,9 @@ export class SubscriptionsService {
       throw new BadRequestException('Only a running, paused or closed subscription can be renewed');
     }
 
-    // Number, guard and copy are one transaction: repeated clicks cannot burn document numbers or create several renewals
+    // Number, guard and copy are one transaction: lock per source subscription so double-clicks cannot create duplicate renewals
     const renewal = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sub-renew:${order.id}`}, 0))::text AS locked`;
       const open = await tx.salesOrder.findFirst({
         where: { tenantId, companyId, subscriptionParentId: order.id, status: { in: ['DRAFT', 'SENT'] } },
         select: { documentNumber: true },
@@ -584,6 +583,14 @@ export class SubscriptionsService {
         update: { lastNumber: { increment: 1 } },
       });
       const renewalDocNumber = `SO/${currentYear}/${String(seq.lastNumber).padStart(6, '0')}`;
+
+      const copyLines = order.lines.filter((l) => l.lineType !== 'REWARD');
+      const totalUntaxed = copyLines
+        .filter((l) => !l.isOptional && l.lineType !== 'SECTION' && l.lineType !== 'NOTE')
+        .reduce((sum, l) => sum.add(l.taxPriceIncluded ? l.totalAmount.sub(l.taxAmount) : l.totalAmount), new Prisma.Decimal(0));
+      const mrr = order.subscriptionPlan
+        ? calculateMrr(Number(totalUntaxed), order.subscriptionPlan.billingPeriodValue, order.subscriptionPlan.billingPeriodUnit as BillingPeriodUnit)
+        : Number(order.recurringMonthly ?? 0);
 
       return tx.salesOrder.create({
         data: {
@@ -611,13 +618,13 @@ export class SubscriptionsService {
           totalAmount: order.totalAmount,
           margin: order.margin,
           marginPercent: order.marginPercent,
-          recurringMonthly: order.recurringMonthly,
+          recurringMonthly: new Prisma.Decimal(mrr),
           status: 'DRAFT',
           invoiceStatus: 'NOTHING',
           createdById: actorId || null,
-          // Every stored field of a line (cost, margin, the whole tax snapshot) comes along, not a hand-picked few
+          // Every stored product/section/note line comes along (reward lines are excluded)
           lines: {
-            create: order.lines.map(({ id: _id, salesOrderId: _orderId, createdAt: _createdAt, updatedAt: _updatedAt, analyticDistribution, ...line }) => ({
+            create: copyLines.map(({ id: _id, salesOrderId: _orderId, createdAt: _createdAt, updatedAt: _updatedAt, analyticDistribution, ...line }) => ({
               ...line,
               analyticDistribution: analyticDistribution === null ? Prisma.DbNull : (analyticDistribution as Prisma.InputJsonValue),
             })),
@@ -656,13 +663,22 @@ export class SubscriptionsService {
       include: { subscriptionPlan: true },
     });
     if (!order) throw new NotFoundException('Subscription order not found');
+    if (order.status !== 'CONFIRMED' || order.subscriptionState === 'CLOSED') {
+      throw new BadRequestException('Only active or paused confirmed subscriptions can update billing settings');
+    }
 
     let plan = order.subscriptionPlan;
     if (dto.planId && dto.planId !== order.subscriptionPlanId) {
       plan = await this.prisma.subscriptionPlan.findFirst({
-        where: { id: dto.planId, tenantId, companyId },
+        where: { id: dto.planId, tenantId, companyId, isActive: true },
       });
-      if (!plan) throw new NotFoundException('New subscription plan not found');
+      if (!plan) throw new BadRequestException('Selected subscription plan is invalid or inactive');
+    }
+
+    const nextDate = dto.nextInvoiceDate ? new Date(dto.nextInvoiceDate) : order.nextInvoiceDate;
+    const endDate = dto.subscriptionEndDate ? new Date(dto.subscriptionEndDate) : order.subscriptionEndDate;
+    if (nextDate && endDate && endDate < nextDate) {
+      throw new BadRequestException('Subscription end date cannot be before next invoice date');
     }
 
     let recurringMonthly = order.recurringMonthly;
@@ -672,18 +688,19 @@ export class SubscriptionsService {
       recurringMonthly = new Prisma.Decimal(mrr);
     }
 
-    const updated = await this.prisma.salesOrder.update({
-      where: { id: orderId },
+    await this.prisma.salesOrder.updateMany({
+      where: { id: orderId, tenantId, companyId, status: 'CONFIRMED' },
       data: {
         subscriptionPlanId: dto.planId || undefined,
         nextInvoiceDate: dto.nextInvoiceDate ? new Date(dto.nextInvoiceDate) : undefined,
         subscriptionEndDate: dto.subscriptionEndDate ? new Date(dto.subscriptionEndDate) : undefined,
         recurringMonthly,
         updatedById: actorId || null,
+        version: { increment: 1 },
       },
     });
 
-    return updated;
+    return this.prisma.salesOrder.findFirstOrThrow({ where: { id: orderId, tenantId, companyId } });
   }
 
   async generateInvoice(tenantId: string, companyId: string, orderId: string, actor: any) {
@@ -703,6 +720,9 @@ export class SubscriptionsService {
           ? `The current period is already invoiced: the next period starts on ${order.nextInvoiceDate.toISOString().slice(0, 10)}`
           : 'This subscription has no period to invoice',
       );
+    }
+    if (order.subscriptionEndDate && order.nextInvoiceDate > order.subscriptionEndDate) {
+      throw new ConflictException('This subscription has reached its end date and will not generate further invoices');
     }
 
     const { result, nextInvoiceDate } = await this.invoicePeriod(order, actor);
@@ -756,6 +776,10 @@ export class SubscriptionsService {
       if (batch.length === 0) break;
 
       for (const sub of batch) {
+        if (sub.subscriptionEndDate && sub.nextInvoiceDate && sub.nextInvoiceDate > sub.subscriptionEndDate) {
+          skippedCount++;
+          continue;
+        }
         try {
           const { result } = await this.invoicePeriod(sub, actor);
           if (result.created && result.invoice?.id) {

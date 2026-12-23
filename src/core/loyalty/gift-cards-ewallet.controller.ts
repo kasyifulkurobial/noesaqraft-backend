@@ -16,6 +16,7 @@ import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
 import { CurrentUser, type AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import type { SalesGiftCardProgramType } from '@nusa-erp/core-manifest';
+import { AnyModuleActiveGuard } from '../modules/module-active.guard';
 import { GiftCardsEwalletService, type LoyaltyActor } from './gift-cards-ewallet.service';
 import {
   AdjustLoyaltyCardDto,
@@ -27,16 +28,23 @@ import {
 function toActor(user: AuthenticatedRequestUser): LoyaltyActor {
   const companyId = user?.activeCompanyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.id };
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.id,
+    isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+  };
 }
 
+export const CoreGiftCardsActiveGuard = AnyModuleActiveGuard(['sales', 'pos'], 'Gift Cards & eWallet');
+
 @Controller('loyalty/gift-cards-ewallet')
-@UseGuards(AuthGuard, PermissionsGuard)
+@UseGuards(AuthGuard, PermissionsGuard, CoreGiftCardsActiveGuard)
 export class GiftCardsEwalletController {
   constructor(private readonly service: GiftCardsEwalletService) {}
 
   @Get()
-  @RequireAnyPermission('sales.read', 'pos.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'pos.read')
   list(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Query('programType') programType?: SalesGiftCardProgramType,
@@ -45,7 +53,7 @@ export class GiftCardsEwalletController {
   }
 
   @Get(':id')
-  @RequireAnyPermission('sales.read', 'pos.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'pos.read')
   getById(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -54,13 +62,13 @@ export class GiftCardsEwalletController {
   }
 
   @Post()
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateGiftCardProgramDto) {
     return this.service.create(toActor(user), dto);
   }
 
   @Put(':id')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   update(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -70,7 +78,7 @@ export class GiftCardsEwalletController {
   }
 
   @Delete(':id')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   delete(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -79,7 +87,7 @@ export class GiftCardsEwalletController {
   }
 
   @Post(':id/cards/generate')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   generateCards(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -89,7 +97,7 @@ export class GiftCardsEwalletController {
   }
 
   @Get('cards/:cardId')
-  @RequireAnyPermission('sales.read', 'pos.read', 'modules.manage')
+  @RequireAnyPermission('sales.read', 'pos.read')
   getCard(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('cardId', new ParseUUIDPipe({ version: '4' })) cardId: string,
@@ -98,7 +106,7 @@ export class GiftCardsEwalletController {
   }
 
   @Put('cards/:cardId')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   adjustCard(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('cardId', new ParseUUIDPipe({ version: '4' })) cardId: string,
@@ -108,7 +116,7 @@ export class GiftCardsEwalletController {
   }
 
   @Delete('cards/:cardId')
-  @RequireAnyPermission('sales.manage', 'pos.config.manage', 'modules.manage')
+  @RequireAnyPermission('sales.manage', 'pos.config.manage')
   deleteCard(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('cardId', new ParseUUIDPipe({ version: '4' })) cardId: string,

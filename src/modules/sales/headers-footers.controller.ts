@@ -22,10 +22,24 @@ import type { SalesActor } from './quotation-templates.service';
 import { HeadersFootersService } from './headers-footers.service';
 import { CreateQuotationDocumentDto, UpdateQuotationDocumentDto } from './dto/sales.dto';
 
+function sanitizePdfDownloadName(raw: string): string {
+  const clean = String(raw ?? '')
+    .replace(/[\r\n\0"\\/;]/g, '_')
+    .trim()
+    .slice(0, 200);
+  if (!clean) return 'document.pdf';
+  return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;
   if (!companyId) throw new BadRequestException('No active company found in your session');
-  return { tenantId: user.tenantId, companyId, userId: user.userId || user.id };
+  return {
+    tenantId: user.tenantId,
+    companyId,
+    userId: user.userId || user.id,
+    isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+  };
 }
 
 export const HeadersFootersActiveGuard = ModuleActiveGuard('sales', 'Sales');
@@ -58,9 +72,11 @@ export class HeadersFootersController {
     @Res() res: Response,
   ) {
     const { buffer, fileName } = await this.service.getPdfBuffer(toActor(user), id);
+    const safeName = sanitizePdfDownloadName(fileName);
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="${fileName.replace(/"/g, '')}"`,
+      'Content-Disposition': `attachment; filename="${safeName}"`,
+      'X-Content-Type-Options': 'nosniff',
       'Content-Length': buffer.length,
     });
     res.end(buffer);

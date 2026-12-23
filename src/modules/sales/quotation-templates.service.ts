@@ -16,6 +16,8 @@ export interface SalesActor {
   tenantId: string;
   companyId: string;
   userId: string;
+  isSystemAdmin?: boolean;
+  permissions?: string[];
 }
 
 /** The DTO checks these first; they stay here for callers that reach the service without it */

@@ -241,8 +241,10 @@ export class QueryLoyaltyProgramDto {
   @IsOptional()
   programType?: LoyaltyProgramTypeDto;
 
-  @IsBoolean()
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }: { value: unknown }) =>
+    value === 'true' || value === true ? true : value === 'false' || value === false ? false : value,
+  )
+  @IsBoolean({ message: 'isActive must be true or false' })
   isActive?: boolean;
 }
