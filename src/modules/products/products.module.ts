@@ -10,6 +10,8 @@ import { ProductVariantsController } from './product-variants.controller';
 import { ProductVariantsService } from './product-variants.service';
 import { ProductPackagingsController } from './product-packagings.controller';
 import { ProductPackagingsService } from './product-packagings.service';
+import { ProductPriceListsController } from './product-price-lists.controller';
+import { ProductPriceListsService } from './product-price-lists.service';
 import { PrismaModule } from '../../core/prisma/prisma.module';
 import { AuditModule } from '../../core/audit/audit.module';
 import { TaxesModule } from '../../core/taxes/taxes.module';
@@ -22,6 +24,7 @@ import { TaxesModule } from '../../core/taxes/taxes.module';
     UomController,
     ProductVariantsController,
     ProductPackagingsController,
+    ProductPriceListsController,
   ],
   providers: [
     ProductsService,
@@ -30,6 +33,7 @@ import { TaxesModule } from '../../core/taxes/taxes.module';
     UomService,
     ProductVariantsService,
     ProductPackagingsService,
+    ProductPriceListsService,
   ],
   exports: [
     ProductsService,
@@ -38,6 +42,7 @@ import { TaxesModule } from '../../core/taxes/taxes.module';
     UomService,
     ProductVariantsService,
     ProductPackagingsService,
+    ProductPriceListsService,
   ],
 })
 export class ProductsModule {}

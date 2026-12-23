@@ -140,7 +140,7 @@ export class SalesRepository {
 
   /** The filters of the quotation and order lists, so the rows, their count and the counts per status all describe the same set */
   private listWhere(tenantId: string, companyId: string, query: QuerySalesOrderDto, statusesAllowed?: SalesOrderStatus[]): Prisma.SalesOrderWhereInput {
-    const { status, customerId, opportunityId, salespersonId, teamId, search, startDate, endDate } = query;
+    const { status, customerId, productId, opportunityId, salespersonId, teamId, search, startDate, endDate } = query;
 
     const where: Prisma.SalesOrderWhereInput = {
       tenantId,
@@ -160,6 +160,10 @@ export class SalesRepository {
 
     if (customerId) {
       where.customerId = customerId;
+    }
+
+    if (productId) {
+      where.lines = { some: { productId } };
     }
 
     if (opportunityId) {

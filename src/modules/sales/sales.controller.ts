@@ -66,6 +66,17 @@ export class SalesController {
     return this.salesService.getDashboardMetrics(user.tenantId, companyId, query);
   }
 
+  @Get('products/:id/stats')
+  @RequirePermissions('sales.read')
+  async getProductStats(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query('scope') scope?: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.salesService.getProductSalesStats(user.tenantId, companyId, id, scope === 'template' ? 'template' : 'product');
+  }
+
   // -------------------------------------------------------------
   // QUOTATIONS
   // -------------------------------------------------------------

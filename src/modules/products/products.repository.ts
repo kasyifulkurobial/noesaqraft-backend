@@ -33,6 +33,19 @@ export class ProductsRepository {
         purchaseUom: {
           select: { id: true, name: true, symbol: true, categoryId: true },
         },
+        image: {
+          select: { updatedAt: true },
+        },
+        template: {
+          select: { name: true, _count: { select: { variants: true } } },
+        },
+        variantValues: {
+          include: {
+            attributeValue: {
+              include: { attribute: { select: { id: true, name: true, sequence: true } } },
+            },
+          },
+        },
       },
     });
   }
@@ -75,6 +88,12 @@ export class ProductsRepository {
         },
         productTagLinks: {
           include: { tag: { select: { id: true, name: true, color: true } } },
+        },
+        image: {
+          select: { updatedAt: true },
+        },
+        template: {
+          select: { name: true, _count: { select: { variants: true } } },
         },
         variantValues: {
           include: {

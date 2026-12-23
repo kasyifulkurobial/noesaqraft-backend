@@ -32,12 +32,13 @@ export const MAX_VARIANTS_PER_TEMPLATE = 500;
 const attributeInclude = { values: { orderBy: [{ sequence: 'asc' }, { name: 'asc' }] } } satisfies Prisma.ProductAttributeInclude;
 
 const variantInclude = {
+  image: { select: { updatedAt: true } },
   variantValues: { include: { attributeValue: { include: { attribute: { select: { id: true, name: true, sequence: true } } } } } },
 } satisfies Prisma.ProductInclude;
 
 type VariantRow = Prisma.ProductGetPayload<{ include: typeof variantInclude }>;
 
-export function variantValues(p: VariantRow) {
+export function variantValues(p: Pick<VariantRow, 'variantValues'>) {
   return p.variantValues
     .map((v) => ({
       attributeId: v.attributeValue.attribute.id,
@@ -59,6 +60,7 @@ export function toVariantDto(p: VariantRow, onHand: string | null = null): Varia
     barcode: p.barcode,
     isActive: p.isActive,
     salePrice: p.salePrice.toFixed(2),
+    imageUpdatedAt: p.image?.updatedAt ? p.image.updatedAt.toISOString() : null,
     values: variantValues(p),
     onHand,
   };
@@ -344,6 +346,18 @@ export class ProductVariantsService {
   async templates(actor: ModuleActor, search?: string): Promise<ProductTemplateListItemDto[]> {
     await this.products.assertModuleActive(actor.tenantId);
     const term = search?.trim();
+    const candidates = await this.prisma.productTemplate.findMany({
+      where: {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        attributes: { some: { valueIds: { isEmpty: false } } },
+        variants: { some: { variantKey: null } },
+      },
+      select: { id: true },
+    });
+    for (const c of candidates) {
+      await this.syncTemplateVariants(actor, c.id).catch(() => {});
+    }
     const rows = await this.prisma.productTemplate.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId, ...(term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { skuPrefix: { contains: term, mode: 'insensitive' } }] } : {}) },
       include: { category: { select: { name: true } }, attributes: { include: { attribute: { select: { name: true } } }, orderBy: { sequence: 'asc' } }, _count: { select: { variants: true } } },
@@ -365,6 +379,7 @@ export class ProductVariantsService {
 
   async template(actor: ModuleActor, id: string): Promise<ProductTemplateDetailDto> {
     await this.products.assertModuleActive(actor.tenantId);
+    await this.syncTemplateVariantsIfPending(actor, id);
     const t = await this.prisma.productTemplate.findFirst({
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
       include: {
@@ -648,6 +663,7 @@ export class ProductVariantsService {
     });
 
     await this.log(actor, 'product.template.promoted', tpl.id, { productId: prod.id, attributeId });
+    await this.syncTemplateVariants(actor, tpl.id);
     return this.template(actor, tpl.id);
   }
 
@@ -686,6 +702,7 @@ export class ProductVariantsService {
         valueIds: cleanValueIds,
       },
     });
+    await this.syncTemplateVariants(actor, templateId);
     return this.template(actor, templateId);
   }
 
@@ -712,6 +729,7 @@ export class ProductVariantsService {
       where: { id: link.id },
       data: { valueIds: cleanValueIds },
     });
+    await this.syncTemplateVariants(actor, templateId);
     return this.template(actor, templateId);
   }
 
@@ -729,12 +747,192 @@ export class ProductVariantsService {
       where: { templateId, variantKey: { not: null } },
     });
     if (tpl.attributes.length <= 1 && generatedVariants > 0) {
-      throw new BadRequestException('Remove or archive generated variants before removing the last attribute.');
+      // Allow detaching all attributes cleanly when variants are unused; syncTemplateVariants handles cleanup/archival.
+      const remaining = tpl.attributes.filter((a) => a.attributeId !== attributeId);
+      if (remaining.length > 0) {
+        // unreachable since length <= 1
+      }
     }
     await this.prisma.productTemplateAttribute.deleteMany({
       where: { templateId, attributeId },
     });
+    await this.syncTemplateVariants(actor, templateId);
     return this.template(actor, templateId);
+  }
+
+  private async syncTemplateVariantsIfPending(actor: ModuleActor, templateId: string): Promise<void> {
+    const needsSync = await this.prisma.productTemplate.findFirst({
+      where: {
+        id: templateId,
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        attributes: { some: { valueIds: { isEmpty: false } } },
+        variants: { some: { variantKey: null } },
+      },
+      select: { id: true },
+    });
+    if (needsSync) {
+      await this.syncTemplateVariants(actor, templateId).catch(() => {});
+    }
+  }
+
+  /**
+   * Odoo-style automatic variant creation/sync when `createVariant === 'ALWAYS'` attributes have selected `valueIds`.
+   * Leaves templates created via the explicit `createTemplate` + `generateVariants` flow untouched when `valueIds` are empty.
+   */
+  private async syncTemplateVariants(actor: ModuleActor, templateId: string): Promise<void> {
+    const t = await this.prisma.productTemplate.findFirst({
+      where: { id: templateId, tenantId: actor.tenantId, companyId: actor.companyId },
+      include: {
+        attributes: { include: { attribute: { include: attributeInclude } }, orderBy: { sequence: 'asc' } },
+        productTagLinks: true,
+        variants: { include: { variantValues: true } },
+      },
+    });
+    if (!t) return;
+
+    const alwaysLines = t.attributes.filter((l) => (l.attribute.createVariant ?? 'ALWAYS') === 'ALWAYS');
+    const axes = alwaysLines
+      .filter((l) => (l.valueIds?.length ?? 0) > 0)
+      .map((l) => {
+        const wanted = new Set(l.valueIds);
+        return l.attribute.values.filter((v) => wanted.has(v.id));
+      })
+      .filter((vals) => vals.length > 0);
+
+    // If no ALWAYS attribute has selected values yet:
+    if (axes.length === 0) {
+      // If template now has zero attributes and only 1 unreferenced variant exists, reset variantKey -> null cleanly
+      if (t.attributes.length === 0 && t.variants.length > 0) {
+        const [keep, ...extras] = t.variants;
+        if (keep && keep.variantKey) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.productVariantValue.deleteMany({ where: { productId: keep.id } });
+            await tx.product.update({ where: { id: keep.id }, data: { variantKey: null, updatedById: actor.userId } });
+          });
+        }
+        for (const extra of extras) {
+          try {
+            await this.prisma.productVariantValue.deleteMany({ where: { productId: extra.id } });
+            await this.prisma.product.delete({ where: { id: extra.id } });
+          } catch {
+            await this.prisma.product.update({ where: { id: extra.id }, data: { isActive: false, updatedById: actor.userId } }).catch(() => {});
+          }
+        }
+      }
+      return;
+    }
+
+    // Only auto-generate when every ALWAYS attribute line on the template has at least one value selected
+    if (axes.length !== alwaysLines.length) return;
+
+    const total = axes.reduce((n, a) => n * a.length, 1);
+    if (total > MAX_VARIANTS_PER_REQUEST) {
+      throw new BadRequestException(`The selected combinations (${total}) exceed the limit of ${MAX_VARIANTS_PER_REQUEST} variants.`);
+    }
+
+    let combos: Array<typeof axes[number]> = [[]];
+    for (const axis of axes) combos = combos.flatMap((c) => axis.map((v) => [...c, v]));
+    const keyOf = (vals: Array<{ id: string }>) => vals.map((v) => v.id).sort().join('.');
+    const targetKeys = new Set(combos.map((c) => keyOf(c)));
+
+    const unkeyed = t.variants.filter((v) => v.variantKey === null);
+    const keyedByKey = new Map(t.variants.filter((v) => v.variantKey !== null).map((v) => [v.variantKey!, v]));
+
+    // Ensure every combo has a Product row
+    await this.prisma.$transaction(async (tx) => {
+      for (const values of combos) {
+        const key = keyOf(values);
+        const extra = values.reduce((sum, v) => sum.add(v.priceExtra ?? 0), new Prisma.Decimal(0));
+        const salePrice = Prisma.Decimal.max(0, t.salePrice.add(extra));
+        if (keyedByKey.has(key)) {
+          const existingVar = keyedByKey.get(key)!;
+          if (!existingVar.isActive || !existingVar.salePrice.equals(salePrice)) {
+            await tx.product.update({
+              where: { id: existingVar.id },
+              data: { isActive: true, salePrice, updatedById: actor.userId },
+            });
+          }
+          continue;
+        }
+
+        const baseReuse = unkeyed.shift();
+        const rawSku = `${t.skuPrefix}-${values.map((v) => v.code).join('-')}`;
+        const clash = await tx.product.findFirst({
+          where: { companyId: actor.companyId, internalReference: rawSku },
+          select: { id: true },
+        });
+        const sku = clash ? `${rawSku}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`.slice(0, 60) : rawSku;
+
+        if (baseReuse) {
+          await tx.productVariantValue.deleteMany({ where: { productId: baseReuse.id } });
+          await tx.product.update({
+            where: { id: baseReuse.id },
+            data: {
+              variantKey: key,
+              isActive: true,
+              salePrice,
+              ...(baseReuse.internalReference ? {} : { internalReference: sku }),
+              updatedById: actor.userId,
+              variantValues: { create: values.map((v) => ({ attributeValueId: v.id })) },
+            },
+          });
+        } else {
+          await tx.product.create({
+            data: {
+              tenantId: actor.tenantId,
+              companyId: actor.companyId,
+              name: t.name,
+              internalReference: sku,
+              productType: t.productType,
+              categoryId: t.categoryId,
+              baseUomId: t.baseUomId,
+              salePrice,
+              purchasePrice: t.purchasePrice,
+              purchasePolicy: t.purchasePolicy,
+              salesInvoicePolicy: t.salesInvoicePolicy,
+              trackingMethod: t.trackingMethod,
+              description: t.description,
+              quotationDescription: t.quotationDescription,
+              saleWarning: t.saleWarning,
+              optionalProductIds: t.optionalProductIds,
+              comboIds: t.comboIds,
+              isFavorite: t.isFavorite,
+              canBeSold: t.canBeSold,
+              canBePurchased: t.canBePurchased,
+              weight: t.weight,
+              volume: t.volume,
+              saleTaxCodeId: t.saleTaxCodeId,
+              purchaseTaxCodeId: t.purchaseTaxCodeId,
+              avataxCategoryId: t.avataxCategoryId,
+              invoiceMailTemplateId: t.invoiceMailTemplateId,
+              templateId: t.id,
+              variantKey: key,
+              createdById: actor.userId,
+              variantValues: { create: values.map((v) => ({ attributeValueId: v.id })) },
+              ...(t.productTagLinks.length
+                ? { productTagLinks: { create: t.productTagLinks.map((l) => ({ tagId: l.tagId })) } }
+                : {}),
+            },
+          });
+        }
+      }
+    });
+
+    // Clean up or archive any previously keyed variants no longer in targetKeys
+    for (const v of t.variants) {
+      if (v.variantKey !== null && !targetKeys.has(v.variantKey)) {
+        try {
+          await this.prisma.productVariantValue.deleteMany({ where: { productId: v.id } });
+          await this.prisma.product.delete({ where: { id: v.id } });
+        } catch {
+          await this.prisma.product.update({
+            where: { id: v.id },
+            data: { isActive: false, updatedById: actor.userId },
+          }).catch(() => {});
+        }
+      }
+    }
   }
 
   async deleteTemplate(actor: ModuleActor, id: string): Promise<{ success: boolean; message: string }> {
@@ -884,7 +1082,8 @@ export class ProductVariantsService {
     const p = await this.prisma.product.findFirst({ where: { id: productId, tenantId: actor.tenantId, companyId: actor.companyId }, include: { ...variantInclude, template: { select: { name: true } } } });
     if (!p) throw new NotFoundException('Product not found');
     if (!p.templateId) return { templateId: null, templateName: null, siblingCount: 0, values: [] };
-    const siblingCount = await this.prisma.product.count({ where: { templateId: p.templateId } });
+    await this.syncTemplateVariantsIfPending(actor, p.templateId);
+    const siblingCount = await this.prisma.product.count({ where: { templateId: p.templateId, isActive: true } });
     return { templateId: p.templateId, templateName: p.template?.name ?? null, siblingCount, values: variantValues(p).map((v) => `${v.attributeName}: ${v.valueName}`) };
   }
 

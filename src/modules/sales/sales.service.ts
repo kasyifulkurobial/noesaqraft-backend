@@ -1978,4 +1978,32 @@ export class SalesService {
     return { deleted: true };
   }
 
+  async getProductSalesStats(
+    tenantId: string,
+    companyId: string,
+    targetId: string,
+    scope: 'product' | 'template' = 'product',
+  ): Promise<{ soldQuantity: number; orderCount: number }> {
+    await this.assertModuleActive(tenantId);
+    const productFilter: Prisma.SalesOrderLineWhereInput =
+      scope === 'template' ? { product: { templateId: targetId } } : { productId: targetId };
+
+    const lines = await this.prisma.salesOrderLine.findMany({
+      where: {
+        ...productFilter,
+        isOptional: false,
+        lineType: 'PRODUCT',
+        salesOrder: { tenantId, companyId, status: 'CONFIRMED' },
+      },
+      select: { salesOrderId: true, quantity: true },
+    });
+
+    const orderIds = new Set<string>();
+    let soldQuantity = 0;
+    for (const l of lines) {
+      orderIds.add(l.salesOrderId);
+      soldQuantity += Number(l.quantity);
+    }
+    return { soldQuantity, orderCount: orderIds.size };
+  }
 }

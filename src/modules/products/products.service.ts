@@ -22,8 +22,11 @@ import {
 } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
 import { currencyOf } from '../../common/currency';
+import { LOGO_MAX_SIDE, isSafeLogoImage } from '../../common/pdf/safe-logo';
 import { PRODUCT_NAME_MAX } from './product-limits';
 import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
+
+const PRODUCT_IMAGE_MAX_BYTES = 512 * 1024;
 
 const PRODUCT_SORT: Record<string, string> = { name: 'name', createdAt: 'createdAt', salePrice: 'salePrice', internalReference: 'internalReference' };
 
@@ -116,11 +119,13 @@ export class ProductsService {
     const {
       search,
       categoryId,
+      templateId,
       productType,
       isActive,
       canBeSold,
       canBePurchased,
       landedCostOk,
+      groupByTemplate,
       sortBy = 'name',
       sortOrder = 'asc',
       page = 1,
@@ -142,6 +147,10 @@ export class ProductsService {
     if (categoryId) {
       const descendantIds = await this.resolveCategorySubtreeIds(tenantId, companyId, categoryId);
       where.categoryId = { in: descendantIds };
+    }
+
+    if (templateId) {
+      where.templateId = templateId;
     }
 
     if (productType) {
@@ -168,12 +177,29 @@ export class ProductsService {
       ];
     }
 
+    let finalWhere: Prisma.ProductWhereInput = where;
+    if (groupByTemplate && !templateId) {
+      const reps = await this.prisma.product.findMany({
+        where: { ...where, templateId: { not: null } },
+        distinct: ['templateId'],
+        orderBy: [{ variantKey: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+      });
+      const repIds = reps.map((r) => r.id);
+      finalWhere = {
+        AND: [
+          where,
+          { OR: [{ templateId: null }, { id: { in: repIds } }] },
+        ],
+      };
+    }
+
     const orderBy = resolveOrderBy<Prisma.ProductOrderByWithRelationInput>(sortBy, sortOrder, PRODUCT_SORT, 'name');
 
     const [total, products] = await Promise.all([
-      this.productsRepo.count(where),
+      this.productsRepo.count(finalWhere),
       this.productsRepo.findMany({
-        where,
+        where: finalWhere,
         skip,
         take,
         orderBy,
@@ -183,7 +209,7 @@ export class ProductsService {
     const data: ProductListItemDto[] = products.map((p) => ({
       id: p.id,
       companyId: p.companyId,
-      name: p.name,
+      name: groupByTemplate && p.template?.name ? p.template.name : p.name,
       internalReference: p.internalReference,
       barcode: p.barcode,
       description: p.description,
@@ -209,6 +235,20 @@ export class ProductsService {
       alertTimeDays: p.alertTimeDays,
       saleTaxCodeId: p.saleTaxCodeId,
       purchaseTaxCodeId: p.purchaseTaxCodeId,
+      templateId: p.templateId ?? null,
+      templateVariantCount: p.template?._count?.variants,
+      imageUpdatedAt: p.image?.updatedAt ? p.image.updatedAt.toISOString() : null,
+      variantValues: (p.variantValues ?? [])
+        .map((v) => ({
+          attributeId: v.attributeValue.attribute.id,
+          attributeName: v.attributeValue.attribute.name,
+          valueId: v.attributeValue.id,
+          valueName: v.attributeValue.name,
+          htmlColor: v.attributeValue.htmlColor ?? null,
+          seq: v.attributeValue.attribute.sequence,
+        }))
+        .sort((a, b) => a.seq - b.seq || a.attributeName.localeCompare(b.attributeName))
+        .map(({ seq: _seq, ...rest }) => rest),
       currencyCode: p.currencyCode,
       canBeSold: p.canBeSold,
       canBePurchased: p.canBePurchased,
@@ -359,6 +399,8 @@ export class ProductsService {
       invoiceMailTemplateId: product.invoiceMailTemplateId ?? null,
       invoiceMailTemplateName: product.invoiceMailTemplate?.name ?? null,
       templateId: product.templateId ?? null,
+      templateVariantCount: product.template?._count?.variants,
+      imageUpdatedAt: product.image?.updatedAt ? product.image.updatedAt.toISOString() : null,
       isFavorite: Boolean(product.isFavorite),
       quotationDescription: product.quotationDescription ?? null,
       saleWarning: product.saleWarning ?? null,
@@ -971,5 +1013,79 @@ export class ProductsService {
       success: true,
       message: `Product "${product.name}" deleted.`,
     };
+  }
+
+  // -------------------------------------------------------------
+  // PRODUCT IMAGE (PNG / JPEG up to 512 KB)
+  // -------------------------------------------------------------
+
+  async getImage(tenantId: string, companyId: string, id: string) {
+    await this.assertModuleActive(tenantId);
+    const product = await this.prisma.product.findFirst({
+      where: { id, tenantId, companyId },
+      select: { id: true, image: true },
+    });
+    if (!product || !product.image) throw new NotFoundException('Product image not found');
+    return product.image;
+  }
+
+  async setImage(tenantId: string, companyId: string, id: string, body: unknown, userId: string) {
+    await this.assertModuleActive(tenantId);
+    const product = await this.prisma.product.findFirst({
+      where: { id, tenantId, companyId },
+      select: { id: true },
+    });
+    if (!product) throw new NotFoundException('Product not found');
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      throw new BadRequestException('Upload the product image as a PNG or JPEG image');
+    }
+    if (body.length > PRODUCT_IMAGE_MAX_BYTES) {
+      throw new BadRequestException('The product image can be at most 512 KB');
+    }
+    const isJpeg = body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff;
+    const isPng = body.length >= 8 && body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47;
+    const mimeType = isJpeg ? 'image/jpeg' : isPng ? 'image/png' : null;
+    if (!mimeType || !isSafeLogoImage(body)) {
+      throw new BadRequestException(`The product image must be a valid PNG or JPEG (max ${LOGO_MAX_SIDE}x${LOGO_MAX_SIDE}px)`);
+    }
+
+    const image = await this.prisma.productImage.upsert({
+      where: { productId: id },
+      create: { productId: id, tenantId, mimeType, data: body },
+      update: { mimeType, data: body },
+      select: { updatedAt: true },
+    });
+
+    await this.audit.log({
+      tenantId,
+      companyId,
+      userId,
+      action: 'PRODUCT_IMAGE_UPDATED',
+      entity: 'Product',
+      entityId: id,
+      payload: { mimeType, bytes: body.length },
+    });
+    return { imageUpdatedAt: image.updatedAt.toISOString() };
+  }
+
+  async removeImage(tenantId: string, companyId: string, id: string, userId: string) {
+    await this.assertModuleActive(tenantId);
+    const product = await this.prisma.product.findFirst({
+      where: { id, tenantId, companyId },
+      select: { id: true },
+    });
+    if (!product) throw new NotFoundException('Product not found');
+    const { count } = await this.prisma.productImage.deleteMany({ where: { productId: id, tenantId } });
+    if (count) {
+      await this.audit.log({
+        tenantId,
+        companyId,
+        userId,
+        action: 'PRODUCT_IMAGE_REMOVED',
+        entity: 'Product',
+        entityId: id,
+      });
+    }
+    return { imageUpdatedAt: null };
   }
 }

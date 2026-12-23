@@ -21,6 +21,7 @@ import { RequireAnyPermission, RequirePermissions } from '../../core/auth/decora
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { EntitlementsService } from '../../core/licensing/entitlements.service';
 import { ModuleActiveGuard, moduleActor } from '../../core/modules/module-active.guard';
+import { ProductPriceListsService } from '../products/product-price-lists.service';
 import { RetailService } from './retail.service';
 import { PriceListDto, PriceListItemInputDto, RetailCatalogQueryDto } from './dto/retail.dto';
 
@@ -62,7 +63,10 @@ type User = AuthenticatedRequestUser;
 @Controller('retail')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class RetailController {
-  constructor(private readonly retail: RetailService) {}
+  constructor(
+    private readonly retail: RetailService,
+    private readonly priceListsService: ProductPriceListsService,
+  ) {}
 
   @Get('catalog')
   @UseGuards(RetailActiveGuard)
@@ -87,9 +91,9 @@ export class RetailController {
 
   @Get('price-lists')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.read', 'sales.read', 'pos.read')
+  @RequireAnyPermission('retail.read', 'sales.read', 'pos.read', 'products.read')
   priceLists(@CurrentUser() user: User) {
-    return this.retail.priceLists(moduleActor(user));
+    return this.priceListsService.priceLists(moduleActor(user));
   }
 
   @Get('price-lists/rules')
@@ -101,45 +105,59 @@ export class RetailController {
     @Query('templateId', optionalUuid) templateId?: string,
     @Query('categoryId', optionalUuid) categoryId?: string,
   ) {
-    return this.retail.getRulesForTarget(moduleActor(user), { productId, templateId, categoryId });
+    return this.priceListsService.getRulesForTarget(moduleActor(user), { productId, templateId, categoryId });
   }
 
   @Get('price-lists/:id')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.read', 'sales.read', 'pos.read')
+  @RequireAnyPermission('retail.read', 'sales.read', 'pos.read', 'products.read')
   priceList(@CurrentUser() user: User, @Param('id', uuid) id: string) {
-    return this.retail.priceList(moduleActor(user), id);
+    return this.priceListsService.priceList(moduleActor(user), id);
   }
 
   @Post('price-lists')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage')
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
   createPriceList(@CurrentUser() user: User, @Body() dto: PriceListDto) {
-    return this.retail.savePriceList(moduleActor(user), null, dto);
+    return this.priceListsService.savePriceList(moduleActor(user), null, dto, 'retail.pricelist');
   }
 
   @Put('price-lists/:id')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage')
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
   updatePriceList(@CurrentUser() user: User, @Param('id', uuid) id: string, @Body() dto: PriceListDto) {
-    return this.retail.savePriceList(moduleActor(user), id, dto);
+    return this.priceListsService.savePriceList(moduleActor(user), id, dto, 'retail.pricelist');
+  }
+
+  @Post('price-lists/:id/duplicate')
+  @UseGuards(PriceListActiveGuard)
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
+  duplicatePriceList(@CurrentUser() user: User, @Param('id', uuid) id: string) {
+    return this.priceListsService.duplicatePriceList(moduleActor(user), id, 'retail.pricelist');
+  }
+
+  @Delete('price-lists/:id')
+  @UseGuards(PriceListActiveGuard)
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
+  deletePriceList(@CurrentUser() user: User, @Param('id', uuid) id: string) {
+    return this.priceListsService.deletePriceList(moduleActor(user), id, 'retail.pricelist');
   }
 
   @Post('price-lists/:id/rules')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage')
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
   addRule(@CurrentUser() user: User, @Param('id', uuid) id: string, @Body() dto: PriceListItemInputDto) {
-    return this.retail.addRuleToPriceList(moduleActor(user), id, dto);
+    return this.priceListsService.addRuleToPriceList(moduleActor(user), id, dto);
   }
 
   @Delete('price-lists/:id/rules/:ruleId')
   @UseGuards(PriceListActiveGuard)
-  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage')
+  @RequireAnyPermission('retail.pricelists.manage', 'sales.manage', 'products.pricelists.manage')
   deleteRule(
     @CurrentUser() user: User,
     @Param('id', uuid) id: string,
     @Param('ruleId', uuid) ruleId: string,
   ) {
-    return this.retail.deleteRuleFromPriceList(moduleActor(user), id, ruleId);
+    return this.priceListsService.deleteRuleFromPriceList(moduleActor(user), id, ruleId);
   }
 }

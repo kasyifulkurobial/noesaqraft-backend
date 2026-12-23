@@ -3,10 +3,13 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Param,
   Query,
   Body,
+  Req,
+  Res,
   UseGuards,
   HttpCode,
   HttpStatus,
@@ -14,6 +17,7 @@ import {
   ParseUUIDPipe,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
@@ -150,5 +154,44 @@ export class ProductsController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.productsService.remove(user.tenantId, companyId, user.userId, id);
+  }
+
+  @Get(':id/image')
+  @RequirePermissions('products.read')
+  async getImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res() res: Response,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    const image = await this.productsService.getImage(user.tenantId, companyId, id);
+    res.set({
+      'Content-Type': image.mimeType,
+      'Cache-Control': 'private, max-age=300',
+      'Content-Length': String(image.data.length),
+      'Cross-Origin-Resource-Policy': 'same-site',
+    });
+    res.end(Buffer.from(image.data));
+  }
+
+  @Put(':id/image')
+  @RequirePermissions('products.update')
+  async setImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.productsService.setImage(user.tenantId, companyId, id, req.body, user.userId);
+  }
+
+  @Delete(':id/image')
+  @RequirePermissions('products.update')
+  async removeImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.productsService.removeImage(user.tenantId, companyId, id, user.userId);
   }
 }

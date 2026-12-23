@@ -540,4 +540,92 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
       });
     }
   });
+
+  await t.test('21. Product image upload, fetch & remove', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const putRes = await fetch(`${BASE_URL}/products/${createdProductId}/image`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'image/png' },
+      body: png,
+    });
+    assert.equal(putRes.status, 200);
+    const putJson = await putRes.json();
+    assert.ok(putJson.imageUpdatedAt);
+
+    const getRes = await fetch(`${BASE_URL}/products/${createdProductId}/image`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get('content-type'), 'image/png');
+
+    const detailRes = await fetch(`${BASE_URL}/products/${createdProductId}`, { headers: adminHeaders });
+    const detail = await detailRes.json();
+    assert.ok(detail.imageUpdatedAt);
+
+    const delRes = await fetch(`${BASE_URL}/products/${createdProductId}/image`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(delRes.status, 200);
+  });
+
+  await t.test('22. Promote product to template auto-creates 2 variants when 2 attribute values assigned', async () => {
+    const ts = Date.now();
+    const attrRes = await fetch(`${BASE_URL}/product-variants/attributes`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: `OdooColor ${ts}`,
+        values: [{ name: 'White', code: 'WHT' }, { name: 'Black', code: 'BLK' }],
+      }),
+    });
+    assert.equal(attrRes.status, 201);
+    const attrs = await attrRes.json();
+    const attr = attrs.find((a) => a.name === `OdooColor ${ts}`);
+    assert.ok(attr);
+
+    const tplRes = await fetch(`${BASE_URL}/product-variants/from-product/${createdProductId}`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        attributeId: attr.id,
+        variantSelection: 'CONFIGURATOR',
+        valueIds: attr.values.map((v) => v.id),
+      }),
+    });
+    assert.equal(tplRes.status, 201);
+    const tpl = await tplRes.json();
+    assert.equal(tpl.variantCount, 2, 'Assigning 2 attribute values must auto-create 2 variants');
+
+    const filteredRes = await fetch(`${BASE_URL}/products?templateId=${tpl.id}`, { headers: adminHeaders });
+    assert.equal(filteredRes.status, 200);
+    const filtered = await filteredRes.json();
+    assert.equal(filtered.meta.total, 2);
+
+    const groupedRes = await fetch(`${BASE_URL}/products?groupByTemplate=true&search=${encodeURIComponent(tpl.name)}`, { headers: adminHeaders });
+    assert.equal(groupedRes.status, 200);
+    const grouped = await groupedRes.json();
+    const tplRow = grouped.data.find((p) => p.templateId === tpl.id);
+    assert.ok(tplRow, 'Grouped Products list must return one row per template');
+    assert.equal(grouped.data.filter((p) => p.templateId === tpl.id).length, 1, 'Grouped Products list collapses multiple variants into 1 row');
+    assert.equal(tplRow.templateVariantCount, 2);
+
+    const infoRes = await fetch(`${BASE_URL}/product-variants/products/${createdProductId}`, { headers: adminHeaders });
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.siblingCount, 2);
+
+    const statsRes = await fetch(`${BASE_URL}/sales/products/${createdProductId}/stats?scope=product`, { headers: adminHeaders });
+    assert.equal(statsRes.status, 200);
+    const stats = await statsRes.json();
+    assert.equal(typeof stats.soldQuantity, 'number');
+
+    // Clean up promoted variants/template/attribute cleanly
+    for (const p of filtered.data) {
+      await fetch(`${BASE_URL}/products/${p.id}`, { method: 'DELETE', headers: adminHeaders });
+    }
+    createdProductId = '';
+    await fetch(`${BASE_URL}/product-variants/templates/${tpl.id}`, { method: 'DELETE', headers: adminHeaders });
+    await fetch(`${BASE_URL}/product-variants/attributes/${attr.id}`, { method: 'DELETE', headers: adminHeaders });
+  });
 });

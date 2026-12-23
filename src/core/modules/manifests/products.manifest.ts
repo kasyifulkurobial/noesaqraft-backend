@@ -58,6 +58,12 @@ export const productsManifest: ModuleManifest = {
       description: 'Configure unit of measure categories, base units and conversion ratios',
       category: 'Products',
     },
+    {
+      code: 'products.pricelists.manage',
+      name: 'Manage Product Pricelists',
+      description: 'Create, edit and archive product pricelists and pricing rules',
+      category: 'Products',
+    },
   ],
   // Shared foundation catalog: opened inside Sales, Purchase, Inventory, POS and Manufacturing menus (like Odoo product)
   navigation: [],

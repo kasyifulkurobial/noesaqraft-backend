@@ -14,6 +14,10 @@ export class QueryProductsDto {
   categoryId?: string;
 
   @IsOptional()
+  @IsUUID('all')
+  templateId?: string;
+
+  @IsOptional()
   @IsEnum(ProductType)
   productType?: ProductType;
 
@@ -49,6 +53,12 @@ export class QueryProductsDto {
   @Transform(({ value }) => (value === 'true' || value === true ? true : value === 'false' || value === false ? false : undefined))
   @IsBoolean()
   landedCostOk?: boolean;
+
+  /** Odoo Products list: collapse variants under one row per Product Template */
+  @IsOptional()
+  @Transform(({ value }) => (value === 'true' || value === true ? true : value === 'false' || value === false ? false : undefined))
+  @IsBoolean()
+  groupByTemplate?: boolean;
 
   @IsOptional()
   @IsIn(['name', 'createdAt', 'salePrice', 'internalReference'], { message: 'Cannot sort by this column' })

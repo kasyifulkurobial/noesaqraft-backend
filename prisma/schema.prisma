@@ -1036,6 +1036,7 @@ model Product {
   mrpComponents        MrpProductionComponent[]
   mrpByProducts        MrpBomByProduct[]
   mrpProdByProducts    MrpProductionByProduct[]
+  image                ProductImage?
 
   @@unique([companyId, internalReference])
   @@unique([templateId, variantKey])
@@ -1050,6 +1051,20 @@ model Product {
   @@index([barcode(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_barcode_trgm_idx")
   @@index([description(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_products_desc_trgm_idx")
   @@map("mod_products")
+}
+
+/// Product photo (PNG/JPEG, stored apart so product lists never load image bytes)
+model ProductImage {
+  productId String   @id
+  tenantId  String
+  mimeType  String   @db.VarChar(50)
+  data      Bytes
+  updatedAt DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("mod_product_images")
 }
 
 /// Product packaging (Phase 18.5d) — Multi-tier packaging (e.g. Box of 24, Pack of 6) with barcode lookup and quantity multiplication.
@@ -1076,6 +1091,66 @@ model ProductPackaging {
   @@index([tenantId, companyId, productId])
   @@index([companyId, barcode])
   @@map("mod_product_packagings")
+}
+
+/// Product pricelists (Odoo product.pricelist): independent of Retail/POS/Sales so every channel can share them
+model PriceList {
+  id           String    @id @default(uuid())
+  tenantId     String
+  companyId    String
+  name         String    @db.VarChar(120)
+  currencyCode String    @default("IDR") @db.VarChar(3)
+  countryCodes String[]  @default([])
+  /// Optional POS register scope; null = every register of the company
+  registerId   String?
+  priority     Int       @default(10)
+  startDate    DateTime? @db.Date
+  endDate      DateTime? @db.Date
+  isActive     Boolean   @default(true)
+  version      Int       @default(1)
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  register    PosRegister?    @relation(fields: [registerId], references: [id], onDelete: Restrict)
+  items       PriceListItem[]
+  salesOrders SalesOrder[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_product_price_lists")
+}
+
+model PriceListItem {
+  id              String    @id @default(uuid())
+  priceListId     String
+  /// Rule scope: PRODUCT | TEMPLATE | CATEGORY | ALL
+  applyOn         String    @default("PRODUCT") @db.VarChar(20)
+  /// Target reference (depends on applyOn)
+  productId       String?
+  templateId      String?
+  categoryId      String?
+  /// Pricing method: FIXED | DISCOUNT | FORMULA
+  computePrice    String    @default("FIXED") @db.VarChar(20)
+  base            String    @default("LIST_PRICE") @db.VarChar(20)
+  /// A product, template, or category may have several rows with different minimum quantities (quantity tiers)
+  minQuantity     Decimal   @default(1) @db.Decimal(15, 4)
+  fixedPrice      Decimal?  @db.Decimal(15, 2)
+  discountPercent Decimal?  @db.Decimal(5, 2)
+  priceSurcharge  Decimal?  @db.Decimal(15, 2)
+  startDate       DateTime? @db.Date
+  endDate         DateTime? @db.Date
+
+  priceList PriceList        @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  product   Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  template  ProductTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  category  ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@unique([priceListId, productId, minQuantity])
+  @@unique([priceListId, templateId, minQuantity])
+  @@map("mod_product_price_list_items")
 }
 
 // -------------------------------------------------------------
@@ -3455,69 +3530,6 @@ model ProductVariantValue {
   @@unique([productId, attributeValueId])
   @@index([attributeValueId])
   @@map("mod_product_variant_values")
-}
-
-// =============================================================
-// RETAIL (Phase 14): price lists only; stock and sales stay in Inventory and POS
-// =============================================================
-
-model PriceList {
-  id           String    @id @default(uuid())
-  tenantId     String
-  companyId    String
-  name         String    @db.VarChar(120)
-  currencyCode String    @default("IDR") @db.VarChar(3)
-  countryCodes String[]  @default([])
-  /// Optional POS register scope; null = every register of the company
-  registerId   String?
-  priority     Int       @default(10)
-  startDate    DateTime? @db.Date
-  endDate      DateTime? @db.Date
-  isActive     Boolean   @default(true)
-  version      Int       @default(1)
-  createdById  String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-
-  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  register    PosRegister?    @relation(fields: [registerId], references: [id], onDelete: Restrict)
-  items       PriceListItem[]
-  salesOrders SalesOrder[]
-
-  @@unique([companyId, name])
-  @@index([tenantId, companyId, isActive])
-  @@map("mod_retail_price_lists")
-}
-
-model PriceListItem {
-  id              String    @id @default(uuid())
-  priceListId     String
-  /// Rule scope: PRODUCT | TEMPLATE | CATEGORY | ALL
-  applyOn         String    @default("PRODUCT") @db.VarChar(20)
-  /// Target reference (depends on applyOn)
-  productId       String?
-  templateId      String?
-  categoryId      String?
-  /// Pricing method: FIXED | DISCOUNT | FORMULA
-  computePrice    String    @default("FIXED") @db.VarChar(20)
-  base            String    @default("LIST_PRICE") @db.VarChar(20)
-  /// A product, template, or category may have several rows with different minimum quantities (quantity tiers)
-  minQuantity     Decimal   @default(1) @db.Decimal(15, 4)
-  fixedPrice      Decimal?  @db.Decimal(15, 2)
-  discountPercent Decimal?  @db.Decimal(5, 2)
-  priceSurcharge  Decimal?  @db.Decimal(15, 2)
-  startDate       DateTime? @db.Date
-  endDate         DateTime? @db.Date
-
-  priceList PriceList        @relation(fields: [priceListId], references: [id], onDelete: Cascade)
-  product   Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
-  template  ProductTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
-  category  ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-
-  @@unique([priceListId, productId, minQuantity])
-  @@unique([priceListId, templateId, minQuantity])
-  @@map("mod_retail_price_list_items")
 }
 
 // =============================================================

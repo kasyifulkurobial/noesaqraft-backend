@@ -204,6 +204,10 @@ export class UpdateSalesOrderDto {
   customerId?: string;
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid product ID' })
+  productId?: string;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid CRM opportunity ID' })
   opportunityId?: string | null;
 
@@ -326,6 +330,10 @@ export class QuerySalesOrderDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid customer ID' })
   customerId?: string;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid product ID' })
+  productId?: string;
 
   @IsOptional()
   @IsUUID('all', { message: 'Invalid CRM opportunity ID' })
