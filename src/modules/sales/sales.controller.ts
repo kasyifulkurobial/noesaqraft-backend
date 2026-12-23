@@ -17,7 +17,7 @@ import {
 import type { Response } from 'express';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { SalesService } from './sales.service';
-import { LoyaltyProgramsService } from './loyalty-programs.service';
+import { LoyaltyProgramsService } from '../../core/loyalty/loyalty-programs.service';
 import { SalesRewardsService } from './sales-rewards.service';
 import {
   CreateSalesOrderDto,
@@ -166,7 +166,7 @@ export class SalesController {
     @Query() query: QueryLoyaltyProgramDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.salesService.findLoyaltyPrograms(user.tenantId, companyId, query);
+    return this.loyaltyPrograms.findAll(user.tenantId, companyId, query, { requireSalesModule: true });
   }
 
   @Post('loyalty-programs')
@@ -177,7 +177,7 @@ export class SalesController {
     @Body() dto: CreateLoyaltyProgramDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.loyaltyPrograms.create(user.tenantId, companyId, user.userId, dto);
+    return this.loyaltyPrograms.create(user.tenantId, companyId, user.userId, dto, { requireSalesModule: true });
   }
 
   @Get('loyalty-programs/:id')
@@ -187,7 +187,7 @@ export class SalesController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.loyaltyPrograms.get(user.tenantId, companyId, id);
+    return this.loyaltyPrograms.get(user.tenantId, companyId, id, { requireSalesModule: true });
   }
 
   @Patch('loyalty-programs/:id')
@@ -198,7 +198,7 @@ export class SalesController {
     @Body() dto: CreateLoyaltyProgramDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.loyaltyPrograms.update(user.tenantId, companyId, user.userId, id, dto);
+    return this.loyaltyPrograms.update(user.tenantId, companyId, user.userId, id, dto, { requireSalesModule: true });
   }
 
   @Delete('loyalty-programs/:id')
@@ -208,7 +208,7 @@ export class SalesController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.salesService.deleteLoyaltyProgram(user.tenantId, companyId, user.userId, id);
+    return this.loyaltyPrograms.delete(user.tenantId, companyId, user.userId, id, { requireSalesModule: true });
   }
 
   @Get('reports/breakdown')

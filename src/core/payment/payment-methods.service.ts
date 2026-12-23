@@ -5,9 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../core/prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
 import type {
   CreatePaymentMethodInput,
   PaymentCapabilitySupport,
@@ -15,8 +14,9 @@ import type {
   PaymentProviderState,
   UpdatePaymentMethodInput,
 } from '@nusa-erp/core-manifest';
+import type { PaymentActor } from './payment-providers.service';
 
-function buildMethodInclude(actor: SalesActor) {
+function buildMethodInclude(actor: PaymentActor) {
   return {
     primaryMethod: { select: { id: true, name: true } },
     brandMethods: {
@@ -67,6 +67,9 @@ function uniqueIds(values?: string[] | null): string[] {
   return Array.from(new Set(values.filter(Boolean)));
 }
 
+/**
+ * Online Payment Methods (`payment.method` in Odoo `payment`): shared independently of Sales.
+ */
 @Injectable()
 export class PaymentMethodsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -140,7 +143,7 @@ export class PaymentMethodsService {
     }
   }
 
-  private async assertProvidersOwned(tx: Prisma.TransactionClient, actor: SalesActor, providerIds: string[]) {
+  private async assertProvidersOwned(tx: Prisma.TransactionClient, actor: PaymentActor, providerIds: string[]) {
     if (!providerIds.length) return;
     const found = await tx.paymentProvider.findMany({
       where: {
@@ -184,7 +187,7 @@ export class PaymentMethodsService {
     if (clashCode) throw new ConflictException(`Payment method code "${code}" already exists`);
   }
 
-  async list(actor: SalesActor): Promise<PaymentMethodDto[]> {
+  async list(actor: PaymentActor): Promise<PaymentMethodDto[]> {
     const rows = await this.prisma.paymentMethod.findMany({
       where: { tenantId: actor.tenantId },
       orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
@@ -193,7 +196,7 @@ export class PaymentMethodsService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<PaymentMethodDto> {
+  async getById(actor: PaymentActor, id: string): Promise<PaymentMethodDto> {
     const method = await this.prisma.paymentMethod.findFirst({
       where: { id, tenantId: actor.tenantId },
       include: buildMethodInclude(actor),
@@ -202,7 +205,7 @@ export class PaymentMethodsService {
     return this.toDto(method);
   }
 
-  async create(actor: SalesActor, dto: CreatePaymentMethodInput): Promise<PaymentMethodDto> {
+  async create(actor: PaymentActor, dto: CreatePaymentMethodInput): Promise<PaymentMethodDto> {
     const name = dto.name.trim();
     const code = dto.code.trim().toLowerCase();
     if (!name) throw new BadRequestException('Payment method name is required');
@@ -240,7 +243,7 @@ export class PaymentMethodsService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdatePaymentMethodInput): Promise<PaymentMethodDto> {
+  async update(actor: PaymentActor, id: string, dto: UpdatePaymentMethodInput): Promise<PaymentMethodDto> {
     const existing = await this.prisma.paymentMethod.findFirst({
       where: { id, tenantId: actor.tenantId },
       select: { id: true, name: true, code: true },
@@ -265,8 +268,6 @@ export class PaymentMethodsService {
       }
 
       if (providerIds !== undefined) {
-        // Keep provider links for other companies intact if out of actor company scope?
-        // Only replace links for providers visible in actor's scope
         const visibleProviders = await tx.paymentProvider.findMany({
           where: {
             tenantId: actor.tenantId,
@@ -312,7 +313,7 @@ export class PaymentMethodsService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ deleted: true; id: string }> {
+  async delete(actor: PaymentActor, id: string): Promise<{ deleted: true; id: string }> {
     const existing = await this.prisma.paymentMethod.findFirst({
       where: { id, tenantId: actor.tenantId },
       select: { id: true },

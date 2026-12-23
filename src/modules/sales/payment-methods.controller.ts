@@ -17,8 +17,8 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { PaymentMethodsService } from './payment-methods.service';
-import { CreatePaymentMethodDto, UpdatePaymentMethodDto } from './dto/sales.dto';
+import { PaymentMethodsService } from '../../core/payment/payment-methods.service';
+import { CreatePaymentMethodDto, UpdatePaymentMethodDto } from '../../core/payment/dto/payment.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;

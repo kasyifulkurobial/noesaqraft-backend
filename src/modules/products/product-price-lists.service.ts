@@ -5,10 +5,12 @@ import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { PriceQuery, PriceResolverService, ResolvedPrice } from '../../core/events/price-resolver.service';
 import { isModuleInstalled, type ModuleActor } from '../../core/modules/module-active.guard';
-import { money } from '../invoicing/invoicing.constants';
 import { localDay } from '../../common/module-support';
 import { sameName } from '../../common/unique-name';
 import { PriceListDto, PriceListItemInputDto } from './dto/price-list.dto';
+
+const money = (value: Prisma.Decimal.Value): Prisma.Decimal =>
+  new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
 type Db = Prisma.TransactionClient | PrismaService;
 const RETAIL_MODULE_ID = 'retail';

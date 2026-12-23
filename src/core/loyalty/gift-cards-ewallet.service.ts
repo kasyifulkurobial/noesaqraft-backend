@@ -1,7 +1,6 @@
 import { randomBytes } from 'crypto';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../../core/prisma/prisma.service';
-import type { SalesActor } from './quotation-templates.service';
+import { PrismaService } from '../prisma/prisma.service';
 import type {
   AdjustLoyaltyCardInput,
   CreateGiftCardProgramInput,
@@ -12,13 +11,23 @@ import type {
   UpdateGiftCardProgramInput,
 } from '@nusa-erp/core-manifest';
 
-const SALES_GIFT_CARD_TYPES: SalesGiftCardProgramType[] = ['GIFT_CARD', 'EWALLET'];
+export interface LoyaltyActor {
+  tenantId: string;
+  companyId: string;
+  userId?: string;
+}
+
+const GIFT_CARD_TYPES: SalesGiftCardProgramType[] = ['GIFT_CARD', 'EWALLET'];
 
 function generateVoucherCode(prefix: string): string {
   const raw = randomBytes(6).toString('hex').toUpperCase();
   return `${prefix}-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
 }
 
+/**
+ * Gift Cards & eWallet programs (`loyalty.program` / `loyalty.card` in Odoo `loyalty`):
+ * shared independently across Sales, POS, and eCommerce.
+ */
 @Injectable()
 export class GiftCardsEwalletService {
   constructor(private readonly prisma: PrismaService) {}
@@ -87,10 +96,8 @@ export class GiftCardsEwalletService {
     };
   }
 
-  async list(actor: SalesActor, programType?: SalesGiftCardProgramType): Promise<GiftCardProgramDto[]> {
-    const types = programType && SALES_GIFT_CARD_TYPES.includes(programType)
-      ? [programType]
-      : SALES_GIFT_CARD_TYPES;
+  async list(actor: LoyaltyActor, programType?: SalesGiftCardProgramType): Promise<GiftCardProgramDto[]> {
+    const types = programType && GIFT_CARD_TYPES.includes(programType) ? [programType] : GIFT_CARD_TYPES;
 
     const programs = await this.prisma.loyaltyProgram.findMany({
       where: {
@@ -111,13 +118,13 @@ export class GiftCardsEwalletService {
     return Promise.all(programs.map((p) => this.hydrateProgram(p, false)));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<GiftCardProgramDto> {
+  async getById(actor: LoyaltyActor, id: string): Promise<GiftCardProgramDto> {
     const program = await this.prisma.loyaltyProgram.findFirst({
       where: {
         id,
         tenantId: actor.tenantId,
         companyId: actor.companyId,
-        programType: { in: SALES_GIFT_CARD_TYPES },
+        programType: { in: GIFT_CARD_TYPES },
       },
       include: {
         company: { select: { name: true } },
@@ -135,7 +142,7 @@ export class GiftCardsEwalletService {
     return this.hydrateProgram(program, true);
   }
 
-  async create(actor: SalesActor, dto: CreateGiftCardProgramInput): Promise<GiftCardProgramDto> {
+  async create(actor: LoyaltyActor, dto: CreateGiftCardProgramInput): Promise<GiftCardProgramDto> {
     const name = dto.name?.trim();
     if (!name) throw new BadRequestException('Program name is required');
     const programType: SalesGiftCardProgramType = dto.programType === 'EWALLET' ? 'EWALLET' : 'GIFT_CARD';
@@ -170,13 +177,13 @@ export class GiftCardsEwalletService {
     return this.getById({ ...actor, companyId }, created.id);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdateGiftCardProgramInput): Promise<GiftCardProgramDto> {
+  async update(actor: LoyaltyActor, id: string, dto: UpdateGiftCardProgramInput): Promise<GiftCardProgramDto> {
     const existing = await this.prisma.loyaltyProgram.findFirst({
       where: {
         id,
         tenantId: actor.tenantId,
         companyId: actor.companyId,
-        programType: { in: SALES_GIFT_CARD_TYPES },
+        programType: { in: GIFT_CARD_TYPES },
       },
     });
     if (!existing) throw new NotFoundException('Gift Card / eWallet program not found');
@@ -206,13 +213,13 @@ export class GiftCardsEwalletService {
     return this.getById(actor, id);
   }
 
-  async delete(actor: SalesActor, id: string) {
+  async delete(actor: LoyaltyActor, id: string) {
     const existing = await this.prisma.loyaltyProgram.findFirst({
       where: {
         id,
         tenantId: actor.tenantId,
         companyId: actor.companyId,
-        programType: { in: SALES_GIFT_CARD_TYPES },
+        programType: { in: GIFT_CARD_TYPES },
       },
     });
     if (!existing) throw new NotFoundException('Gift Card / eWallet program not found');
@@ -222,7 +229,7 @@ export class GiftCardsEwalletService {
   }
 
   async generateCards(
-    actor: SalesActor,
+    actor: LoyaltyActor,
     programId: string,
     dto: GenerateLoyaltyCardsInput,
   ): Promise<LoyaltyCardDto[]> {
@@ -231,7 +238,7 @@ export class GiftCardsEwalletService {
         id: programId,
         tenantId: actor.tenantId,
         companyId: actor.companyId,
-        programType: { in: SALES_GIFT_CARD_TYPES },
+        programType: { in: GIFT_CARD_TYPES },
       },
     });
     if (!program) throw new NotFoundException('Gift Card / eWallet program not found');
@@ -303,7 +310,7 @@ export class GiftCardsEwalletService {
     return cards.map((c) => this.toCardDto(c));
   }
 
-  async getCard(actor: SalesActor, cardId: string): Promise<LoyaltyCardDto> {
+  async getCard(actor: LoyaltyActor, cardId: string): Promise<LoyaltyCardDto> {
     const card = await this.prisma.loyaltyCard.findFirst({
       where: {
         id: cardId,
@@ -323,7 +330,7 @@ export class GiftCardsEwalletService {
     return this.toCardDto(card);
   }
 
-  async adjustCard(actor: SalesActor, cardId: string, dto: AdjustLoyaltyCardInput): Promise<LoyaltyCardDto> {
+  async adjustCard(actor: LoyaltyActor, cardId: string, dto: AdjustLoyaltyCardInput): Promise<LoyaltyCardDto> {
     const existing = await this.prisma.loyaltyCard.findFirst({
       where: { id: cardId, tenantId: actor.tenantId, companyId: actor.companyId },
     });
@@ -372,7 +379,7 @@ export class GiftCardsEwalletService {
     return this.getCard(actor, cardId);
   }
 
-  async deleteCard(actor: SalesActor, cardId: string) {
+  async deleteCard(actor: LoyaltyActor, cardId: string) {
     const existing = await this.prisma.loyaltyCard.findFirst({
       where: { id: cardId, tenantId: actor.tenantId, companyId: actor.companyId },
     });

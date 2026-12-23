@@ -11,6 +11,10 @@ import { TaxesModule } from './core/taxes/taxes.module';
 import { CommercialModule } from './core/commercial/commercial.module';
 import { PaymentTermsModule } from './core/payment-terms/payment-terms.module';
 import { CollaborationModule } from './core/collaboration/collaboration.module';
+import { PaymentModule } from './core/payment/payment.module';
+import { DeliveryModule } from './core/delivery/delivery.module';
+import { LoyaltyModule } from './core/loyalty/loyalty.module';
+import { SubscriptionsModule } from './core/subscriptions/subscriptions.module';
 import { RolesModule } from './core/roles/roles.module';
 import { BootstrapModule } from './core/bootstrap/bootstrap.module';
 import { ModulesModule } from './core/modules/modules.module';
@@ -58,6 +62,10 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     CommercialModule,
     PaymentTermsModule,
     CollaborationModule,
+    PaymentModule,
+    DeliveryModule,
+    LoyaltyModule,
+    SubscriptionsModule,
     RolesModule,
     BootstrapModule,
     ModulesModule,

@@ -7,7 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
+import type { ModuleActor } from '../../core/modules/module-active.guard';
 import type {
   CreateProductTagInput,
   ProductTagDto,
@@ -25,6 +25,9 @@ function uniqueIds(values?: string[] | null): string[] {
   return Array.from(new Set(values.filter(Boolean)));
 }
 
+/**
+ * Product Tags (`product.tag`): lives in Products so Sales, Purchase, POS, and Inventory share it independently.
+ */
 @Injectable()
 export class ProductTagsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -65,7 +68,7 @@ export class ProductTagsService {
 
   private async assertProductRefsOwned(
     tx: Prisma.TransactionClient,
-    actor: SalesActor,
+    actor: Pick<ModuleActor, 'tenantId'>,
     templateIds: string[],
     productIds: string[],
   ) {
@@ -89,7 +92,7 @@ export class ProductTagsService {
     }
   }
 
-  async list(actor: SalesActor): Promise<ProductTagDto[]> {
+  async list(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>): Promise<ProductTagDto[]> {
     const rows = await this.prisma.productTag.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -101,7 +104,7 @@ export class ProductTagsService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<ProductTagDto> {
+  async getById(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string): Promise<ProductTagDto> {
     const tag = await this.prisma.productTag.findFirst({
       where: {
         id,
@@ -114,7 +117,7 @@ export class ProductTagsService {
     return this.toDto(tag);
   }
 
-  async create(actor: SalesActor, dto: CreateProductTagInput): Promise<ProductTagDto> {
+  async create(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, dto: CreateProductTagInput): Promise<ProductTagDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Tag name is required');
     const templateIds = uniqueIds(dto.productTemplateIds);
@@ -142,7 +145,7 @@ export class ProductTagsService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdateProductTagInput): Promise<ProductTagDto> {
+  async update(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string, dto: UpdateProductTagInput): Promise<ProductTagDto> {
     const existing = await this.prisma.productTag.findFirst({
       where: {
         id,
@@ -188,7 +191,7 @@ export class ProductTagsService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ success: boolean; id: string }> {
+  async delete(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string): Promise<{ success: boolean; id: string }> {
     const existing = await this.prisma.productTag.findFirst({
       where: {
         id,

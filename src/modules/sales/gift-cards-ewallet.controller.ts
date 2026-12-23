@@ -19,13 +19,13 @@ import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesGiftCardProgramType } from '@nusa-erp/core-manifest';
 import type { SalesActor } from './quotation-templates.service';
-import { GiftCardsEwalletService } from './gift-cards-ewallet.service';
+import { GiftCardsEwalletService } from '../../core/loyalty/gift-cards-ewallet.service';
 import {
   AdjustLoyaltyCardDto,
   CreateGiftCardProgramDto,
   GenerateLoyaltyCardsDto,
   UpdateGiftCardProgramDto,
-} from './dto/sales.dto';
+} from '../../core/loyalty/dto/loyalty-cards.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;

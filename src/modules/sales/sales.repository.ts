@@ -7,7 +7,6 @@ import { SALES_SORT } from './sales-sort';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { OrderFulfilmentService, SalesLineQuantities } from '../../core/events/order-fulfilment.service';
 import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
-import { programDateIso } from '../../common/loyalty-program-days';
 import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import {
   SalesOrderListItemDto,
@@ -812,39 +811,6 @@ export class SalesRepository {
     return parts.length ? Prisma.join(parts, ' ') : Prisma.empty;
   }
 
-  async findLoyaltyPrograms(
-    tenantId: string,
-    companyId: string,
-    query?: { search?: string; programType?: any; isActive?: boolean },
-  ) {
-    const where: Prisma.LoyaltyProgramWhereInput = {
-      tenantId,
-      companyId,
-    };
-    if (query?.isActive !== undefined) {
-      where.isActive = query.isActive;
-    }
-    if (query?.programType) {
-      where.programType = query.programType;
-    }
-    if (query?.search) {
-      where.OR = [
-        { name: { contains: query.search, mode: 'insensitive' } },
-        { promoCode: { contains: query.search, mode: 'insensitive' } },
-      ];
-    }
-    const programs = await this.prisma.loyaltyProgram.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-    });
-    return programs.map((p) => ({
-      ...p,
-      rewardValue: Number(p.rewardValue),
-      minPurchase: Number(p.minPurchase),
-      startDate: programDateIso(p.startDate),
-      endDate: programDateIso(p.endDate),
-    }));
-  }
 }
 
 function untaxedSum(sum: { totalAmount: Prisma.Decimal | null; taxTotal: Prisma.Decimal | null }): string {

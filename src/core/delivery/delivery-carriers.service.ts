@@ -5,9 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../core/prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
 import type {
   CreateDeliveryCarrierInput,
   DeliveryCarrierDto,
@@ -17,6 +16,12 @@ import type {
   DeliveryType,
   UpdateDeliveryCarrierInput,
 } from '@nusa-erp/core-manifest';
+
+export interface DeliveryActor {
+  tenantId: string;
+  companyId: string;
+  userId?: string;
+}
 
 const CARRIER_INCLUDE = {
   company: { select: { name: true } },
@@ -44,6 +49,9 @@ function uniqueIds(values?: string[] | null): string[] {
   return Array.from(new Set(values.filter(Boolean)));
 }
 
+/**
+ * Shipping & Delivery Carriers (`delivery.carrier` in Odoo `delivery`): shared independently across Sales and Inventory.
+ */
 @Injectable()
 export class DeliveryCarriersService {
   constructor(private readonly prisma: PrismaService) {}
@@ -114,7 +122,7 @@ export class DeliveryCarriersService {
 
   private async assertProductOwned(
     tx: Prisma.TransactionClient,
-    actor: SalesActor,
+    actor: DeliveryActor,
     productId: string,
     targetCompanyId: string | null,
   ) {
@@ -158,7 +166,7 @@ export class DeliveryCarriersService {
     }
   }
 
-  async list(actor: SalesActor): Promise<DeliveryCarrierDto[]> {
+  async list(actor: DeliveryActor): Promise<DeliveryCarrierDto[]> {
     const rows = await this.prisma.deliveryCarrier.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -176,7 +184,7 @@ export class DeliveryCarriersService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<DeliveryCarrierDto> {
+  async getById(actor: DeliveryActor, id: string): Promise<DeliveryCarrierDto> {
     const carrier = await this.prisma.deliveryCarrier.findFirst({
       where: {
         id,
@@ -191,7 +199,7 @@ export class DeliveryCarriersService {
     return this.toDto(carrier);
   }
 
-  async create(actor: SalesActor, dto: CreateDeliveryCarrierInput): Promise<DeliveryCarrierDto> {
+  async create(actor: DeliveryActor, dto: CreateDeliveryCarrierInput): Promise<DeliveryCarrierDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Delivery method name is required');
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
@@ -255,7 +263,7 @@ export class DeliveryCarriersService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdateDeliveryCarrierInput): Promise<DeliveryCarrierDto> {
+  async update(actor: DeliveryActor, id: string, dto: UpdateDeliveryCarrierInput): Promise<DeliveryCarrierDto> {
     const existing = await this.prisma.deliveryCarrier.findFirst({
       where: {
         id,
@@ -352,7 +360,7 @@ export class DeliveryCarriersService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ success: boolean; id: string }> {
+  async delete(actor: DeliveryActor, id: string): Promise<{ success: boolean; id: string }> {
     const existing = await this.prisma.deliveryCarrier.findFirst({
       where: {
         id,

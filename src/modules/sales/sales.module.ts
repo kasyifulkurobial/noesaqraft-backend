@@ -5,6 +5,11 @@ import { Module } from '@nestjs/common';
 import { SalesController } from './sales.controller';
 import { SalesService } from './sales.service';
 import { SalesRepository } from './sales.repository';
+import { CollaborationModule } from '../../core/collaboration/collaboration.module';
+import { PaymentModule } from '../../core/payment/payment.module';
+import { DeliveryModule } from '../../core/delivery/delivery.module';
+import { LoyaltyModule } from '../../core/loyalty/loyalty.module';
+import { SubscriptionsModule } from '../../core/subscriptions/subscriptions.module';
 import { PrismaModule } from '../../core/prisma/prisma.module';
 import { AuditModule } from '../../core/audit/audit.module';
 import { ContactsModule } from '../contacts/contacts.module';
@@ -16,25 +21,16 @@ import { MailService } from '../../common/mail/mail.service.js';
 import { QuotationTemplatesController } from './quotation-templates.controller';
 import { QuotationTemplatesService } from './quotation-templates.service';
 import { DeliveryCarriersController } from './delivery-carriers.controller';
-import { DeliveryCarriersService } from './delivery-carriers.service';
 import { ProductTagsController } from './product-tags.controller';
-import { ProductTagsService } from './product-tags.service';
 import { ComboChoicesController } from './combo-choices.controller';
-import { ComboChoicesService } from './combo-choices.service';
 import { HeadersFootersController } from './headers-footers.controller';
 import { HeadersFootersService } from './headers-footers.service';
 import { PaymentProvidersController } from './payment-providers.controller';
-import { PaymentProvidersService } from './payment-providers.service';
 import { PaymentMethodsController } from './payment-methods.controller';
-import { PaymentMethodsService } from './payment-methods.service';
 import { MailTemplatesController } from './mail-templates.controller';
-import { MailTemplatesService } from './mail-templates.service';
 import { SubscriptionsController } from './subscriptions.controller';
-import { SubscriptionsService } from './subscriptions.service';
-import { LoyaltyProgramsService } from './loyalty-programs.service';
 import { SalesRewardsService } from './sales-rewards.service';
 import { GiftCardsEwalletController } from './gift-cards-ewallet.controller';
-import { GiftCardsEwalletService } from './gift-cards-ewallet.service';
 import { CommissionsController } from './commissions.controller';
 import { CommissionsService } from './commissions.service';
 
@@ -42,6 +38,11 @@ import { CommissionsService } from './commissions.service';
   imports: [
     CompaniesModule,
     TaxesModule,
+    CollaborationModule,
+    PaymentModule,
+    DeliveryModule,
+    LoyaltyModule,
+    SubscriptionsModule,
     PrismaModule,
     AuditModule,
     ContactsModule,
@@ -69,17 +70,8 @@ import { CommissionsService } from './commissions.service';
     PdfService,
     MailService,
     QuotationTemplatesService,
-    DeliveryCarriersService,
-    ProductTagsService,
-    ComboChoicesService,
     HeadersFootersService,
-    PaymentProvidersService,
-    PaymentMethodsService,
-    MailTemplatesService,
-    SubscriptionsService,
-    LoyaltyProgramsService,
     SalesRewardsService,
-    GiftCardsEwalletService,
     CommissionsService,
   ],
   exports: [
@@ -87,15 +79,7 @@ import { CommissionsService } from './commissions.service';
     SalesRepository,
     MailService,
     QuotationTemplatesService,
-    DeliveryCarriersService,
-    ProductTagsService,
-    ComboChoicesService,
     HeadersFootersService,
-    PaymentProvidersService,
-    PaymentMethodsService,
-    MailTemplatesService,
-    SubscriptionsService,
-    GiftCardsEwalletService,
     CommissionsService,
   ],
 })

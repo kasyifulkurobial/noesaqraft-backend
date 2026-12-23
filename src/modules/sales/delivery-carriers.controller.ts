@@ -17,11 +17,11 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { DeliveryCarriersService } from './delivery-carriers.service';
+import { DeliveryCarriersService } from '../../core/delivery/delivery-carriers.service';
 import {
   CreateDeliveryCarrierDto,
   UpdateDeliveryCarrierDto,
-} from './dto/sales.dto';
+} from '../../core/delivery/dto/delivery.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;

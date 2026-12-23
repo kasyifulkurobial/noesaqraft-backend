@@ -5,15 +5,20 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../core/prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
 import type {
   CreatePaymentProviderInput,
   PaymentProviderDto,
   PaymentProviderState,
   UpdatePaymentProviderInput,
 } from '@nusa-erp/core-manifest';
+
+export interface PaymentActor {
+  tenantId: string;
+  companyId: string;
+  userId?: string;
+}
 
 const PROVIDER_INCLUDE = {
   company: { select: { name: true } },
@@ -66,6 +71,9 @@ function sanitizeCredentials(raw?: Record<string, unknown> | null): Record<strin
   return result;
 }
 
+/**
+ * Online Payment Providers (`payment.provider` in Odoo `payment`): shared across Sales, Invoicing, Subscriptions, and POS.
+ */
 @Injectable()
 export class PaymentProvidersService {
   constructor(private readonly prisma: PrismaService) {}
@@ -140,7 +148,7 @@ export class PaymentProvidersService {
     if (clash) throw new ConflictException(`Payment provider "${name}" already exists`);
   }
 
-  async list(actor: SalesActor): Promise<PaymentProviderDto[]> {
+  async list(actor: PaymentActor): Promise<PaymentProviderDto[]> {
     const rows = await this.prisma.paymentProvider.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -152,7 +160,7 @@ export class PaymentProvidersService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<PaymentProviderDto> {
+  async getById(actor: PaymentActor, id: string): Promise<PaymentProviderDto> {
     const provider = await this.prisma.paymentProvider.findFirst({
       where: {
         id,
@@ -165,7 +173,7 @@ export class PaymentProvidersService {
     return this.toDto(provider);
   }
 
-  async create(actor: SalesActor, dto: CreatePaymentProviderInput): Promise<PaymentProviderDto> {
+  async create(actor: PaymentActor, dto: CreatePaymentProviderInput): Promise<PaymentProviderDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Provider name is required');
     const code = (dto.code?.trim() || 'custom').toLowerCase();
@@ -209,7 +217,7 @@ export class PaymentProvidersService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdatePaymentProviderInput): Promise<PaymentProviderDto> {
+  async update(actor: PaymentActor, id: string, dto: UpdatePaymentProviderInput): Promise<PaymentProviderDto> {
     const existing = await this.prisma.paymentProvider.findFirst({
       where: {
         id,
@@ -272,7 +280,7 @@ export class PaymentProvidersService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ deleted: true; id: string }> {
+  async delete(actor: PaymentActor, id: string): Promise<{ deleted: true; id: string }> {
     const existing = await this.prisma.paymentProvider.findFirst({
       where: {
         id,

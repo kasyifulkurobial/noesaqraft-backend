@@ -1941,43 +1941,6 @@ export class SalesService {
     return this.salesRepository.getReportingBreakdown(tenantId, companyId, query);
   }
 
-  async findLoyaltyPrograms(
-    tenantId: string,
-    companyId: string,
-    query?: { search?: string; programType?: any; isActive?: boolean },
-  ) {
-    await this.assertModuleActive(tenantId);
-    return this.salesRepository.findLoyaltyPrograms(tenantId, companyId, query);
-  }
-
-  async deleteLoyaltyProgram(tenantId: string, companyId: string, userId: string, id: string) {
-    await this.assertModuleActive(tenantId);
-    const program = await this.prisma.loyaltyProgram.findFirst({ where: { id, tenantId, companyId } });
-    if (!program) throw new NotFoundException('Loyalty program not found');
-    // A program that discounted sales is part of their history (which promotion, how often a voucher was used): it is deactivated, not erased
-    const [used, onOrders] = await Promise.all([
-      this.prisma.posOrder.count({ where: { tenantId, companyId, loyaltyProgramId: id } }),
-      this.prisma.salesOrder.count({ where: { tenantId, companyId, lines: { some: { loyaltyProgramId: id } } } }),
-    ]);
-    if (used + onOrders > 0) {
-      const where = [used > 0 ? `${used} POS order${used === 1 ? '' : 's'}` : '', onOrders > 0 ? `${onOrders} sales document${onOrders === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-      throw new BadRequestException(`This program was used on ${where}. Deactivate it instead of deleting it, to keep their history`);
-    }
-    await this.prisma.$transaction(async (tx) => {
-      await tx.loyaltyProgram.deleteMany({ where: { id, tenantId, companyId } });
-      await this.auditService.logIn(tx, {
-        tenantId,
-        companyId,
-        userId,
-        action: 'sales.loyalty_program.deleted',
-        entity: 'LoyaltyProgram',
-        entityId: id,
-        payload: { name: program.name, programType: program.programType, promoCode: program.promoCode ?? null },
-      });
-    });
-    return { deleted: true };
-  }
-
   async getProductSalesStats(
     tenantId: string,
     companyId: string,

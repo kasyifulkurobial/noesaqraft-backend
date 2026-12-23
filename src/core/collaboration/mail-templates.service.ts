@@ -1,14 +1,23 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../core/prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
 import type {
   CreateMailTemplateInput,
   MailTemplateDto,
   UpdateMailTemplateInput,
 } from '@nusa-erp/core-manifest';
 
+export interface MailTemplateActor {
+  tenantId: string;
+  companyId: string;
+  userId?: string;
+}
+
+/**
+ * Shared email templates (`mail.template` in Odoo `mail` module): independent of Sales so Invoicing, Products,
+ * CRM, and Sales all share a single template store.
+ */
 @Injectable()
 export class MailTemplatesService {
   constructor(private readonly prisma: PrismaService) {}
@@ -41,7 +50,7 @@ export class MailTemplatesService {
     if (clash) throw new ConflictException(`Email template "${name}" already exists`);
   }
 
-  async list(actor: SalesActor, model?: string): Promise<MailTemplateDto[]> {
+  async list(actor: MailTemplateActor, model?: string): Promise<MailTemplateDto[]> {
     const rows = await this.prisma.mailTemplate.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -54,7 +63,7 @@ export class MailTemplatesService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<MailTemplateDto> {
+  async getById(actor: MailTemplateActor, id: string): Promise<MailTemplateDto> {
     const row = await this.prisma.mailTemplate.findFirst({
       where: {
         id,
@@ -67,7 +76,7 @@ export class MailTemplatesService {
     return this.toDto(row);
   }
 
-  async create(actor: SalesActor, dto: CreateMailTemplateInput): Promise<MailTemplateDto> {
+  async create(actor: MailTemplateActor, dto: CreateMailTemplateInput): Promise<MailTemplateDto> {
     const name = dto.name?.trim();
     const subject = dto.subject?.trim();
     const body = dto.body?.trim();
@@ -94,7 +103,7 @@ export class MailTemplatesService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdateMailTemplateInput): Promise<MailTemplateDto> {
+  async update(actor: MailTemplateActor, id: string, dto: UpdateMailTemplateInput): Promise<MailTemplateDto> {
     await this.getById(actor, id);
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.name !== undefined) {
@@ -118,7 +127,7 @@ export class MailTemplatesService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ deleted: true; id: string }> {
+  async delete(actor: MailTemplateActor, id: string): Promise<{ deleted: true; id: string }> {
     await this.getById(actor, id);
     await this.prisma.mailTemplate.delete({ where: { id } });
     return { deleted: true, id };

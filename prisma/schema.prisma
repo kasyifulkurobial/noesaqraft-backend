@@ -4287,7 +4287,7 @@ model MailTemplate {
   productTemplates   ProductTemplate[]   @relation("TemplateInvoiceMailTemplate")
 
   @@index([tenantId, companyId, model, isActive])
-  @@map("mod_sales_mail_templates")
+  @@map("mod_core_mail_templates")
 }
 
 model QuotationTemplateLine {
@@ -4372,7 +4372,7 @@ model DeliveryCarrier {
   excludedTags DeliveryCarrierExcludedTag[]
 
   @@index([tenantId, companyId, isActive])
-  @@map("mod_sales_delivery_carriers")
+  @@map("mod_core_delivery_carriers")
 }
 
 model DeliveryPriceRule {
@@ -4391,7 +4391,7 @@ model DeliveryPriceRule {
   carrier DeliveryCarrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
 
   @@index([carrierId, sequence])
-  @@map("mod_sales_delivery_price_rules")
+  @@map("mod_core_delivery_price_rules")
 }
 
 model ProductTag {
@@ -4446,7 +4446,7 @@ model DeliveryCarrierMustHaveTag {
   tag     ProductTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([carrierId, tagId])
-  @@map("mod_sales_carrier_must_tags")
+  @@map("mod_core_carrier_must_tags")
 }
 
 model DeliveryCarrierExcludedTag {
@@ -4457,7 +4457,7 @@ model DeliveryCarrierExcludedTag {
   tag     ProductTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([carrierId, tagId])
-  @@map("mod_sales_carrier_excl_tags")
+  @@map("mod_core_carrier_excl_tags")
 }
 
 model ProductCombo {
@@ -4557,7 +4557,7 @@ model PaymentProvider {
   methodLinks PaymentProviderMethodLink[]
 
   @@index([tenantId, companyId, state])
-  @@map("mod_sales_payment_providers")
+  @@map("mod_core_payment_providers")
 }
 
 model PaymentMethod {
@@ -4583,7 +4583,7 @@ model PaymentMethod {
   providerLinks PaymentProviderMethodLink[]
 
   @@index([tenantId, isActive, sequence])
-  @@map("mod_sales_payment_methods")
+  @@map("mod_core_payment_methods")
 }
 
 model PaymentProviderMethodLink {
@@ -4594,7 +4594,7 @@ model PaymentProviderMethodLink {
   method   PaymentMethod   @relation(fields: [methodId], references: [id], onDelete: Cascade)
 
   @@id([providerId, methodId])
-  @@map("mod_sales_provider_methods")
+  @@map("mod_core_provider_methods")
 }
 
 // -------------------------------------------------------------
@@ -4742,6 +4742,11 @@ model LoyaltyProgram {
   /// How often the code may be used in total / per customer (null = unlimited); cancelled sales do not count
   usageLimit        Int?
   perCustomerLimit  Int?
+  limitUsage        Boolean            @default(false)
+  currencyCode      String             @default("IDR") @db.VarChar(10)
+  pricelistIds      String[]           @default([])
+  availableOnSales  Boolean            @default(true)
+  availableOnPos    Boolean            @default(true)
   /// LOYALTY_CARD: Rupiah that earn one point, and the Rupiah one point is worth when redeemed
   spendPerPoint     Decimal            @default(10000) @db.Decimal(15, 2)
   pointValue        Decimal            @default(1000) @db.Decimal(15, 2)
@@ -4760,10 +4765,64 @@ model LoyaltyProgram {
   posOrders       PosOrder[]
   salesOrderLines SalesOrderLine[]
   cards           LoyaltyCard[]
+  rules           LoyaltyRule[]
+  rewards         LoyaltyReward[]
 
   @@index([tenantId, companyId, isActive])
   @@index([tenantId, promoCode])
   @@map("mod_loyalty_programs")
+}
+
+model LoyaltyRule {
+  id                   String   @id @default(uuid())
+  tenantId             String
+  companyId            String
+  programId            String
+  sequence             Int      @default(10)
+  code                 String?  @db.VarChar(50)
+  minimumQty           Int      @default(1)
+  minimumAmount        Decimal  @default(0.00) @db.Decimal(15, 2)
+  minimumAmountTaxMode String   @default("tax_excluded") @db.VarChar(20)
+  productIds           String[] @default([])
+  categoryIds          String[] @default([])
+  productTagId         String?
+  rewardPointAmount    Decimal  @default(1.00) @db.Decimal(15, 2)
+  rewardPointMode      String   @default("order") @db.VarChar(20)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  program LoyaltyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+
+  @@index([programId, sequence])
+  @@map("mod_loyalty_rules")
+}
+
+model LoyaltyReward {
+  id                         String   @id @default(uuid())
+  tenantId                   String
+  companyId                  String
+  programId                  String
+  sequence                   Int      @default(10)
+  rewardType                 String   @default("discount") @db.VarChar(20)
+  discount                   Decimal  @default(0.00) @db.Decimal(15, 2)
+  discountMode               String   @default("percent") @db.VarChar(20)
+  discountApplicability      String   @default("order") @db.VarChar(20)
+  discountMaxAmount          Decimal  @default(0.00) @db.Decimal(15, 2)
+  discountProductIds         String[] @default([])
+  discountProductCategoryIds String[] @default([])
+  discountProductTagId       String?
+  rewardProductId            String?
+  rewardProductQty           Int      @default(1)
+  rewardProductTagId         String?
+  description                String?  @db.VarChar(255)
+  requiredPoints             Decimal  @default(1.00) @db.Decimal(15, 2)
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  program LoyaltyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+
+  @@index([programId, sequence])
+  @@map("mod_loyalty_rewards")
 }
 
 model LoyaltyCard {

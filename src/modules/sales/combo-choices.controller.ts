@@ -17,8 +17,8 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { ComboChoicesService } from './combo-choices.service';
-import { CreateProductComboDto, UpdateProductComboDto } from './dto/sales.dto';
+import { ProductCombosService } from '../products/product-combos.service';
+import { CreateProductComboDto, UpdateProductComboDto } from '../products/dto/product-extras.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;
@@ -31,7 +31,7 @@ export const ComboChoicesActiveGuard = ModuleActiveGuard('sales', 'Sales');
 @Controller('sales/combo-choices')
 @UseGuards(AuthGuard, PermissionsGuard, ComboChoicesActiveGuard)
 export class ComboChoicesController {
-  constructor(private readonly service: ComboChoicesService) {}
+  constructor(private readonly service: ProductCombosService) {}
 
   @Get()
   @RequirePermissions('sales.read')

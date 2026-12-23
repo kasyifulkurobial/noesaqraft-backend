@@ -6,10 +6,10 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../core/prisma/prisma.service';
-import { AuditService } from '../../core/audit/audit.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import { OrderInvoicingService } from '../invoicing/order-invoicing.service';
+import { OrderInvoicingService } from '../../modules/invoicing/order-invoicing.service';
 import { DEFAULT_CLOSE_REASONS, DEFAULT_SUBSCRIPTION_PLANS } from '../../common/subscription-defaults';
 import {
   calculateMrr,

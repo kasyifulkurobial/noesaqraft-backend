@@ -145,6 +145,7 @@ export class SalesRewardsService {
     if ((program.programType !== 'PROMOTION' && program.programType !== 'COUPON') || (program.rewardType !== 'PERCENT' && program.rewardType !== 'FIXED')) {
       return 'This program type can only be used at the Point of Sale';
     }
+    if (!program.availableOnSales) return `The program "${program.name}" is not enabled for Sales`;
     if (!program.isActive) return `The program "${program.name}" is not active`;
     if (facts.isSubscription) return 'Promotions cannot be applied to a subscription order';
     const dayProblem = programDayProblem(program, facts.day);

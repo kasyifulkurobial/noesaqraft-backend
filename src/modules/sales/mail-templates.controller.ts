@@ -18,8 +18,8 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { MailTemplatesService } from './mail-templates.service';
-import { CreateMailTemplateDto, UpdateMailTemplateDto } from './dto/sales.dto';
+import { MailTemplatesService } from '../../core/collaboration/mail-templates.service';
+import { CreateMailTemplateDto, UpdateMailTemplateDto } from '../../core/collaboration/dto/mail-template.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;

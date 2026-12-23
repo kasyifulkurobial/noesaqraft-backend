@@ -17,8 +17,8 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { ModuleActiveGuard } from '../../core/modules/module-active.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
 import type { SalesActor } from './quotation-templates.service';
-import { ProductTagsService } from './product-tags.service';
-import { CreateProductTagDto, UpdateProductTagDto } from './dto/sales.dto';
+import { ProductTagsService } from '../products/product-tags.service';
+import { CreateProductTagDto, UpdateProductTagDto } from '../products/dto/product-extras.dto';
 
 function toActor(user: any): SalesActor {
   const companyId = user?.activeCompanyId || user?.companyId;

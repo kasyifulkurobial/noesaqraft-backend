@@ -12,7 +12,7 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { TenantContext } from '@nusa-erp/core-manifest';
-import { SubscriptionsService } from './subscriptions.service';
+import { SubscriptionsService } from '../../core/subscriptions/subscriptions.service';
 import {
   CreateSubscriptionPlanDto,
   UpdateSubscriptionPlanDto,

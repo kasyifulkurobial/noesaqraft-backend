@@ -7,7 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
-import type { SalesActor } from './quotation-templates.service';
+import type { ModuleActor } from '../../core/modules/module-active.guard';
 import type {
   CreateProductComboInput,
   ProductComboDto,
@@ -24,8 +24,11 @@ const COMBO_INCLUDE = {
   },
 };
 
+/**
+ * Product Combo Choices (`product.combo`): lives in Products so Sales and POS share combo options independently.
+ */
 @Injectable()
-export class ComboChoicesService {
+export class ProductCombosService {
   constructor(private readonly prisma: PrismaService) {}
 
   private toDto(c: any): ProductComboDto {
@@ -104,7 +107,7 @@ export class ComboChoicesService {
     if (clash) throw new ConflictException(`Combo choice "${name}" already exists`);
   }
 
-  async list(actor: SalesActor): Promise<ProductComboDto[]> {
+  async list(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>): Promise<ProductComboDto[]> {
     const rows = await this.prisma.productCombo.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -116,7 +119,7 @@ export class ComboChoicesService {
     return rows.map((r) => this.toDto(r));
   }
 
-  async getById(actor: SalesActor, id: string): Promise<ProductComboDto> {
+  async getById(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string): Promise<ProductComboDto> {
     const combo = await this.prisma.productCombo.findFirst({
       where: {
         id,
@@ -129,7 +132,7 @@ export class ComboChoicesService {
     return this.toDto(combo);
   }
 
-  async create(actor: SalesActor, dto: CreateProductComboInput): Promise<ProductComboDto> {
+  async create(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, dto: CreateProductComboInput): Promise<ProductComboDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Combo choice name is required');
     this.assertItemsValid(dto.items);
@@ -163,7 +166,7 @@ export class ComboChoicesService {
     return this.toDto(created);
   }
 
-  async update(actor: SalesActor, id: string, dto: UpdateProductComboInput): Promise<ProductComboDto> {
+  async update(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string, dto: UpdateProductComboInput): Promise<ProductComboDto> {
     const existing = await this.prisma.productCombo.findFirst({
       where: {
         id,
@@ -215,7 +218,7 @@ export class ComboChoicesService {
     return this.toDto(updated);
   }
 
-  async delete(actor: SalesActor, id: string): Promise<{ success: boolean; id: string }> {
+  async delete(actor: Pick<ModuleActor, 'tenantId' | 'companyId'>, id: string): Promise<{ success: boolean; id: string }> {
     const existing = await this.prisma.productCombo.findFirst({
       where: {
         id,
