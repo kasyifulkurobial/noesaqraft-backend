@@ -90,6 +90,7 @@ export class ProductPriceListsService implements OnModuleInit {
         tenantId: q.tenantId,
         companyId: q.companyId,
         isActive: true,
+        currencyCode: 'IDR', // POS sells in Rupiah and there are no exchange rates
         OR: [{ registerId: null }, ...(q.registerId ? [{ registerId: q.registerId }] : [])],
         AND: [{ OR: [{ startDate: null }, { startDate: { lte: today } }] }, { OR: [{ endDate: null }, { endDate: { gte: today } }] }],
       },
@@ -422,12 +423,13 @@ export class ProductPriceListsService implements OnModuleInit {
     const items = await this.validateItems(actor, dto);
 
     const saved = await this.prisma.$transaction(async (tx) => {
+      // Lock before reading the version: two saves of the same version must not both pass
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pricelists:${actor.companyId}`}, 0))::text AS locked`;
       if (id) {
         const current = await tx.priceList.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });
         if (!current) throw new NotFoundException('Price list not found');
         if (dto.version !== undefined && dto.version !== current.version) throw new ConflictException('The price list was changed by another user. Reload and try again.');
       }
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pricelists:${actor.companyId}`}, 0))::text AS locked`;
       const name = dto.name.trim();
       const clash = await tx.priceList.findFirst({ where: { tenantId: actor.tenantId, companyId: actor.companyId, name: sameName(name), ...(id ? { id: { not: id } } : {}) }, select: { id: true } });
       if (clash) throw new ConflictException(`Price list "${name}" already exists`);

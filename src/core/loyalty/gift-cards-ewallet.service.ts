@@ -313,7 +313,9 @@ export class GiftCardsEwalletService {
     });
     if (!existing) throw new NotFoundException('Gift Card / eWallet program not found');
 
-    await this.prisma.loyaltyProgram.delete({ where: { id } });
+    // Deleting a program cascades to its cards: customer balances and their history
+    const { count } = await this.prisma.loyaltyProgram.deleteMany({ where: { id, cards: { none: {} } } });
+    if (!count) throw new BadRequestException('This program has cards. Deactivate it instead of deleting it, to keep balances and history');
     return { deleted: true, id };
   }
 
@@ -502,7 +504,8 @@ export class GiftCardsEwalletService {
       },
     });
     if (!existing) throw new NotFoundException('Gift card / eWallet not found');
-    await this.prisma.loyaltyCard.delete({ where: { id: cardId } });
+    const { count } = await this.prisma.loyaltyCard.deleteMany({ where: { id: cardId, points: { lte: 0 }, histories: { none: {} } } });
+    if (!count) throw new BadRequestException('This card has a balance or history. Deactivate it instead of deleting it');
     return { deleted: true, id: cardId };
   }
 }

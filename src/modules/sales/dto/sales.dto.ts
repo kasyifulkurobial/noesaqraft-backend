@@ -436,6 +436,34 @@ export class QuerySalesOrderDto {
   invoiceStatus?: 'NOTHING' | 'TO_INVOICE' | 'INVOICED' | 'UPSELLING';
 }
 
+export class PriceSalesLineDto {
+  @IsUUID('all', { message: 'Invalid product ID' })
+  productId: string;
+
+  @IsQuantity()
+  quantity: number;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid unit of measure ID' })
+  uomId?: string | null;
+}
+
+export class PriceSalesLinesDto {
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid price list ID' })
+  priceListId?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid date' })
+  date?: string;
+
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => PriceSalesLineDto)
+  lines: PriceSalesLineDto[];
+}
+
 export class CreateQuotationTemplateLineDto {
   @IsOptional()
   @IsWholeNumber('Sequence', { max: SALES_SEQUENCE_MAX })

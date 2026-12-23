@@ -13,6 +13,8 @@ import {
   ForbiddenException,
   Res,
   ParseUUIDPipe,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { TenantContext } from '@nusa-erp/core-manifest';
@@ -32,6 +34,7 @@ import {
   QueryAvailablePriceListsDto,
   ApplyPromoCodeDto,
   ApplyRewardDto,
+  PriceSalesLinesDto,
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -245,6 +248,13 @@ export class SalesController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.salesService.findById(user.tenantId, companyId, id);
+  }
+
+  @Post('price-lines')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('sales.read')
+  priceLines(@CurrentUser() user: TenantContext, @Body() dto: PriceSalesLinesDto) {
+    return this.salesService.priceLines(user.tenantId, this.getActiveCompanyId(user), dto);
   }
 
   @Post('orders')

@@ -8,13 +8,15 @@ export interface ModuleActor {
   tenantId: string;
   companyId: string;
   userId: string | null;
+  /** Absent only for internal actors (listeners), which no company check restricts */
+  isSystemAdmin?: boolean;
   can: (permission: string) => boolean;
 }
 
 export function moduleActor(user: AuthenticatedRequestUser): ModuleActor {
   if (!user?.activeCompanyId) throw new BadRequestException('No active company found in your session.');
   const permissions = new Set(user.permissions ?? []);
-  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null, can: (p) => permissions.has(p) };
+  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null, isSystemAdmin: user.roles?.includes('system-admin') ?? false, can: (p) => permissions.has(p) };
 }
 
 /**

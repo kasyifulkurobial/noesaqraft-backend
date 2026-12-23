@@ -811,14 +811,7 @@ export class ProductVariantsService {
             await tx.product.update({ where: { id: keep.id }, data: { variantKey: null, updatedById: actor.userId } });
           });
         }
-        for (const extra of extras) {
-          try {
-            await this.prisma.productVariantValue.deleteMany({ where: { productId: extra.id } });
-            await this.prisma.product.delete({ where: { id: extra.id } });
-          } catch {
-            await this.prisma.product.update({ where: { id: extra.id }, data: { isActive: false, updatedById: actor.userId } }).catch(() => {});
-          }
-        }
+        for (const extra of extras) await this.dropVariant(actor, extra.id);
       }
       return;
     }
@@ -921,17 +914,20 @@ export class ProductVariantsService {
 
     // Clean up or archive any previously keyed variants no longer in targetKeys
     for (const v of t.variants) {
-      if (v.variantKey !== null && !targetKeys.has(v.variantKey)) {
-        try {
-          await this.prisma.productVariantValue.deleteMany({ where: { productId: v.id } });
-          await this.prisma.product.delete({ where: { id: v.id } });
-        } catch {
-          await this.prisma.product.update({
-            where: { id: v.id },
-            data: { isActive: false, updatedById: actor.userId },
-          }).catch(() => {});
-        }
-      }
+      if (v.variantKey !== null && !targetKeys.has(v.variantKey)) await this.dropVariant(actor, v.id);
+    }
+  }
+
+  /** Deletes a variant nothing uses, through the same guard as deleting a product; a used one is archived and keeps its values */
+  private async dropVariant(actor: ModuleActor, productId: string): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await this.hooks.run('product.before-delete', tx, { tenantId: actor.tenantId, companyId: actor.companyId, productId });
+        await tx.productVariantValue.deleteMany({ where: { productId } });
+        await tx.product.delete({ where: { id: productId } });
+      });
+    } catch {
+      await this.prisma.product.update({ where: { id: productId }, data: { isActive: false, updatedById: actor.userId } }).catch(() => {});
     }
   }
 

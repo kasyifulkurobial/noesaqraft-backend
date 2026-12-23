@@ -1,3 +1,4 @@
+import { endOfLocalDay } from '../../common/date-range';
 import {
   Injectable,
   NotFoundException,
@@ -391,7 +392,7 @@ export class SubscriptionsService {
     const [activeOrders, churnedCount, pausedCount] = await Promise.all([
       this.prisma.salesOrder.findMany({
         where: { ...whereBase, subscriptionState: 'IN_PROGRESS' },
-        select: { recurringMonthly: true },
+        select: { recurringMonthly: true, currencyCode: true },
       }),
       this.prisma.salesOrder.count({
         where: { ...whereBase, subscriptionState: 'CLOSED' },
@@ -402,7 +403,8 @@ export class SubscriptionsService {
     ]);
 
     const activeCount = activeOrders.length;
-    const totalMrrNum = activeOrders.reduce((sum, o) => sum + Number(o.recurringMonthly || 0), 0);
+    // No exchange rates: only Rupiah contracts add up to MRR
+    const totalMrrNum = activeOrders.reduce((sum, o) => sum + (o.currencyCode === 'IDR' ? Number(o.recurringMonthly || 0) : 0), 0);
     const totalArrNum = totalMrrNum * 12;
 
     return {
@@ -570,7 +572,7 @@ export class SubscriptionsService {
     const renewal = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sub-renew:${order.id}`}, 0))::text AS locked`;
       const open = await tx.salesOrder.findFirst({
-        where: { tenantId, companyId, subscriptionParentId: order.id, status: { in: ['DRAFT', 'SENT'] } },
+        where: { tenantId, companyId, subscriptionParentId: order.id, status: { in: ['DRAFT', 'SENT', 'CONFIRMED'] } },
         select: { documentNumber: true },
       });
       if (open) throw new ConflictException(`A renewal quote already exists for this subscription (${open.documentNumber})`);
@@ -714,7 +716,7 @@ export class SubscriptionsService {
       throw new BadRequestException('Cannot generate recurring invoice for non-active subscriptions');
     }
 
-    if (!order.nextInvoiceDate || order.nextInvoiceDate > new Date()) {
+    if (!order.nextInvoiceDate || order.nextInvoiceDate > endOfLocalDay(new Date())) {
       throw new ConflictException(
         order.nextInvoiceDate
           ? `The current period is already invoiced: the next period starts on ${order.nextInvoiceDate.toISOString().slice(0, 10)}`
@@ -739,12 +741,17 @@ export class SubscriptionsService {
    * call is refused with a 409, a period is never billed twice and never skipped.
    */
   private async invoicePeriod(
-    order: { id: string; nextInvoiceDate: Date | null; subscriptionPlan: { billingPeriodValue: number; billingPeriodUnit: string } | null },
+    order: { id: string; nextInvoiceDate: Date | null; subscriptionStartDate: Date | null; subscriptionPlan: { billingPeriodValue: number; billingPeriodUnit: string } | null },
     actor: any,
   ) {
     const start = order.nextInvoiceDate!;
     const plan = order.subscriptionPlan;
-    const next = computeNextInvoiceDate(start, plan?.billingPeriodValue ?? 1, (plan?.billingPeriodUnit ?? 'MONTH') as BillingPeriodUnit);
+    const unit = (plan?.billingPeriodUnit ?? 'MONTH') as BillingPeriodUnit;
+    const next = computeNextInvoiceDate(start, plan?.billingPeriodValue ?? 1, unit);
+    // A contract of the 31st billed on 28 February goes back to the 31st: a date shortened by its month takes the day of the start
+    const anchor = order.subscriptionStartDate?.getUTCDate() ?? 0;
+    const lastDayOf = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    if (unit !== 'WEEK' && anchor > start.getUTCDate() && start.getUTCDate() === lastDayOf(start)) next.setUTCDate(Math.min(anchor, lastDayOf(next)));
     const result = await this.orderInvoicingService.recurringFromSalesOrder(actor, order.id, { start, next });
     return { result, nextInvoiceDate: next };
   }
@@ -754,7 +761,8 @@ export class SubscriptionsService {
    * with thousands of subscriptions never loads them all at once; a subscription that fails stays due and is reported as skipped.
    */
   async processDueSubscriptions(tenantId: string, companyId: string, actor: any): Promise<ProcessRecurringInvoicesResultDto> {
-    const now = new Date();
+    // Due means due today in Jakarta, also before 07:00 there (the UTC day has not changed yet)
+    const now = endOfLocalDay(new Date());
     const generatedInvoiceIds: string[] = [];
     let skippedCount = 0;
     let cursor: string | undefined;

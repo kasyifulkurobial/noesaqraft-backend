@@ -14,6 +14,7 @@ import {
   Min,
   Max,
   MaxLength,
+  IsISO8601,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { BARCODE_MAX, DAYS_MAX, DESCRIPTION_MAX, MEASURE_MAX, MONEY_MAX, PRODUCT_NAME_MAX, SKU_MAX } from '../product-limits';
@@ -26,6 +27,11 @@ const optionalNullableInt = ({ value }: { value: unknown }) => {
 };
 
 export class UpdateProductDto {
+  /** `updatedAt` of the product the form loaded: the save is refused when it changed meanwhile */
+  @IsOptional()
+  @IsISO8601()
+  updatedAt?: string;
+
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'Product name cannot be empty' })

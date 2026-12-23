@@ -324,7 +324,9 @@ export class LoyaltyProgramsService {
       throw new BadRequestException(`This program was used on ${where}. Deactivate it instead of deleting it, to keep their history`);
     }
     await this.prisma.$transaction(async (tx) => {
-      await tx.loyaltyProgram.deleteMany({ where: { id, tenantId, companyId } });
+      // Deleting a program cascades to its cards: customer balances and their history
+      const { count } = await tx.loyaltyProgram.deleteMany({ where: { id, tenantId, companyId, cards: { none: {} } } });
+      if (!count) throw new BadRequestException('This program has cards. Deactivate it instead of deleting it, to keep balances and history');
       await this.audit.logIn(tx, {
         tenantId,
         companyId,

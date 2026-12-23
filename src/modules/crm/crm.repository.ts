@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import type { CrmCustomerItemDto, PaginatedCrmCustomersResponse } from '@nusa-erp/core-manifest';
@@ -311,9 +311,10 @@ export class CrmRepository {
     });
   }
 
-  async updateRecord(id: string, data: Prisma.CrmRecordUpdateInput) {
-    return this.prisma.crmRecord.update({
-      where: { id },
+  /** Writes only over the version the caller checked: a change made meanwhile (won, lost, archived) is a 409, never overwritten */
+  async updateRecord(id: string, version: number, data: Prisma.CrmRecordUpdateInput, client: Prisma.TransactionClient | PrismaService = this.prisma) {
+    return client.crmRecord.update({
+      where: { id, version },
       data,
       include: {
         stage: { select: { id: true, name: true } },
@@ -327,6 +328,9 @@ export class CrmRepository {
           },
         },
       },
+    }).catch((err) => {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') throw new ConflictException('This record was changed by another user. Reload and try again');
+      throw err;
     });
   }
 

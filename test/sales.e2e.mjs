@@ -837,7 +837,7 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
       method: 'DELETE',
       headers: adminHeaders,
     });
-    assert.equal(delRes.status, 200);
+    assert.equal(delRes.status, 400, 'a program whose cards hold money is kept');
   });
 
   await t.test('22. Commissions plan lifecycle, adjustments & periodic report calculation', async () => {

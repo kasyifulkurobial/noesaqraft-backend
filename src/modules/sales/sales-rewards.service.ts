@@ -60,6 +60,9 @@ interface Actor {
 const isSold = (l: RewardBasisLine) => l.lineType === 'PRODUCT' && !l.isOptional;
 const untaxedOf = (lines: RewardBasisLine[]) => lines.filter(isSold).reduce((acc, l) => acc.add(lineUntaxed(l)), ZERO);
 
+/** The untaxed price of one unit of a line; a line of less than one unit counts as one */
+const unitNet = (l: RewardBasisLine) => lineUntaxed(l).div(Prisma.Decimal.max(new Prisma.Decimal(l.quantity ?? 1), ONE));
+
 export function rewardTextOf(program: Pick<LoyaltyProgram, 'rewardType' | 'rewardValue'>): string {
   return program.rewardType === 'PERCENT' ? `${Number(program.rewardValue)}% off` : `${idr(program.rewardValue)} off`;
 }
@@ -72,6 +75,7 @@ export type ProgramWithRulesAndRewards = LoyaltyProgram & {
     minimumAmountTaxMode?: string;
     productIds?: string[];
     categoryIds?: string[];
+    productTagId?: string | null;
   }>;
   rewards?: Array<{
     rewardType: string;
@@ -116,10 +120,8 @@ export function rewardLinesOf(
   } else if (rw.rewardType === 'points') {
     return null;
   } else if (rw.rewardType === 'free_shipping') {
-    const carrierIds = options?.deliveryProductIds;
-    if (carrierIds && carrierIds.size > 0) {
-      targetLines = soldLines.filter((l) => l.productId && carrierIds.has(l.productId));
-    }
+    // No carrier means no delivery line, so nothing to discount
+    targetLines = soldLines.filter((l) => l.productId && options?.deliveryProductIds?.has(l.productId));
     if (targetLines.length === 0) return null;
     const shipBase = untaxedOf(targetLines);
     const cap = new Prisma.Decimal(rw.discountMaxAmount ?? 0);
@@ -129,16 +131,12 @@ export function rewardLinesOf(
     targetLines = soldLines.filter((l) => l.productId === rw.rewardProductId);
     if (targetLines.length === 0) return null;
     const qtyReward = new Prisma.Decimal(rw.rewardProductQty ?? 1);
-    const first = targetLines[0]!;
-    const unitNet = lineUntaxed(first).div(
-      new Prisma.Decimal(first.quantity ?? 1).gt(0) ? new Prisma.Decimal(first.quantity ?? 1) : ONE,
-    );
-    wanted = Prisma.Decimal.min(untaxedOf(targetLines), money(unitNet.mul(qtyReward)));
+    wanted = Prisma.Decimal.min(untaxedOf(targetLines), money(unitNet(targetLines[0]!).mul(qtyReward)));
   } else {
     // rewardType === 'discount'
     if (rw.discountApplicability === 'cheapest') {
-      const sorted = [...soldLines].sort((a, b) => Number(a.unitPrice ?? 0) - Number(b.unitPrice ?? 0));
-      targetLines = sorted.length > 0 ? [sorted[0]!] : [];
+      const cheapest = soldLines.filter((l) => lineUntaxed(l).gt(0)).sort((a, b) => unitNet(a).comparedTo(unitNet(b)))[0];
+      targetLines = cheapest ? [cheapest] : [];
     } else if (rw.discountApplicability === 'specific') {
       const allowedProducts = new Set(rw.discountProductIds ?? []);
       const allowedCats = new Set(rw.discountProductCategoryIds ?? []);
@@ -151,7 +149,8 @@ export function rewardLinesOf(
       }
     }
     if (targetLines.length === 0) return null;
-    const targetBase = untaxedOf(targetLines);
+    // "Cheapest product" is one unit of it, not the whole line (Odoo)
+    const targetBase = rw.discountApplicability === 'cheapest' ? money(unitNet(targetLines[0]!)) : untaxedOf(targetLines);
     const val = new Prisma.Decimal(rw.discount ?? 0);
     wanted = rw.discountMode === 'per_order' ? Prisma.Decimal.min(val, targetBase) : targetBase.mul(val).div(100);
     const cap = new Prisma.Decimal(rw.discountMaxAmount ?? 0);
@@ -253,10 +252,11 @@ export class SalesRewardsService {
     if (dayProblem?.reason === 'upcoming') return `The program "${program.name}" starts on ${dayProblem.on}`;
     if (dayProblem?.reason === 'expired') return `The program "${program.name}" expired on ${dayProblem.on}`;
 
-    const soldLines = lines.filter(isSold);
+    const primaryRule = program.rules?.[0];
+    const soldLines = await this.linesCountedBy(db, primaryRule, facts.tenantId, lines.filter(isSold));
+    if (soldLines.length === 0) return `No product on this order qualifies for "${program.name}"`;
     const untaxedBase = untaxedOf(soldLines);
     const taxedBase = soldLines.reduce((acc, l) => acc.add(l.taxPriceIncluded ? l.totalAmount : l.totalAmount.add(l.taxAmount)), ZERO);
-    const primaryRule = program.rules?.[0];
     if (primaryRule) {
       const ruleMin = new Prisma.Decimal(primaryRule.minimumAmount ?? 0);
       const effectiveBase = primaryRule.minimumAmountTaxMode === 'tax_included' ? taxedBase : untaxedBase;
@@ -276,6 +276,28 @@ export class SalesRewardsService {
       }
     }
     return null;
+  }
+
+  /** The lines that count towards a rule's minimum: all of them, or only the products, categories and tag the rule names */
+  private async linesCountedBy(db: Db, rule: NonNullable<ProgramWithRulesAndRewards['rules']>[number] | undefined, tenantId: string, lines: RewardBasisLine[]): Promise<RewardBasisLine[]> {
+    const products = rule?.productIds ?? [];
+    const categories = rule?.categoryIds ?? [];
+    const tag = rule?.productTagId;
+    if (!products.length && !categories.length && !tag) return lines;
+    const rows = await db.product.findMany({
+      where: {
+        tenantId,
+        id: { in: lines.map((l) => l.productId).filter((v): v is string => Boolean(v)) },
+        OR: [
+          { id: { in: products } },
+          { categoryId: { in: categories } },
+          ...(tag ? [{ productTagLinks: { some: { tagId: tag } } }, { template: { productTagLinks: { some: { tagId: tag } } } }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    const counted = new Set(rows.map((p) => p.id));
+    return lines.filter((l) => l.productId && counted.has(l.productId));
   }
 
   private async loadRewardOptions(db: Db, facts: { tenantId: string; companyId: string }, lines: RewardBasisLine[]) {

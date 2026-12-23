@@ -387,4 +387,31 @@ test('Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite', async
     assert.ok(typeof result.processedCount === 'number');
     assert.ok(Array.isArray(result.generatedInvoiceIds));
   });
+
+  await t.test('14. A confirmed renewal takes over: the old contract stops billing', async () => {
+    const post = (path, body) => fetch(`${BASE_URL}/sales${path}`, { method: 'POST', headers: adminHeaders, body: body ? JSON.stringify(body) : undefined });
+    const created = await post('/orders', {
+      customerId: customerContactId,
+      isSubscription: true,
+      subscriptionPlanId: testPlanId,
+      lines: [{ productId: testProductId, quantity: 1, unitPrice: 100000 }],
+    });
+    assert.strictEqual(created.status, 201);
+    const parent = await created.json();
+    createdOrderIds.push(parent.id);
+    assert.strictEqual((await post(`/orders/${parent.id}/confirm`, {})).status, 201);
+
+    const renewed = await post(`/subscriptions/${parent.id}/renew`);
+    assert.strictEqual(renewed.status, 201);
+    const child = await renewed.json();
+    createdOrderIds.push(child.id);
+    assert.strictEqual((await post(`/orders/${child.id}/confirm`, {})).status, 201);
+
+    const [old, next] = await Promise.all([parent.id, child.id].map((id) => prisma.salesOrder.findUniqueOrThrow({ where: { id } })));
+    assert.strictEqual(old.subscriptionState, 'RENEWED');
+    assert.strictEqual(next.subscriptionState, 'IN_PROGRESS');
+    assert.strictEqual(next.nextInvoiceDate.getTime(), old.nextInvoiceDate.getTime(), 'the renewal bills from where the old contract stopped');
+    assert.strictEqual((await post(`/subscriptions/${parent.id}/generate-invoice`)).status, 400, 'the old contract is not billed any more');
+    assert.strictEqual((await post(`/subscriptions/${parent.id}/renew`)).status, 409, 'and is not renewed twice');
+  });
 });

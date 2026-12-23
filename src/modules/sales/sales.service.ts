@@ -20,6 +20,7 @@ import {
   QuerySalesOrderDto,
   CreateSalesOrderLineDto,
   SendOrderEmailDto,
+  PriceSalesLinesDto,
 } from './dto/sales.dto';
 import {
   calculateMrr,
@@ -53,6 +54,43 @@ function priceListProblem(
   if (startDay && refDay < startDay) return `The price list "${list.name}" is valid from ${startDay}, not on ${refDay}`;
   if (endDay && refDay > endDay) return `The price list "${list.name}" expired on ${endDay}: choose another one`;
   return null;
+}
+
+/** The price (per unit of the product) and discount of the best price list rule; the sale price when no rule fits */
+function priceFromList(
+  items: any[],
+  product: { id: string; templateId: string | null; categoryId: string | null; salePrice: Prisma.Decimal | null; purchasePrice: Prisma.Decimal | null },
+  baseQuantity: Prisma.Decimal,
+  refDay: string,
+): { price: Prisma.Decimal; discount: Prisma.Decimal | null } {
+  const scopeOf = (i: any) => i.applyOn || (i.productId ? 'PRODUCT' : i.templateId ? 'TEMPLATE' : i.categoryId ? 'CATEGORY' : 'ALL');
+  const rank = (i: any) => ({ PRODUCT: 4, TEMPLATE: 3, CATEGORY: 2 } as Record<string, number>)[scopeOf(i)] ?? 1;
+  const [rule] = items
+    .filter((i) => {
+      if (i.startDate && refDay < i.startDate.toISOString().slice(0, 10)) return false;
+      if (i.endDate && refDay > i.endDate.toISOString().slice(0, 10)) return false;
+      if (!baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1))) return false;
+      const scope = scopeOf(i);
+      if (scope === 'PRODUCT') return i.productId === product.id;
+      if (scope === 'TEMPLATE') return Boolean(product.templateId && i.templateId === product.templateId);
+      if (scope === 'CATEGORY') return Boolean(product.categoryId && i.categoryId === product.categoryId);
+      return scope === 'ALL';
+    })
+    .sort((a, b) => rank(b) - rank(a) || Number(b.minQuantity || 1) - Number(a.minQuantity || 1));
+  const salePrice = new Prisma.Decimal(product.salePrice ?? 0);
+  if (!rule) return { price: salePrice, discount: null };
+  const compute = rule.computePrice || (rule.fixedPrice !== null ? 'FIXED' : 'DISCOUNT');
+  if (compute === 'FIXED') return { price: new Prisma.Decimal(rule.fixedPrice ?? salePrice), discount: null };
+  if (compute === 'FORMULA') {
+    const base = rule.base === 'STANDARD_PRICE' ? new Prisma.Decimal(product.purchasePrice ?? 0) : salePrice;
+    const price = base
+      .mul(new Prisma.Decimal(100).sub(rule.discountPercent ?? 0))
+      .div(100)
+      .add(rule.priceSurcharge ?? 0)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    return { price: Prisma.Decimal.max(0, price), discount: null };
+  }
+  return { price: salePrice, discount: rule.discountPercent === null ? null : new Prisma.Decimal(rule.discountPercent) };
 }
 
 @Injectable()
@@ -156,9 +194,10 @@ export class SalesService {
     await this.assertModuleActive(tenantId);
     const day = date ? new Date(date) : new Date();
     if (Number.isNaN(day.getTime())) throw new BadRequestException('The date is not a valid date');
-    const refDay = day.toISOString().slice(0, 10);
+    const refDay = jakartaDay(day).toISOString().slice(0, 10);
     const lists = await this.prisma.priceList.findMany({
-      where: { tenantId, companyId, isActive: true },
+      // The quotation form only writes IDR documents
+      where: { tenantId, companyId, isActive: true, currencyCode: 'IDR' },
       select: { id: true, name: true, currencyCode: true, startDate: true, endDate: true },
       orderBy: [{ priority: 'desc' }, { name: 'asc' }],
     });
@@ -181,6 +220,7 @@ export class SalesService {
     tenantId: string,
     companyId: string,
     priceListId: string,
+    currencyCode: string,
     orderDate: Date | null | undefined,
     strict: boolean,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
@@ -190,7 +230,11 @@ export class SalesService {
       if (strict) throw new BadRequestException('The price list was not found in the active company');
       return [];
     }
-    const problem = priceListProblem(priceList, (orderDate ?? new Date()).toISOString().slice(0, 10));
+    // There are no exchange rates: a price in another currency would be saved as the same number
+    const problem =
+      priceList.currencyCode !== currencyCode
+        ? `The price list is in ${priceList.currencyCode}, the document is in ${currencyCode}`
+        : priceListProblem(priceList, jakartaDay(orderDate ?? new Date()).toISOString().slice(0, 10));
     if (problem) {
       if (strict) throw new BadRequestException(problem);
       return [];
@@ -201,6 +245,30 @@ export class SalesService {
   // -------------------------------------------------------------
   // CREATE QUOTATION / SALES ORDER
   // -------------------------------------------------------------
+
+  /** The unit price and discount a new line gets, per unit of the line: the same calculation that prices a saved line without one */
+  async priceLines(tenantId: string, companyId: string, dto: PriceSalesLinesDto): Promise<Array<{ unitPrice: number; discountPercent: number | null }>> {
+    await this.assertModuleActive(tenantId);
+    const date = dto.date ? new Date(dto.date) : new Date();
+    const items = dto.priceListId ? await this.priceListItemsFor(tenantId, companyId, dto.priceListId, 'IDR', date, false) : [];
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: dto.lines.map((l) => l.productId) }, tenantId, companyId, isActive: true },
+      include: { baseUom: true },
+    });
+    const uoms = await this.prisma.uom.findMany({ where: { id: { in: dto.lines.flatMap((l) => (l.uomId ? [l.uomId] : [])) }, tenantId } });
+    return dto.lines.map((line) => {
+      const product = products.find((p) => p.id === line.productId);
+      if (!product) throw new BadRequestException(`Product "${line.productId}" not found or inactive`);
+      const uom = line.uomId ? uoms.find((u) => u.id === line.uomId) : product.baseUom;
+      if (!uom || uom.categoryId !== product.baseUom.categoryId) throw new BadRequestException(`The unit of measure is not compatible with product "${product.name}"`);
+      const ratio = new Prisma.Decimal(uom.conversionFactor).div(product.baseUom.conversionFactor);
+      const listed = priceFromList(items, product, new Prisma.Decimal(line.quantity).mul(ratio), jakartaDay(date).toISOString().slice(0, 10));
+      return {
+        unitPrice: listed.price.mul(ratio).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+        discountPercent: listed.discount?.toNumber() ?? null,
+      };
+    });
+  }
 
   async createSalesOrder(
     tenantId: string,
@@ -310,7 +378,7 @@ export class SalesService {
     // 3. Compute and Validate Order Lines
     const effectiveOrderDate = dto.quotationDate ? new Date(dto.quotationDate) : new Date();
     const { computedLines, docSubtotal, docDiscountTotal, docTaxTotal, docTotalAmount, docMargin, docMarginPercent } =
-      await this.computeOrderLines(tenantId, companyId, lines, dto.priceListId, effectiveOrderDate);
+      await this.computeOrderLines(tenantId, companyId, lines, dto.priceListId, dto.currencyCode || 'IDR', effectiveOrderDate);
 
     let recurringMonthly: number | null = null;
     const isSubscription = dto.isSubscription ?? Boolean(subscriptionPlanId);
@@ -540,7 +608,7 @@ export class SalesService {
     });
 
     if (dto.priceListId && dto.priceListId !== existing.priceListId) {
-      await this.priceListItemsFor(tenantId, companyId, dto.priceListId, dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate, true);
+      await this.priceListItemsFor(tenantId, companyId, dto.priceListId, dto.currencyCode ?? existing.currencyCode, dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate, true);
     }
 
     // Execute atomic update
@@ -593,6 +661,7 @@ export class SalesService {
           companyId,
           userLines,
           priceListIdToUse,
+          dto.currencyCode ?? existing.currencyCode,
           effectiveDate,
           true,
           (productLines) => this.rewards.rebuild(tx, rewardFacts, rewardProgramIds, productLines),
@@ -816,7 +885,7 @@ export class SalesService {
       }
       const ids = userLines.map((l) => l.id).filter(Boolean);
       if (new Set(ids).size !== ids.length) throw new BadRequestException('A line is listed twice');
-      comp = await this.computeOrderLines(tenantId, companyId, userLines, existing.priceListId, existing.quotationDate, false);
+      comp = await this.computeOrderLines(tenantId, companyId, userLines, existing.priceListId, existing.currencyCode, existing.quotationDate, false);
       if (!comp.computedLines.some((l) => l.lineType === 'PRODUCT' && !l.isOptional)) {
         throw new BadRequestException('A confirmed order must keep at least one billable product line');
       }
@@ -986,7 +1055,7 @@ export class SalesService {
     let priceListId = source.priceListId;
     if (priceListId) {
       const list = await this.prisma.priceList.findFirst({ where: { id: priceListId, tenantId, companyId } });
-      if (!list || priceListProblem(list, today.toISOString().slice(0, 10))) priceListId = null;
+      if (!list || list.currencyCode !== source.currencyCode || priceListProblem(list, jakartaDay(today).toISOString().slice(0, 10))) priceListId = null;
     }
 
     const created = await this.createSalesOrder(tenantId, companyId, userId, {
@@ -1174,7 +1243,7 @@ export class SalesService {
       throw new BadRequestException('An order cannot be confirmed without at least one billable product line');
     }
     if (existing.priceListId) {
-      await this.priceListItemsFor(tenantId, companyId, existing.priceListId, existing.quotationDate, true);
+      await this.priceListItemsFor(tenantId, companyId, existing.priceListId, existing.currencyCode, existing.quotationDate, true);
     }
 
     const isSubOrder = Boolean(existing.isSubscription || existing.subscriptionPlanId);
@@ -1241,6 +1310,10 @@ export class SalesService {
         'The customer is inactive or has been archived',
       );
       await this.rewards.assertConfirmable(tx, existing);
+      if (subscriptionStateUpdate && existing.subscriptionParentId) {
+        const start = await this.endRenewedSubscription(tx, tenantId, companyId, existing.subscriptionParentId, existing.subscriptionStartDate);
+        if (start) subscriptionStartDateUpdate = nextInvoiceDateUpdate = start;
+      }
       const updated = await tx.salesOrder.updateMany({
         where: {
           id,
@@ -1303,6 +1376,32 @@ export class SalesService {
     await this.domainEvents.emit('sales.order.confirmed', { tenantId, companyId, userId, orderId: id });
 
     return this.findById(tenantId, companyId, id);
+  }
+
+  private async endRenewedSubscription(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    companyId: string,
+    parentId: string,
+    requestedStart: string | Date | null | undefined,
+  ): Promise<Date | null> {
+    const parent = await tx.salesOrder.findFirst({ where: { id: parentId, tenantId, companyId, isSubscription: true } });
+    if (!parent || (parent.subscriptionState !== 'IN_PROGRESS' && parent.subscriptionState !== 'PAUSED')) return null;
+    const billedUntil = parent.nextInvoiceDate;
+    let start = requestedStart ? new Date(requestedStart) : (billedUntil ?? new Date());
+    if (billedUntil && jakartaDay(start) < jakartaDay(billedUntil)) {
+      throw new BadRequestException(
+        `A renewal cannot start before ${jakartaDay(billedUntil).toISOString().slice(0, 10)}: the contract ${parent.documentNumber} is billed until then`,
+      );
+    }
+    if (billedUntil && start < billedUntil) start = billedUntil;
+    // Guarded by the date that was read: a period invoiced meanwhile is never billed again by the renewal
+    const { count } = await tx.salesOrder.updateMany({
+      where: { id: parent.id, tenantId, companyId, subscriptionState: parent.subscriptionState, nextInvoiceDate: billedUntil },
+      data: { subscriptionState: 'RENEWED', subscriptionEndDate: start, version: { increment: 1 } },
+    });
+    if (count === 0) throw new ConflictException('The renewed subscription was changed by another user. Reload and try again');
+    return start;
   }
 
   async cancelOrder(
@@ -1379,7 +1478,8 @@ export class SalesService {
     tenantId: string,
     companyId: string,
     lines: CreateSalesOrderLineDto[],
-    priceListId?: string | null,
+    priceListId: string | null | undefined,
+    currencyCode: string,
     orderDate?: Date | null,
     strictPriceList = true,
     rewards?: (productLines: ComputedOrderLine[]) => Promise<ComputedOrderLine[]>,
@@ -1395,7 +1495,7 @@ export class SalesService {
 
     const distributions = await Promise.all(lines.map((l) => validateDistribution(db as PrismaService, tenantId, companyId, l.analyticDistribution)));
 
-    const priceListItems = priceListId ? await this.priceListItemsFor(tenantId, companyId, priceListId, orderDate, strictPriceList, db) : [];
+    const priceListItems = priceListId ? await this.priceListItemsFor(tenantId, companyId, priceListId, currencyCode, orderDate, strictPriceList, db) : [];
 
     // The products and units of every line are read once, not once per line (a 500-line order was ~1000 queries)
     const productIds = [...new Set(lines.filter((l) => (l.lineType || 'PRODUCT') === 'PRODUCT' && l.productId).map((l) => l.productId as string))];
@@ -1508,53 +1608,9 @@ export class SalesService {
       uomRatio = new Prisma.Decimal(selectedUom.conversionFactor).div(product.baseUom.conversionFactor);
       const baseQuantity = new Prisma.Decimal(line.quantity ?? 1).mul(uomRatio);
 
-      // Check pricelist item matching converted base quantity >= minQuantity
-      const refDay = (orderDate ?? new Date()).toISOString().slice(0, 10);
-      const scopeRank = (i: any) => {
-        const s = i.applyOn || (i.productId ? 'PRODUCT' : i.templateId ? 'TEMPLATE' : i.categoryId ? 'CATEGORY' : 'ALL');
-        return s === 'PRODUCT' ? 4 : s === 'TEMPLATE' ? 3 : s === 'CATEGORY' ? 2 : 1;
-      };
-      const matchingItems = priceListItems.filter((i: any) => {
-        const sDay = i.startDate ? i.startDate.toISOString().slice(0, 10) : null;
-        const eDay = i.endDate ? i.endDate.toISOString().slice(0, 10) : null;
-        if (sDay && refDay < sDay) return false;
-        if (eDay && refDay > eDay) return false;
-        if (!baseQuantity.gte(new Prisma.Decimal(i.minQuantity ?? 1))) return false;
-        const scope = i.applyOn || (i.productId ? 'PRODUCT' : i.templateId ? 'TEMPLATE' : i.categoryId ? 'CATEGORY' : 'ALL');
-        if (scope === 'PRODUCT') return i.productId === line.productId;
-        if (scope === 'TEMPLATE') return Boolean(product.templateId && i.templateId === product.templateId);
-        if (scope === 'CATEGORY') return Boolean(product.categoryId && i.categoryId === product.categoryId);
-        return scope === 'ALL';
-      });
-      matchingItems.sort((a: any, b: any) => {
-        const rankDiff = scopeRank(b) - scopeRank(a);
-        if (rankDiff !== 0) return rankDiff;
-        return Number(b.minQuantity || 1) - Number(a.minQuantity || 1);
-      });
-      const pli: any = matchingItems[0];
-      if (pli) {
-        const compute = pli.computePrice || (pli.fixedPrice !== null ? 'FIXED' : 'DISCOUNT');
-        if (compute === 'FIXED' && pli.fixedPrice !== null && (line.unitPrice === undefined || line.unitPrice === null)) {
-          resolvedPrice = new Prisma.Decimal(pli.fixedPrice);
-        } else if (compute === 'FORMULA') {
-          if (line.unitPrice === undefined || line.unitPrice === null) {
-            const baseVal = pli.base === 'STANDARD_PRICE' ? new Prisma.Decimal(product.purchasePrice) : new Prisma.Decimal(product.salePrice);
-            const disc = new Prisma.Decimal(pli.discountPercent ?? 0);
-            const surcharge = new Prisma.Decimal(pli.priceSurcharge ?? 0);
-            resolvedPrice = Prisma.Decimal.max(
-              0,
-              baseVal.mul(new Prisma.Decimal(100).sub(disc)).div(100).add(surcharge).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-            );
-          }
-        } else if (pli.discountPercent !== null) {
-          if (line.unitPrice === undefined || line.unitPrice === null) {
-            resolvedPrice = new Prisma.Decimal(product.salePrice);
-          }
-          if (line.discountPercent === undefined || line.discountPercent === null) {
-            resolvedDiscount = new Prisma.Decimal(pli.discountPercent);
-          }
-        }
-      }
+      const listed = priceFromList(priceListItems, product, baseQuantity, jakartaDay(orderDate ?? new Date()).toISOString().slice(0, 10));
+      if (resolvedPrice === null) resolvedPrice = listed.price;
+      if ((line.discountPercent === undefined || line.discountPercent === null) && listed.discount) resolvedDiscount = listed.discount;
 
       if (resolvedPrice === null) {
         resolvedPrice = new Prisma.Decimal(product.salePrice);
@@ -1826,22 +1882,9 @@ export class SalesService {
     if (existing.status === 'CONFIRMED' && !canCancel) {
       throw new ForbiddenException('Setting a confirmed order back to quotation needs the permission to cancel orders (sales.cancel)');
     }
-    // Check invoices and stock operations inside the transaction so a concurrent billing/delivery cannot race past
+    // Claim the order first: the update locks its row, which invoicing also locks, so no invoice can appear after the count.
+    // A refusal below rolls everything back.
     await this.prisma.$transaction(async (tx) => {
-      const [activeInvoices, doneDeliveries] = await Promise.all([
-        tx.invoice.count({ where: { salesOrderId: id, tenantId, companyId, status: { not: 'CANCELLED' } } }),
-        tx.stockOperation.count({ where: { salesOrderId: id, tenantId, companyId, status: 'DONE' } }),
-      ]);
-      if (activeInvoices > 0) {
-        throw new BadRequestException(
-          `Cannot set order ${existing.documentNumber} to quotation because ${activeInvoices} active invoice(s) exist. Please cancel the invoices first.`,
-        );
-      }
-      if (doneDeliveries > 0) {
-        throw new BadRequestException(
-          `Cannot set order ${existing.documentNumber} to quotation because completed delivery operations exist.`,
-        );
-      }
       const reset = await tx.salesOrder.updateMany({
         where: { id, tenantId, companyId, status: existing.status, version: existing.version, isLocked: false },
         data: {
@@ -1880,6 +1923,21 @@ export class SalesService {
           status: 'CANCELLED',
         },
       });
+
+      const [activeInvoices, doneDeliveries] = await Promise.all([
+        tx.invoice.count({ where: { salesOrderId: id, tenantId, companyId, status: { not: 'CANCELLED' } } }),
+        tx.stockOperation.count({ where: { salesOrderId: id, tenantId, companyId, status: 'DONE' } }),
+      ]);
+      if (activeInvoices > 0) {
+        throw new BadRequestException(
+          `Cannot set order ${existing.documentNumber} to quotation because ${activeInvoices} active invoice(s) exist. Please cancel the invoices first.`,
+        );
+      }
+      if (doneDeliveries > 0) {
+        throw new BadRequestException(
+          `Cannot set order ${existing.documentNumber} to quotation because completed delivery operations exist.`,
+        );
+      }
     });
 
     await this.auditService.log({

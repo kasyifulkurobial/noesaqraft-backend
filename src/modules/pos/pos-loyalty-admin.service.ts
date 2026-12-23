@@ -74,7 +74,22 @@ export class PosLoyaltyAdminService {
       isActive: dto.isActive,
     };
     const row = id
-      ? await this.prisma.loyaltyProgram.update({ where: { id }, data })
+      ? await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.loyaltyProgram.update({ where: { id }, data, include: { rules: { orderBy: { sequence: 'asc' } }, rewards: { orderBy: { sequence: 'asc' } } } });
+          // Sales reads the rule and reward rows, not these header fields: carry them over, keeping the other conditions
+          const rule = updated.rules[0];
+          if (rule) await tx.loyaltyRule.update({ where: { id: rule.id }, data: { minimumAmount: updated.minPurchase, code: updated.promoCode } });
+          const reward = updated.rewards[0];
+          // A free product or free shipping reward is set up in Sales and has no header equivalent: left as it is
+          if (reward && (reward.rewardType === 'discount' || reward.rewardType === 'points')) {
+            const points = updated.rewardType === 'POINTS';
+            await tx.loyaltyReward.update({
+              where: { id: reward.id },
+              data: { rewardType: points ? 'points' : 'discount', discount: updated.rewardValue, ...(points ? {} : { discountMode: updated.rewardType === 'FIXED' ? 'per_order' : 'percent' }) },
+            });
+          }
+          return updated;
+        })
       : await this.prisma.loyaltyProgram.create({ data: { ...data, tenantId: actor.tenantId, companyId: actor.companyId } });
     await this.config.log(actor, id ? 'pos.loyalty.updated' : 'pos.loyalty.created', row.id, { name: row.name, type: row.programType, active: row.isActive }, 'LoyaltyProgram');
     return toDto(row);

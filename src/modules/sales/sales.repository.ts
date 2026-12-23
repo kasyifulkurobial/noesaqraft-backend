@@ -350,11 +350,11 @@ export class SalesRepository {
         where: { ...baseWhere, status: 'CANCELLED' },
       }),
       this.prisma.salesOrder.aggregate({
-        where: { ...baseWhere, status: 'CONFIRMED' },
+        where: { ...baseWhere, status: 'CONFIRMED', currencyCode: 'IDR' }, // no exchange rates
         _sum: { totalAmount: true, taxTotal: true },
       }),
       this.prisma.salesOrder.aggregate({
-        where: { ...baseWhere, status: 'SENT' },
+        where: { ...baseWhere, status: 'SENT', currencyCode: 'IDR' }, // no exchange rates
         _sum: { totalAmount: true, taxTotal: true },
       }),
       this.prisma.salesOrder.findMany({
@@ -585,7 +585,7 @@ export class SalesRepository {
     const groups =
       contactIds.length > 0
         ? await this.prisma.salesOrder.groupBy({
-            by: ['customerId', 'status'],
+            by: ['customerId', 'status', 'currencyCode'],
             where: { tenantId, companyId, customerId: { in: contactIds } },
             _count: { _all: true },
             _sum: { totalAmount: true, taxTotal: true },
@@ -608,7 +608,7 @@ export class SalesRepository {
         stat.quotationsCount += g._count._all;
       } else if (g.status === 'CONFIRMED') {
         stat.ordersCount += g._count._all;
-        stat.totalSpent = stat.totalSpent.add(g._sum.totalAmount ?? 0).sub(g._sum.taxTotal ?? 0);
+        if (g.currencyCode === 'IDR') stat.totalSpent = stat.totalSpent.add(g._sum.totalAmount ?? 0).sub(g._sum.taxTotal ?? 0);
       }
       if (g.status !== 'CANCELLED') {
         const dt = g._max.quotationDate ?? g._max.createdAt;
@@ -674,7 +674,7 @@ export class SalesRepository {
       // The database adds the orders up: one row per salesperson comes back, not every order
       const groups = await this.prisma.salesOrder.groupBy({
         by: ['salespersonId'],
-        where: { ...baseWhere, status: 'CONFIRMED' },
+        where: { ...baseWhere, status: 'CONFIRMED', currencyCode: 'IDR' },
         _count: { _all: true },
         _sum: { totalAmount: true, taxTotal: true },
       });
@@ -716,7 +716,7 @@ export class SalesRepository {
         FROM mod_sales_order_lines l
         JOIN mod_sales_orders o ON o.id = l."salesOrderId"
         WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId}
-          AND o."status" = 'CONFIRMED'
+          AND o."status" = 'CONFIRMED' AND o."currencyCode" = 'IDR'
           AND l."lineType" = 'PRODUCT' AND l."isOptional" = false
           ${dateSql}
         GROUP BY 1
@@ -737,7 +737,7 @@ export class SalesRepository {
     if (groupBy === 'customer') {
       // One row per customer and status comes back from the database (the orders themselves are not read)
       const groups = await this.prisma.salesOrder.groupBy({
-        by: ['customerId', 'status'],
+        by: ['customerId', 'status', 'currencyCode'],
         where: baseWhere,
         _count: { _all: true },
         _sum: { totalAmount: true, taxTotal: true },
@@ -763,7 +763,7 @@ export class SalesRepository {
         if (g.status === 'DRAFT' || g.status === 'SENT') current.quotationCount += g._count._all;
         if (g.status === 'CONFIRMED') {
           current.orderCount += g._count._all;
-          current.revenue = current.revenue.add((g._sum.totalAmount ?? ZERO).sub(g._sum.taxTotal ?? ZERO));
+          if (g.currencyCode === 'IDR') current.revenue = current.revenue.add((g._sum.totalAmount ?? ZERO).sub(g._sum.taxTotal ?? ZERO));
         }
         const last = g._max.quotationDate;
         if (last && (!current.lastOrderDate || last > current.lastOrderDate)) current.lastOrderDate = last;
@@ -792,7 +792,7 @@ export class SalesRepository {
       SELECT to_char(timezone(${tz}, timezone('UTC', o."quotationDate")), 'YYYY-MM') AS month,
              COUNT(*) FILTER (WHERE o."status" IN ('DRAFT', 'SENT')) AS "quotationCount",
              COUNT(*) FILTER (WHERE o."status" = 'CONFIRMED') AS "orderCount",
-             COALESCE(SUM(o."totalAmount" - o."taxTotal") FILTER (WHERE o."status" = 'CONFIRMED'), 0) AS revenue
+             COALESCE(SUM(o."totalAmount" - o."taxTotal") FILTER (WHERE o."status" = 'CONFIRMED' AND o."currencyCode" = 'IDR'), 0) AS revenue
       FROM mod_sales_orders o
       WHERE o."tenantId" = ${tenantId} AND o."companyId" = ${companyId}
         ${this.quotationDateSql(baseWhere)}

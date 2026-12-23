@@ -1,3 +1,4 @@
+import { startOfLocalDay, endOfLocalDay, jakartaDay } from '../../common/date-range';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { assertActorCompanyAccess } from '../../common/company-scope';
@@ -702,8 +703,9 @@ export class CommissionsService {
 
     const minRaw = new Date(Math.min(...plans.map((p) => p.dateFrom.getTime())));
     const maxRaw = new Date(Math.max(...plans.map((p) => p.dateTo.getTime())));
-    const minDate = new Date(Date.UTC(minRaw.getUTCFullYear(), minRaw.getUTCMonth(), minRaw.getUTCDate(), 0, 0, 0, 0));
-    const maxDate = new Date(Date.UTC(maxRaw.getUTCFullYear(), maxRaw.getUTCMonth(), maxRaw.getUTCDate(), 23, 59, 59, 999));
+    // Plan dates are calendar days in Jakarta; date-only invoice dates fall inside the same bounds
+    const minDate = startOfLocalDay(minRaw.toISOString().slice(0, 10));
+    const maxDate = endOfLocalDay(maxRaw.toISOString().slice(0, 10));
 
     const [orders, invoices, adjustments] = await Promise.all([
       this.prisma.salesOrder.findMany({
@@ -711,6 +713,7 @@ export class CommissionsService {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           status: 'CONFIRMED',
+          currencyCode: 'IDR', // no exchange rates yet: other currencies would be added up as Rupiah
           OR: [
             { confirmedAt: { gte: minDate, lte: maxDate } },
             { confirmedAt: null, quotationDate: { gte: minDate, lte: maxDate } },
@@ -729,9 +732,11 @@ export class CommissionsService {
           salesperson: { select: { id: true, fullName: true, email: true } },
           team: { select: { name: true } },
           lines: {
-            where: { lineType: 'PRODUCT', isOptional: false },
+            // Promotion lines are negative: they lower what was sold
+            where: { lineType: { in: ['PRODUCT', 'REWARD'] }, isOptional: false },
             select: {
               id: true,
+              lineType: true,
               productId: true,
               quantity: true,
               subtotal: true,
@@ -748,6 +753,7 @@ export class CommissionsService {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           status: 'POSTED',
+          currencyCode: 'IDR',
           documentType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] },
           invoiceDate: { gte: minDate, lte: maxDate },
         },
@@ -814,6 +820,7 @@ export class CommissionsService {
     if (rule.productCategoryId && line.product?.categoryId !== rule.productCategoryId) return null;
     const isQty = rule.achievementType === 'QTY_INVOICED' || rule.achievementType === 'QTY_SOLD';
     if (isQty) {
+      if (line.lineType === 'REWARD') return null; // a discount is not an item sold
       return Number(line.quantity ?? 0) * sign;
     }
     const total = Number(line.totalAmount ?? line.subtotal ?? 0);
@@ -881,7 +888,7 @@ export class CommissionsService {
             if (!part) continue;
             if (options?.myOnly && uid !== actor.userId) continue;
 
-            const orderDate = order.confirmedAt ?? order.quotationDate;
+            const orderDate = jakartaDay(order.confirmedAt ?? order.quotationDate);
             if (!this.isWithinUserRange(orderDate, plan.dateFrom, plan.dateTo, part.dateFrom, part.dateTo)) continue;
 
             for (const line of order.lines) {
@@ -1034,7 +1041,7 @@ export class CommissionsService {
               for (const order of orders) {
                 const uid = order.salespersonId || order.createdById;
                 if (uid !== part.userId) continue;
-                const orderDate = order.confirmedAt ?? order.quotationDate;
+                const orderDate = jakartaDay(order.confirmedAt ?? order.quotationDate);
                 if (!this.isWithinUserRange(orderDate, target.dateFrom, target.dateTo, part.dateFrom, part.dateTo)) continue;
                 for (const line of order.lines) {
                   const val = this.matchingRuleValue(rule, line, 1);

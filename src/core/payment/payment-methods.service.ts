@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -205,7 +206,13 @@ export class PaymentMethodsService {
     return this.toDto(method);
   }
 
+  /** A payment method belongs to the whole tenant: a change in one company would reach all of them */
+  private assertSystemAdmin(actor: PaymentActor): void {
+    if (actor.isSystemAdmin !== true) throw new ForbiddenException('Only a system administrator can change payment methods: every company shares them');
+  }
+
   async create(actor: PaymentActor, dto: CreatePaymentMethodInput): Promise<PaymentMethodDto> {
+    this.assertSystemAdmin(actor);
     const name = dto.name.trim();
     const code = dto.code.trim().toLowerCase();
     if (!name) throw new BadRequestException('Payment method name is required');
@@ -244,6 +251,7 @@ export class PaymentMethodsService {
   }
 
   async update(actor: PaymentActor, id: string, dto: UpdatePaymentMethodInput): Promise<PaymentMethodDto> {
+    this.assertSystemAdmin(actor);
     const existing = await this.prisma.paymentMethod.findFirst({
       where: { id, tenantId: actor.tenantId },
       select: { id: true, name: true, code: true },
@@ -314,6 +322,7 @@ export class PaymentMethodsService {
   }
 
   async delete(actor: PaymentActor, id: string): Promise<{ deleted: true; id: string }> {
+    this.assertSystemAdmin(actor);
     const existing = await this.prisma.paymentMethod.findFirst({
       where: { id, tenantId: actor.tenantId },
       select: { id: true },

@@ -7,6 +7,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Logger,
+  ConflictException,
 } from '@nestjs/common';
 import { lockStockOfProducts } from '../../common/sql/stock-lock';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -775,6 +776,7 @@ export class ProductsService {
       (dto.purchasePrice !== undefined && !new Prisma.Decimal(dto.purchasePrice).eq(existing.purchasePrice)) ||
       (dto.categoryId !== undefined && (dto.categoryId ?? null) !== (existing.categoryId ?? null));
     const barcodeChanged = typeof dto.barcode === 'string' && dto.barcode !== existing.barcode;
+    const loadedAt = dto.updatedAt ? new Date(dto.updatedAt) : undefined;
     try {
       if (costChanged || structureChanges.length > 0 || barcodeChanged) {
         await this.prisma.$transaction(async (tx) => {
@@ -791,7 +793,7 @@ export class ProductsService {
           }
           // the barcode lock after the stock lock (see lockBarcode)
           if (barcodeChanged) await this.assertBarcodeFree(tx, companyId, dto.barcode as string, id);
-          await tx.product.update({ where: { id }, data: updateData });
+          await tx.product.update({ where: { id, updatedAt: loadedAt }, data: updateData });
           if (costChanged) {
             await this.hooks.run('product.cost-changed', tx, {
               tenantId,
@@ -804,9 +806,12 @@ export class ProductsService {
           }
         }, { timeout: 30000, maxWait: 10000 });
       } else {
-        await this.productsRepo.update(id, updateData);
+        await this.productsRepo.update(id, updateData, undefined, loadedAt);
       }
     } catch (err) {
+      if (loadedAt && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        throw new ConflictException('This product was changed by someone else since you opened it. Reload and try again');
+      }
       throw this.uniqueConflictOf(err, typeof dto.internalReference === 'string' ? dto.internalReference : null);
     }
 

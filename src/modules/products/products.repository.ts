@@ -140,9 +140,9 @@ export class ProductsRepository {
     });
   }
 
-  async update(id: string, data: Prisma.ProductUpdateInput, client: Prisma.TransactionClient | PrismaService = this.prisma) {
+  async update(id: string, data: Prisma.ProductUpdateInput, client: Prisma.TransactionClient | PrismaService = this.prisma, updatedAt?: Date) {
     return client.product.update({
-      where: { id },
+      where: { id, updatedAt },
       data,
       include: {
         category: true,

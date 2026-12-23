@@ -425,7 +425,7 @@ export class CrmService {
           });
         }
       }
-      await tx.crmRecord.update({ where: { id }, data: updateData });
+      await this.crmRepo.updateRecord(id, existing.version, updateData, tx);
     });
 
     await this.audit.log({
@@ -454,7 +454,7 @@ export class CrmService {
       throw new NotFoundException(`Lead "${id}" not found`);
     }
 
-    await this.crmRepo.updateRecord(id, {
+    await this.crmRepo.updateRecord(id, existing.version, {
       status: 'ARCHIVED',
       updatedById: userId,
       version: { increment: 1 },
@@ -986,7 +986,7 @@ export class CrmService {
           });
         }
       }
-      await tx.crmRecord.update({ where: { id }, data: updateData });
+      await this.crmRepo.updateRecord(id, existing.version, updateData, tx);
     });
 
     await this.audit.log({
@@ -1030,7 +1030,7 @@ export class CrmService {
     const now = new Date();
     const isWonStage = stage.isWonStage === true;
 
-    await this.crmRepo.updateRecord(id, {
+    await this.crmRepo.updateRecord(id, existing.version, {
       stage: { connect: { id: dto.stageId } },
       dateStageChange: now,
       ...(isWonStage
@@ -1098,7 +1098,7 @@ export class CrmService {
       where: { tenantId, companyId, isWonStage: true, isActive: true },
     });
 
-    await this.crmRepo.updateRecord(id, {
+    await this.crmRepo.updateRecord(id, existing.version, {
       status: 'WON',
       probability: 100,
       dateClosed: now,
@@ -1162,7 +1162,7 @@ export class CrmService {
 
     const now = new Date();
 
-    await this.crmRepo.updateRecord(id, {
+    await this.crmRepo.updateRecord(id, existing.version, {
       status: 'LOST',
       lostReason: lostReasonText,
       lostReasonDetail: dto.lostReasonDetail || null,
@@ -1209,7 +1209,7 @@ export class CrmService {
     if (existing.status === 'ACTIVE') throw new BadRequestException('This record is already open');
 
     // Restoring an archived opportunity gives it back as it was; a won or lost one starts again
-    await this.crmRepo.updateRecord(id, existing.status === 'ARCHIVED'
+    await this.crmRepo.updateRecord(id, existing.version, existing.status === 'ARCHIVED'
       ? { status: 'ACTIVE', updatedById: userId, version: { increment: 1 } }
       : {
           status: 'ACTIVE',
@@ -1248,7 +1248,7 @@ export class CrmService {
       throw new NotFoundException(`Opportunity "${id}" not found`);
     }
 
-    await this.crmRepo.updateRecord(id, {
+    await this.crmRepo.updateRecord(id, existing.version, {
       status: 'ARCHIVED',
       updatedById: userId,
       version: { increment: 1 },

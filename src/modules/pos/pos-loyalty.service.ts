@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { countProgramUses } from '../../common/loyalty-usage';
 import { programDateIso, programDayProblem, programToday } from '../../common/loyalty-program-days';
@@ -15,6 +16,15 @@ export const SPEND_PER_POINT_IDR = 10000;
 
 /** DD/MM/YYYY of a YYYY-MM-DD day, as the messages have always shown it */
 const formatDay = (day: string) => day.split('-').reverse().join('/');
+
+const POS_RULES = { rules: true, rewards: true } satisfies Prisma.LoyaltyProgramInclude;
+
+/** POS discounts the whole bill from the header fields only, so a program with a narrower rule or reward is left to Sales */
+const needsSalesCalculation = (p: Prisma.LoyaltyProgramGetPayload<{ include: typeof POS_RULES }>) =>
+  p.pricelistIds.length > 0 ||
+  p.rewards.length > 1 ||
+  p.rewards.some((r) => !['discount', 'points'].includes(r.rewardType) || r.discountApplicability !== 'order' || r.discountMaxAmount.gt(0)) ||
+  p.rules.some((r) => r.minimumQty > 1 || r.minimumAmount.gt(p.minPurchase) || r.productIds.length > 0 || r.categoryIds.length > 0 || Boolean(r.productTagId));
 
 export interface LoyaltyRates {
   spendPerPoint: number;
@@ -44,8 +54,9 @@ export class PosLoyaltyService {
     const active = await this.prisma.loyaltyProgram.findMany({
       where: { tenantId, companyId, isActive: true, availableOnPos: true },
       orderBy: { createdAt: 'desc' },
+      include: POS_RULES,
     });
-    const programs = active.filter((p) => !programDayProblem(p, today));
+    const programs = active.filter((p) => !programDayProblem(p, today) && !needsSalesCalculation(p));
 
     return programs.map((p) => ({
       id: p.id,
@@ -79,6 +90,7 @@ export class PosLoyaltyService {
         availableOnPos: true,
         promoCode: { equals: code, mode: 'insensitive' },
       },
+      include: POS_RULES,
     });
 
     if (!program) {
@@ -86,6 +98,10 @@ export class PosLoyaltyService {
         valid: false,
         message: `Voucher "${code}" was not found or is no longer active.`,
       };
+    }
+
+    if (needsSalesCalculation(program)) {
+      return { valid: false, message: `Voucher "${code}" has conditions the Point of Sale cannot apply. Use it on a sales quotation.` };
     }
 
     const dayProblem = programDayProblem(program, programToday());

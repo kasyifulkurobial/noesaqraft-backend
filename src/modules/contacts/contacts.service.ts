@@ -351,6 +351,10 @@ export class ContactsService {
     // A credit limit belongs to a customer: a contact that is not one (any more) has none
     const effective: UpdateContactDto = { ...dto };
     const clearsLimit = !(dto.isCustomer ?? existing.isCustomer) && (dto.creditLimit !== undefined || existing.creditLimit.gt(0));
+    // Otherwise unticking and ticking "customer" again removes a limit without the permission to set one
+    if (clearsLimit && existing.creditLimit.gt(0) && !financial) {
+      throw new ForbiddenException('This contact has a credit limit: removing its customer flag needs the permission contacts.financial.');
+    }
     if (clearsLimit) effective.creditLimit = 0;
 
     await this.contactsRepo.updateWithAddress(
