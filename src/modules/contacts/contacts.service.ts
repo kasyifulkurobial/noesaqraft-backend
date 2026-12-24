@@ -251,6 +251,7 @@ export class ContactsService {
       taxIdNumber: contact.taxIdNumber,
       nitku: contact.nitku,
       isPkp: contact.isPkp,
+      fiscalPositionId: contact.fiscalPositionId,
       // Bank accounts and the credit limit are left out of the reply for a user without contacts.financial
       ...(financial
         ? {
@@ -270,6 +271,12 @@ export class ContactsService {
     };
   }
 
+  private async assertFiscalPosition(tenantId: string, companyId: string, id: string | null | undefined): Promise<void> {
+    if (id && !(await this.prisma.fiscalPosition.findFirst({ where: { id, tenantId, companyId }, select: { id: true } }))) {
+      throw new BadRequestException('Fiscal position not found');
+    }
+  }
+
   /**
    * Create a new contact within active company scope
    */
@@ -287,6 +294,7 @@ export class ContactsService {
       await this.validateParentContact(tenantId, companyId, dto.parentContactId);
     }
     await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds });
+    await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
     const tax = this.checkTaxIdentity(dto);
 
     const contact = await this.contactsRepo.createWithAddress(
@@ -333,6 +341,7 @@ export class ContactsService {
     const parentChanged = dto.parentContactId !== undefined && dto.parentContactId !== null && dto.parentContactId !== existing.parentContactId;
 
     await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds });
+    await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
 
     // Tax identity is validated as a whole; stored values fill in the fields the request leaves out
     const taxTouched = dto.taxIdType !== undefined || dto.taxIdNumber !== undefined || dto.nitku !== undefined || dto.isPkp !== undefined;

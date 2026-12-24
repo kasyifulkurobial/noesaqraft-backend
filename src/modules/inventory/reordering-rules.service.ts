@@ -15,6 +15,7 @@ import type {
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
+import { TaxesService } from '../../core/taxes/taxes.service';
 import { PurchaseService } from '../purchase/purchase.service';
 import type { InventoryActor } from './inventory-access';
 import { toBaseQuantity } from './inventory.constants';
@@ -54,6 +55,7 @@ export class ReorderingRulesService {
     private readonly audit: AuditService,
     private readonly ledger: StockLedgerRepository,
     private readonly purchaseService: PurchaseService,
+    private readonly taxes: TaxesService,
   ) {}
 
   async findAll(actor: InventoryActor, q: QueryReorderingRulesDto): Promise<PaginatedResult<ReorderingRuleDto>> {
@@ -386,6 +388,8 @@ export class ReorderingRulesService {
       if (!vendor) continue;
 
       let maxLeadTimeDays = 0;
+      const { map: fiscal } = await this.taxes.fiscalMapper(tenantId, companyId, vendor.id);
+      const taxCodes = await this.prisma.taxCode.findMany({ where: { companyId, id: { in: items.map((it) => it.rule.product.purchaseTaxCodeId).filter((v): v is string => Boolean(v)) } } });
       const orderLines = await Promise.all(
         items.map(async (it) => {
           const suggested = await this.purchaseService.getSuggestedVendorPrice(
@@ -405,7 +409,7 @@ export class ReorderingRulesService {
             unitPrice: suggested ? Number(suggested.unitPrice) : Number(it.rule.product.purchasePrice ?? 0),
             discountPercent: 0,
             leadTimeDays,
-            taxCodeId: it.rule.product.purchaseTaxCodeId ?? null,
+            taxCodeId: fiscal(taxCodes.find((c) => c.id === it.rule.product.purchaseTaxCodeId) ?? null)?.id ?? null,
           };
         }),
       );

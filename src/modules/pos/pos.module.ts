@@ -1,3 +1,4 @@
+import { TaxesModule } from '../../core/taxes/taxes.module';
 import { CompaniesModule } from '../../core/companies/companies.module';
 import { Module } from '@nestjs/common';
 import { PdfService } from '../../common/pdf/pdf.service';
@@ -15,7 +16,7 @@ import { PosLoyaltyAdminService } from './pos-loyalty-admin.service';
 
 // Stock through Inventory (postImmediate), money through the Invoicing ledger; neither depends on POS
 @Module({
-  imports: [CompaniesModule, InvoicingModule, InventoryModule],
+  imports: [CompaniesModule, InvoicingModule, InventoryModule, TaxesModule],
   controllers: [PosController],
   providers: [
     PosActiveGuard,

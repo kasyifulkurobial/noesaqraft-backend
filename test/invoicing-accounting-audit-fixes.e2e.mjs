@@ -473,14 +473,15 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     assert.deepEqual(labels('invoicing-customers-group'), ['Invoices', 'Credit Notes', 'Payments']);
     assert.deepEqual(labels('invoicing-vendors-group'), ['Bills', 'Payments']);
     assert.deepEqual(labels('invoicing-tax-reporting-group'), ['e-Faktur', 'Bukti Potong (PPh)', 'Reporting']);
-    assert.ok(group('invoicing-configuration-group'));
+    assert.deepEqual(labels('invoicing-configuration-group'), ['Accounting', 'Invoicing', 'Online Payments']);
     assert.deepEqual(labels('accounting-accounting-group').slice(0, 3), ['Journal Entries', 'Bank & Cash', 'Reconciliation']);
     assert.ok(labels('accounting-accounting-group').includes('Follow-ups'));
     assert.ok(labels('accounting-reporting-group').includes('Financial Reports'));
     assert.ok(group('accounting-configuration-group'));
     // all former paths survive
-    const paths = full.flatMap((n) => [n.path, ...(n.children ?? []).map((c) => c.path)]);
-    for (const p of ['/invoicing/customer-invoices', '/invoicing/vendor-bills', '/invoicing/payments', '/invoicing/credit-notes', '/invoicing/efaktur', '/invoicing/bukti-potong', '/invoicing/reporting', '/invoicing/configuration', '/invoicing/payment-terms', '/accounting/entries', '/accounting/accounts', '/accounting/ledger', '/accounting/bank', '/accounting/reconciliation', '/accounting/matching', '/accounting/reports', '/accounting/analytic', '/accounting/analytic/report', '/accounting/follow-ups', '/accounting/periods', '/accounting/configuration']) {
+    const pathsOf = (n) => [n.path, ...(n.children ?? []).flatMap(pathsOf)];
+    const paths = full.flatMap(pathsOf);
+    for (const p of ['/invoicing/customer-invoices', '/invoicing/vendor-bills', '/invoicing/payments', '/invoicing/credit-notes', '/invoicing/efaktur', '/invoicing/bukti-potong', '/invoicing/reporting', '/invoicing/taxes', '/invoicing/journals', '/invoicing/configuration', '/invoicing/payment-terms', '/accounting/entries', '/accounting/accounts', '/accounting/ledger', '/accounting/bank', '/accounting/reconciliation', '/accounting/matching', '/accounting/reports', '/accounting/analytic', '/accounting/analytic/report', '/accounting/follow-ups', '/accounting/periods', '/accounting/configuration']) {
       assert.ok(paths.includes(p), `${p} is still reachable`);
     }
     // a reader of invoices only does not see the Payments or Reporting entries

@@ -106,7 +106,7 @@ export interface TaxSnapshot {
 export function taxSnapshotOf(code: TaxCode | null, withholdingCode: WithholdingTaxCode | null = null): TaxSnapshot {
   return {
     taxCodeId: code?.id ?? null,
-    taxNameSnapshot: code?.name ?? null,
+    taxNameSnapshot: code ? code.invoiceLabel || code.name : null,
     taxRate: code?.rate ?? ZERO,
     taxDppNumerator: code?.dppNumerator ?? 1,
     taxDppDenominator: code?.dppDenominator ?? 1,

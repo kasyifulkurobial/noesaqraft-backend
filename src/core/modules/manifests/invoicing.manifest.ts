@@ -74,12 +74,34 @@ export const invoicingManifest: ModuleManifest = {
       id: 'invoicing-configuration-group',
       label: 'Configuration',
       icon: 'mdi-cog-outline',
-      path: '/invoicing/configuration',
+      path: '/invoicing/taxes',
       order: 50,
       permissions: READ,
       children: [
-        { id: 'invoicing-config-settings', label: 'Settings & Taxes', icon: 'mdi-cog-outline', path: '/invoicing/configuration', order: 10, permissions: READ },
-        { id: 'invoicing-config-payment-terms', label: 'Payment Terms', icon: 'mdi-calendar-clock-outline', path: '/invoicing/payment-terms', order: 20, permissions: READ },
+        // Sections as in Odoo 19 (Accounting | Invoicing | Online Payments); only pages that exist
+        {
+          id: 'invoicing-config-accounting-section', label: 'Accounting', icon: 'mdi-book-open-page-variant-outline', path: '', order: 10,
+          children: [
+            { id: 'invoicing-config-taxes', label: 'Taxes', icon: 'mdi-percent-outline', path: '/invoicing/taxes', order: 10, permissions: READ },
+            { id: 'invoicing-config-journals', label: 'Journals', icon: 'mdi-book-outline', path: '/invoicing/journals', order: 20, permissions: READ },
+            { id: 'invoicing-config-fiscal-positions', label: 'Fiscal Positions', icon: 'mdi-swap-horizontal', path: '/invoicing/fiscal-positions', order: 25, permissions: READ },
+            { id: 'invoicing-config-settings', label: 'Accounts & Withholding', icon: 'mdi-tune-variant', path: '/invoicing/configuration', order: 30, permissions: READ },
+          ],
+        },
+        {
+          id: 'invoicing-config-invoicing-section', label: 'Invoicing', icon: 'mdi-receipt-text-outline', path: '', order: 20,
+          children: [
+            { id: 'invoicing-config-payment-terms', label: 'Payment Terms', icon: 'mdi-calendar-clock-outline', path: '/invoicing/payment-terms', order: 10, permissions: READ },
+            { id: 'invoicing-config-product-categories', label: 'Product Categories', icon: 'mdi-shape-outline', path: '/products/categories', order: 20, permissions: ['products.categories.manage'] },
+          ],
+        },
+        {
+          id: 'invoicing-config-online-payments-section', label: 'Online Payments', icon: 'mdi-credit-card-settings-outline', path: '', order: 30,
+          children: [
+            { id: 'invoicing-config-payment-providers', label: 'Payment Providers', icon: 'mdi-credit-card-settings-outline', path: '/sales/payment-providers', order: 10, permissions: ['sales.read'] },
+            { id: 'invoicing-config-payment-methods', label: 'Payment Methods', icon: 'mdi-credit-card-multiple-outline', path: '/sales/payment-methods', order: 20, permissions: ['sales.read'] },
+          ],
+        },
       ],
     },
   ],

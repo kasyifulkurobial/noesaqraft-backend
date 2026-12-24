@@ -179,7 +179,7 @@ export class PaymentsService {
             },
           },
         });
-        for (const a of allocations) await this.invoices.adjustPaid(tx, a.doc.id, a.amount);
+        for (const a of allocations) await this.invoices.adjustPaid(tx, a.doc.id, a.amount, { userId: actor.userId, date: paymentDate });
 
         // Inbound: cash/bank up, receivable (or payable refund) down. Outbound is the mirror.
         const partnerAccount = await this.ledger.accountByRole(tx, actor.companyId, meta.side === 'CUSTOMER' ? 'RECEIVABLE' : 'PAYABLE');
@@ -363,7 +363,7 @@ export class PaymentsService {
 
       const invoiceIds = payment.allocations.map((a) => a.invoiceId);
       await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, invoiceIds);
-      for (const a of payment.allocations) await this.invoices.reverseAllocation(tx, a.id, a.invoiceId, null, a.amount);
+      for (const a of payment.allocations) await this.invoices.reverseAllocation(tx, a.id, a.invoiceId, null, a.amount, actor.userId);
       // The documents are due again: posted credit notes that settled nothing while they were paid settle them now
       await this.invoices.reapplyCreditNotes(tx, actor, invoiceIds);
       await this.ledger.reverseEntries(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id }, reason, createdById: actor.userId, date: jakartaDay() });

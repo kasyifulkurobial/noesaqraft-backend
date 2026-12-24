@@ -21,6 +21,8 @@ import { PosLoyaltyService } from './pos-loyalty.service';
 import { PosSessionsService } from './pos-sessions.service';
 import { CONCURRENCY, TX, ledgerDate, localDayStart, addDays, nextDocumentNumber, requestHash } from './pos.constants';
 import { CancelOrderDto, CheckoutDto, QueryCatalogDto, QueryOrdersDto, VerifyPaymentDto } from './dto/pos.dto';
+import { taxPostings } from '../../core/taxes/tax-distribution';
+import { TaxesService } from '../../core/taxes/taxes.service';
 
 const QTY_DP = 4;
 
@@ -111,6 +113,7 @@ export class PosOrdersService {
     private readonly loyalty: PosLoyaltyService,
     private readonly events: DomainEventsService,
     private readonly fefo: LotFefoService,
+    private readonly taxes: TaxesService,
   ) {}
 
   // -------------------------------------------------------------
@@ -214,7 +217,7 @@ export class PosOrdersService {
       salePrice: (resolved?.price ?? p.salePrice).toFixed(2),
       priceListName: resolved?.priceListName ?? null,
       available: p.productType === 'GOODS' ? Prisma.Decimal.max(available.get(p.id) ?? ZERO, ZERO).toFixed(QTY_DP) : null,
-      tax: code ? { name: code.name, rule: taxRuleOfLine(taxSnapshotOf(code))! } : null,
+      tax: code ? { id: code.id, name: code.name, rule: taxRuleOfLine(taxSnapshotOf(code))! } : null,
     };
   }
 
@@ -544,6 +547,8 @@ export class PosOrdersService {
       include: { baseUom: true, saleTaxCode: true },
     });
     const isPkp = await this.isPkp(actor);
+    // The customer's fiscal position may swap or remove the product's tax
+    const { map: fiscal } = await this.taxes.fiscalMapper(actor.tenantId, actor.companyId, dto.customerId);
     const uomIds = dto.lines.map((l) => l.uomId).filter((v): v is string => Boolean(v));
     const uoms = uomIds.length ? await this.prisma.uom.findMany({ where: { id: { in: uomIds }, tenantId: actor.tenantId, isActive: true } }) : [];
     // Quantity per product in base units (all lines of the product together), for price-list minimum quantities
@@ -568,7 +573,7 @@ export class PosOrdersService {
       return {
         // Amounts and PPN from the shared calculator (the product's sale tax; register prices usually include it)
         // Amounts use the cashier's discount plus the loyalty share; the stored percent stays the cashier's own
-        ...taxedLine(quantity, unitPrice, new Prisma.Decimal(100).sub(new Prisma.Decimal(100).sub(pct).mul(new Prisma.Decimal(100).sub(rewardShare)).div(100)), this.lineTaxCode(p, isPkp)),
+        ...taxedLine(quantity, unitPrice, new Prisma.Decimal(100).sub(new Prisma.Decimal(100).sub(pct).mul(new Prisma.Decimal(100).sub(rewardShare)).div(100)), fiscal(this.lineTaxCode(p, isPkp))),
         productId: p.id,
         productNameSnapshot: p.name,
         productSkuSnapshot: p.internalReference,
@@ -717,9 +722,10 @@ export class PosOrdersService {
     const credits: Array<{ accountId: string; partnerId?: string | null; label: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }> = [
       { accountId: revenue.id, partnerId: order.customerId, label: `Penjualan POS ${orderNumber}`, credit: untaxed },
     ];
-    if (!order.taxTotal.isZero()) {
-      const vat = await this.ledger.accountByRole(tx, actor.companyId, 'VAT_OUTPUT');
-      credits.push({ accountId: vat.id, label: `PPN Keluaran POS ${orderNumber}`, credit: order.taxTotal });
+    for (const part of await taxPostings(tx, actor.companyId, order.lines, 'invoice')) {
+      if (part.amount.isZero()) continue;
+      const vat = part.accountId ?? (await this.ledger.accountByRole(tx, actor.companyId, 'VAT_OUTPUT')).id;
+      credits.push({ accountId: vat, label: `PPN Keluaran POS ${orderNumber}`, credit: part.amount });
     }
     if (!order.roundingAmount.isZero()) {
       const acc = await this.ledger.accountByRole(tx, actor.companyId, 'CASH_ROUNDING');

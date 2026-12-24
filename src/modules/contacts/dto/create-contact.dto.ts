@@ -154,6 +154,10 @@ export class CreateContactDto {
   notes?: string;
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid fiscal position' })
+  fiscalPositionId?: string | null;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => CreateContactAddressDto)
   address?: CreateContactAddressDto;

@@ -8,6 +8,7 @@ import { TaxActor, TaxesService } from './taxes.service';
 import {
   CreateTaxCodeDto,
   CreateWithholdingTaxCodeDto,
+  FiscalPositionInputDto,
   QueryTaxCodesDto,
   UpdateTaxCodeDto,
   UpdateWithholdingTaxCodeDto,
@@ -37,6 +38,31 @@ export class TaxesController {
   @RequirePermissions('invoicing.manage')
   update(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: UpdateTaxCodeDto) {
     return this.taxes.update(actorOf(user), id, dto);
+  }
+
+  @Authenticated()
+  @Get('fiscal-positions')
+  listFiscalPositions(@CurrentUser() user: AuthenticatedRequestUser) {
+    return this.taxes.listFiscalPositions(actorOf(user));
+  }
+
+  @Post('fiscal-positions')
+  @RequirePermissions('invoicing.manage')
+  createFiscalPosition(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: FiscalPositionInputDto) {
+    return this.taxes.saveFiscalPosition(actorOf(user), dto);
+  }
+
+  @Patch('fiscal-positions/:id')
+  @RequirePermissions('invoicing.manage')
+  updateFiscalPosition(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: FiscalPositionInputDto) {
+    return this.taxes.saveFiscalPosition(actorOf(user), dto, id);
+  }
+
+  /** Read by every document form: how this partner's fiscal position changes the default taxes. */
+  @Authenticated()
+  @Get('fiscal-map/:partnerId')
+  fiscalMap(@CurrentUser() user: AuthenticatedRequestUser, @Param('partnerId', new ParseUUIDPipe()) partnerId: string) {
+    return this.taxes.fiscalMap(actorOf(user), partnerId);
   }
 
   // -------------------------------------------------------------

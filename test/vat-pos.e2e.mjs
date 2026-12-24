@@ -177,6 +177,140 @@ test('Nusa ERP — PPN at the POS and cash rounding E2E (Phase 17.2c)', async (t
     assert.equal(rep.data.totals.refunds, '44777.00', 'refunds without PPN');
   });
 
+  await t.test('tax distribution splits the PPN journal of sales, refunds, invoices and credit notes', async () => {
+    const accounts = (await api('GET', '/invoicing/accounts', A())).data;
+    const [x, y] = accounts.filter((a) => a.type === 'EXPENSE' && a.isActive);
+    const receivable = accounts.find((a) => a.role === 'RECEIVABLE');
+    const k = code('PPN12-K');
+    const save = (body) => api('PATCH', `/taxes/${k}`, { ...A(), body });
+    const split = (inv, ref) => ({ invoice: [{ percent: 60, accountId: null }, { percent: 40, accountId: inv }], refund: [{ percent: 60, accountId: null }, { percent: 40, accountId: ref }] });
+
+    assert.equal((await save({ distribution: { invoice: [{ percent: 90 }], refund: [{ percent: 90 }] } })).status, 400, 'must add up to 100%');
+    assert.equal((await save({ distribution: { invoice: [{ percent: 100 }], refund: [{ percent: 50 }, { percent: 50 }] } })).status, 400, 'both sides alike');
+    assert.equal((await save({ distribution: split(receivable.id, y.id) })).status, 400, 'no receivable account');
+    ok(await save({ distribution: split(x.id, y.id), supplyScope: 'SERVICE' }), 'a used tax still takes settings');
+    try {
+      const sale = await checkout([{ productId: ctx.jasa, quantity: 1 }], [{ paymentMethodId: ctx.cash, amount: 11100 }]);
+      ok(sale, 'sale with split tax');
+      const e = entryOf(sale.data);
+      assert.deepEqual([byCode(e, '2310'), byCode(e, x.code)], [-660, -440]);
+      const back = await api('POST', `/pos/orders/${sale.data.id}/refunds`, { ...A(), body: { idempotencyKey: randomUUID(), paymentMethodId: ctx.cash, sessionId: ctx.session, reason: 'Retur', confirmed: true, lines: [{ orderLineId: sale.data.lines[0].id, quantity: 1, restock: false }] } });
+      ok(back, 'refund with split tax');
+      const r = back.data.refunds[0].journalEntries[0];
+      assert.deepEqual([byCode(r, '2310'), byCode(r, y.code)], [660, 440]);
+
+      const partner = await api('POST', '/contacts', { ...A(), body: { name: `Split ${TAG}`, type: 'COMPANY', isCustomer: true } });
+      ok(partner, 'partner');
+      const inv = await api('POST', '/invoicing/invoices', { ...A(), body: { documentType: 'CUSTOMER_INVOICE', partnerId: partner.data.id, lines: [{ description: 'Jasa', quantity: 1, unitPrice: 1000000, taxCodeId: k }] } });
+      ok(inv, 'invoice');
+      const posted = await api('POST', `/invoicing/invoices/${inv.data.id}/post`, { ...A(), body: { version: inv.data.version } });
+      ok(posted, 'post invoice');
+      const ie = posted.data.journalEntries[0];
+      assert.deepEqual([byCode(ie, '2310'), byCode(ie, x.code)], [-66000, -44000]);
+      const cn = await api('POST', `/invoicing/invoices/${inv.data.id}/credit-note`, A());
+      ok(cn, 'credit note');
+      const cnPosted = await api('POST', `/invoicing/invoices/${cn.data.invoice.id}/post`, { ...A(), body: { version: (await api('GET', `/invoicing/invoices/${cn.data.invoice.id}`, A())).data.version } });
+      ok(cnPosted, 'post credit note');
+      const ce = cnPosted.data.journalEntries[0];
+      assert.deepEqual([byCode(ce, '2310'), byCode(ce, y.code)], [66000, 44000]);
+    } finally {
+      ok(await save({ distribution: { invoice: [{ percent: 100 }], refund: [{ percent: 100 }] }, supplyScope: null }), 'reset');
+    }
+  });
+
+  await t.test('a tax due on payment waits on the transition account and follows the payments', async () => {
+    const accounts = (await api('GET', '/invoicing/accounts', A())).data;
+    const x = accounts.find((a) => a.type === 'EXPENSE' && a.isActive);
+    const k = code('PPN12-K');
+    const save = (body) => api('PATCH', `/taxes/${k}`, { ...A(), body });
+    assert.equal((await save({ exigibility: 'ON_PAYMENT' })).status, 400, 'needs a transition account');
+    ok(await save({ exigibility: 'ON_PAYMENT', cashBasisAccountId: x.id, invoiceLabel: 'PPN kas' }), 'cash basis');
+    try {
+      const partner = await api('POST', '/contacts', { ...A(), body: { name: `Kas ${TAG}`, type: 'COMPANY', isCustomer: true } });
+      const inv = await api('POST', '/invoicing/invoices', { ...A(), body: { documentType: 'CUSTOMER_INVOICE', partnerId: partner.data.id, lines: [{ description: 'Jasa', quantity: 1, unitPrice: 1000000, taxCodeId: k }] } });
+      ok(inv, 'invoice');
+      assert.equal(inv.data.lines[0].taxName, 'PPN kas', 'label on invoices');
+      const posted = await api('POST', `/invoicing/invoices/${inv.data.id}/post`, { ...A(), body: { version: inv.data.version } });
+      ok(posted, 'post');
+      const entry = posted.data.journalEntries[0];
+      assert.deepEqual([byCode(entry, '2310'), byCode(entry, x.code)], [0, -110000], 'PPN waits');
+
+      const balance = async (accountCode) => {
+        const rows = await prisma.journalEntryLine.findMany({ where: { entry: { invoiceId: inv.data.id }, account: { code: accountCode, companyId: ctx.hq } } });
+        return rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0);
+      };
+      const bank = (await api('GET', '/accounting/journals', A())).data.find((j) => j.code === 'BNK');
+      const pay = (amount) => api('POST', '/invoicing/payments', { ...A(), body: { idempotencyKey: randomUUID(), journalId: bank.id, method: 'BANK_TRANSFER', allocations: [{ invoiceId: inv.data.id, amount }] } });
+      const first = await pay(370000);
+      ok(first, 'part payment');
+      assert.deepEqual([await balance('2310'), await balance(x.code)], [-36666.67, -73333.33], 'a third of the PPN moved');
+      const rest = await pay(740000);
+      ok(rest, 'final payment');
+      assert.deepEqual([await balance('2310'), await balance(x.code)], [-110000, 0], 'all of it moved, no rounding left');
+      ok(await api('POST', `/invoicing/payments/${rest.data.id}/cancel`, { ...A(), body: { reason: 'Salah input', version: rest.data.version } }), 'cancel a payment');
+      assert.deepEqual([await balance('2310'), await balance(x.code)], [-36666.67, -73333.33]);
+      ok(await api('POST', `/invoicing/payments/${first.data.id}/cancel`, { ...A(), body: { reason: 'Salah input', version: first.data.version } }), 'cancel the other');
+      assert.deepEqual([await balance('2310'), await balance(x.code)], [0, -110000]);
+      // A credit note settles the unpaid invoice: both move their PPN and net to zero
+      const cn = await api('POST', `/invoicing/invoices/${inv.data.id}/credit-note`, A());
+      ok(cn, 'credit note');
+      const draft = (await api('GET', `/invoicing/invoices/${cn.data.invoice.id}`, A())).data;
+      ok(await api('POST', `/invoicing/invoices/${draft.id}/post`, { ...A(), body: { version: draft.version } }), 'post credit note');
+      const both = async (accountCode) => {
+        const rows = await prisma.journalEntryLine.findMany({ where: { entry: { invoiceId: { in: [inv.data.id, draft.id] } }, account: { code: accountCode, companyId: ctx.hq } } });
+        return rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0);
+      };
+      assert.deepEqual([await both('2310'), await both(x.code)], [0, 0], 'credit note cancels the PPN');
+      const posted2 = (await api('GET', `/invoicing/invoices/${draft.id}`, A())).data;
+      ok(await api('POST', `/invoicing/invoices/${draft.id}/cancel`, { ...A(), body: { reason: 'Batal', version: posted2.version } }), 'cancel the credit note');
+      assert.deepEqual([await both('2310'), await both(x.code)], [0, -110000], 'the invoice waits again');
+      const fresh = await api('GET', `/invoicing/invoices/${inv.data.id}`, A());
+      ok(await api('POST', `/invoicing/invoices/${inv.data.id}/cancel`, { ...A(), body: { reason: 'Batal', version: fresh.data.version } }), 'cancel the invoice');
+      assert.deepEqual([await balance('2310'), await balance(x.code), await balance('1100')], [0, 0, 0], 'nothing left over');
+    } finally {
+      ok(await save({ exigibility: 'ON_INVOICE', cashBasisAccountId: null, invoiceLabel: '' }), 'reset');
+    }
+  });
+
+  await t.test('fiscal position swaps or removes the default tax, by hand or detected', async () => {
+    const k = code('PPN12-K');
+    const position = async (body) => {
+      const r = await api('POST', '/taxes/fiscal-positions', { ...A(), body });
+      ok(r, 'fiscal position');
+      return r.data.id;
+    };
+    const contact = async (body) => {
+      const r = await api('POST', '/contacts', { ...A(), body: { type: 'COMPANY', isCustomer: true, ...body } });
+      ok(r, 'contact');
+      return r.data.id;
+    };
+    const map = async (partnerId) => (await api('GET', `/taxes/fiscal-map/${partnerId}`, A())).data;
+    const swap = await position({ name: `Bebas ${TAG}`, sequence: 1 });
+    const none = await position({ name: `Tanpa pajak ${TAG}`, sequence: 2 });
+    const auto = await position({ name: `Otomatis ${TAG}`, sequence: 3, autoApply: true, countryCode: 'ID' });
+    try {
+      const zero = await api('POST', '/taxes', { ...A(), body: { code: `Z-${TAG}`, name: 'PPN 0%', scope: 'SALE', rate: 0, dppNumerator: 1, dppDenominator: 1, priceIncluded: false, fiscalPositionIds: [swap], originalTaxIds: [k] } });
+      ok(zero, 'replacement tax');
+      assert.deepEqual([zero.data.fiscalPositionIds, zero.data.originalTaxIds], [[swap], [k]]);
+      const partner = await contact({ name: `FP ${TAG}`, fiscalPositionId: swap });
+      assert.equal((await map(partner)).taxes[k].id, zero.data.id);
+      const sale = await api('POST', '/pos/orders', { ...A(), body: { idempotencyKey: randomUUID(), sessionId: ctx.session, customerId: partner, lines: [{ productId: ctx.jasa, quantity: 1 }], payments: [{ paymentMethodId: ctx.cash, amount: 10000 }] } });
+      ok(sale, 'sale with swapped tax');
+      assert.deepEqual([sale.data.taxTotal, sale.data.totalAmount, sale.data.lines[0].taxCodeId ?? zero.data.id], ['0.00', '10000.00', zero.data.id]);
+
+      const stripped = await contact({ name: `FP none ${TAG}`, fiscalPositionId: none });
+      assert.equal((await map(stripped)).taxes[k], null, 'a position without taxes removes unlinked taxes');
+
+      assert.equal((await map(await contact({ name: `No address ${TAG}` }))).fiscalPositionId, null);
+      const located = await contact({ name: `Alamat ${TAG}`, address: { label: 'Kantor', street: 'Jl. A', city: 'Jakarta' } });
+      assert.equal((await map(located)).fiscalPositionId, auto, 'detected from the address country');
+    } finally {
+      for (const [id, name] of [[swap, `Bebas ${TAG}`], [none, `Tanpa pajak ${TAG}`], [auto, `Otomatis ${TAG}`]]) {
+        ok(await api('PATCH', `/taxes/fiscal-positions/${id}`, { ...A(), body: { name, isActive: false } }), 'archive position');
+      }
+    }
+  });
+
   await t.test('archived default tax stops the sale; non-PKP companies sell without PPN', async () => {
     ok(await api('PATCH', `/taxes/${code('PPN12-K')}`, { ...A(), body: { isActive: false } }), 'archive');
     const blocked = await checkout([{ productId: ctx.jasa, quantity: 1 }], [{ paymentMethodId: ctx.cash, amount: 20000 }]);

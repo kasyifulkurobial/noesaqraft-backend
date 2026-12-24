@@ -13,6 +13,7 @@ import { PosOrdersService } from './pos-orders.service';
 import { PosSessionsService } from './pos-sessions.service';
 import { TX, ledgerDate, nextDocumentNumber, requestHash } from './pos.constants';
 import { RefundDto } from './dto/pos.dto';
+import { taxPostings } from '../../core/taxes/tax-distribution';
 
 /**
  * Returns and refunds against a completed order. The original order, payments and entries are never
@@ -184,6 +185,12 @@ export class PosRefundsService {
         const creditAccountId = method.type === 'CASH' ? cashJournal!.defaultAccountId : method.journal?.defaultAccountId;
         if (!creditAccountId) throw new BadRequestException(`Method ${method.name} has no cash/bank account yet`);
         const revenue = await this.ledger.accountByRole(tx, actor.companyId, 'SALES_REVENUE');
+        const taxLines: Array<{ accountId: string; label: string; debit: Prisma.Decimal }> = [];
+        for (const part of await taxPostings(tx, actor.companyId, planned.map((p) => ({ taxCodeId: p.line.taxCodeId, taxAmount: p.taxAmount })), 'refund')) {
+          if (part.amount.isZero()) continue;
+          const vat = part.accountId ?? (await this.ledger.accountByRole(tx, actor.companyId, 'VAT_OUTPUT')).id;
+          taxLines.push({ accountId: vat, label: `PPN retur ${refundNumber}`, debit: part.amount });
+        }
         const journalEntryId = await this.ledger.post(tx, {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
@@ -194,7 +201,7 @@ export class PosRefundsService {
           createdById: actor.userId,
           lines: [
             { accountId: revenue.id, partnerId: order.customerId, label: `Retur penjualan ${order.orderNumber}`, debit: amount.sub(taxAmount) },
-            ...(taxAmount.isZero() ? [] : [{ accountId: (await this.ledger.accountByRole(tx, actor.companyId, 'VAT_OUTPUT')).id, label: `PPN retur ${refundNumber}`, debit: taxAmount }]),
+            ...taxLines,
             ...(rounding.isZero()
               ? []
               : [{ accountId: (await this.ledger.accountByRole(tx, actor.companyId, 'CASH_ROUNDING')).id, label: `Pembulatan tunai ${refundNumber}`, ...(rounding.gt(0) ? { debit: rounding } : { credit: rounding.abs() }) }]),

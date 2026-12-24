@@ -72,10 +72,18 @@ export class InvoicingPdfService {
               { label: 'SISA TAGIHAN:', amount: Number(inv.amountDue), bold: true },
             ]
           : [],
-      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.notes].filter(Boolean).join('\n') || null,
+      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.notes, ...(await this.legalNotes(actor, inv.lines))].filter(Boolean).join('\n') || null,
       footerNote: NOT_TAX_DOCUMENT,
     });
     return { buffer, filename: `${number.replace(/\//g, '-')}.pdf` };
+  }
+
+  /** Legal mentions of the taxes on the document, each once */
+  private async legalNotes(actor: InvoicingActor, lines: Array<{ taxCodeId?: string | null }>): Promise<string[]> {
+    const ids = lines.map((l) => l.taxCodeId).filter((v): v is string => Boolean(v));
+    if (!ids.length) return [];
+    const codes = await this.prisma.taxCode.findMany({ where: { companyId: actor.companyId, id: { in: ids }, legalNotes: { not: null } }, select: { legalNotes: true } });
+    return [...new Set(codes.map((c) => c.legalNotes!))];
   }
 
   async paymentPdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {

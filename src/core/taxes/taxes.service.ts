@@ -1,11 +1,13 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, TaxCode, TaxScope, WithholdingTaxCode } from '@prisma/client';
-import type { TaxCodeDto, WithholdingTaxCodeDto } from '@nusa-erp/core-manifest';
+import { FiscalPosition, Prisma, TaxCode, TaxScope, WithholdingTaxCode } from '@prisma/client';
+import type { FiscalMapDto, FiscalPositionDto, TaxCodeDto, TaxDistribution, TaxDistributionLine, WithholdingTaxCodeDto } from '@nusa-erp/core-manifest';
+import { distributionOf } from './tax-distribution';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, changesOf, providedFields } from '../audit/audit.service';
 import {
   CreateTaxCodeDto,
   CreateWithholdingTaxCodeDto,
+  FiscalPositionInputDto,
   QueryTaxCodesDto,
   UpdateTaxCodeDto,
   UpdateWithholdingTaxCodeDto,
@@ -65,7 +67,7 @@ export class TaxesService {
     await this.ensureDefaults(actor.tenantId, actor.companyId);
     const codes = await this.prisma.taxCode.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId, ...(q.scope ? { scope: q.scope } : {}), ...(q.includeInactive ? {} : { isActive: true }) },
-      include: { _count: { select: { invoiceLines: true, salesOrderLines: true, purchaseOrderLines: true, posOrderLines: true } } },
+      include: { ...SETTINGS, _count: { select: { invoiceLines: true, salesOrderLines: true, purchaseOrderLines: true, posOrderLines: true } } },
       orderBy: [{ scope: 'asc' }, { code: 'asc' }],
     });
     return codes.map((c) => toDto(c, c._count.invoiceLines + c._count.salesOrderLines + c._count.purchaseOrderLines + c._count.posOrderLines > 0));
@@ -74,6 +76,7 @@ export class TaxesService {
   async create(actor: TaxActor, dto: CreateTaxCodeDto): Promise<TaxCodeDto> {
     const code = dto.code.trim().toUpperCase();
     assertRule(dto.dppNumerator, dto.dppDenominator);
+    const settings = await this.settingsData(actor, dto, dto.scope);
     try {
       const created = await this.prisma.taxCode.create({
         data: {
@@ -86,7 +89,13 @@ export class TaxesService {
           dppNumerator: dto.dppNumerator,
           dppDenominator: dto.dppDenominator,
           priceIncluded: dto.priceIncluded,
+          ...settings.details,
+          supplyScope: settings.supplyScope,
+          distribution: settings.distribution,
+          fiscalPositions: { connect: settings.fiscalPositions },
+          originalTaxes: { connect: settings.originalTaxes },
         },
+        include: SETTINGS,
       });
       await this.log(actor, 'TAX_CODE_CREATED', created.id, { code, scope: dto.scope, rate: dto.rate });
       return toDto(created, false);
@@ -106,9 +115,15 @@ export class TaxesService {
       throw new BadRequestException('This tax code is already used on documents; its rate, DPP and scope cannot be changed. Create a new tax code.');
     }
     assertRule(dto.dppNumerator ?? existing.dppNumerator, dto.dppDenominator ?? existing.dppDenominator);
+    const settings = await this.settingsData(actor, dto, dto.scope ?? existing.scope, id, existing);
     const updated = await this.prisma.taxCode.update({
       where: { id },
       data: {
+        ...settings.details,
+        supplyScope: settings.supplyScope,
+        distribution: settings.distribution,
+        fiscalPositions: dto.fiscalPositionIds && { set: settings.fiscalPositions },
+        originalTaxes: dto.originalTaxIds && { set: settings.originalTaxes },
         name: dto.name?.trim(),
         isActive: dto.isActive,
         scope: dto.scope,
@@ -117,12 +132,173 @@ export class TaxesService {
         dppDenominator: dto.dppDenominator,
         priceIncluded: dto.priceIncluded,
       },
+      include: SETTINGS,
     });
     await this.log(actor, 'TAX_CODE_UPDATED', id, {
       updatedFields: providedFields(dto),
       ...changesOf(existing as unknown as Record<string, unknown>, updated as unknown as Record<string, unknown>, ['name', 'isActive', 'scope', 'rate', 'dppNumerator', 'dppDenominator', 'priceIncluded']),
     });
     return toDto(updated, inUse);
+  }
+
+  private async assertTaxAccounts(own: { tenantId: string; companyId: string }, ids: string[], what: string): Promise<void> {
+    const found = await this.prisma.financialAccount.count({
+      where: { ...own, id: { in: ids }, isActive: true, OR: [{ role: null }, { role: { notIn: ['RECEIVABLE', 'PAYABLE'] } }] },
+    });
+    if (found !== ids.length) throw new BadRequestException(`${what} was not found, is archived, or is a receivable/payable account`);
+  }
+
+  /** Checks the distribution, fiscal positions and replaced taxes against the active company. */
+  private async settingsData(actor: TaxActor, dto: CreateTaxCodeDto | UpdateTaxCodeDto, scope: TaxScope, id?: string, existing?: TaxCode) {
+    const own = { tenantId: actor.tenantId, companyId: actor.companyId };
+    let distribution: Prisma.InputJsonObject | undefined;
+    if (dto.distribution) {
+      const { invoice, refund } = dto.distribution;
+      const percents = (lines: Array<{ percent: number }>) => lines.map((l) => l.percent).join('/');
+      if (percents(invoice) !== percents(refund)) {
+        throw new BadRequestException('Invoice and refund distribution must have the same lines with the same percentages');
+      }
+      if (!invoice.reduce((acc, l) => acc.add(l.percent), new Prisma.Decimal(0)).eq(100)) {
+        throw new BadRequestException('The tax percentages of the distribution must add up to 100%');
+      }
+      const accountIds = [...new Set([...invoice, ...refund].map((l) => l.accountId).filter((v): v is string => Boolean(v)))];
+      await this.assertTaxAccounts(own, accountIds, 'A distribution account');
+      const clean = (lines: Array<{ percent: number; accountId?: string | null }>) => lines.map((l) => ({ percent: l.percent, accountId: l.accountId ?? null }));
+      distribution = { invoice: clean(invoice), refund: clean(refund) };
+    }
+    const fiscalPositionIds = [...new Set(dto.fiscalPositionIds ?? [])];
+    if (fiscalPositionIds.length && (await this.prisma.fiscalPosition.count({ where: { ...own, id: { in: fiscalPositionIds } } })) !== fiscalPositionIds.length) {
+      throw new BadRequestException('Fiscal position not found');
+    }
+    const originalTaxIds = [...new Set(dto.originalTaxIds ?? [])];
+    if (originalTaxIds.length) {
+      if (id && originalTaxIds.includes(id)) throw new BadRequestException('A tax cannot replace itself');
+      const found = await this.prisma.taxCode.count({ where: { ...own, scope, id: { in: originalTaxIds } } });
+      if (found !== originalTaxIds.length) throw new BadRequestException('A replaced tax was not found or has a different tax type');
+    }
+    const exigibility = dto.exigibility ?? existing?.exigibility ?? 'ON_INVOICE';
+    const cashBasisAccountId = dto.cashBasisAccountId !== undefined ? dto.cashBasisAccountId : (existing?.cashBasisAccountId ?? null);
+    if (exigibility === 'ON_PAYMENT') {
+      if (!cashBasisAccountId) throw new BadRequestException('Choose the cash basis transition account for a tax due on payment');
+      await this.assertTaxAccounts(own, [cashBasisAccountId], 'The cash basis transition account');
+      const vat = await this.prisma.financialAccount.findFirst({ where: { ...own, id: cashBasisAccountId, role: { in: ['VAT_OUTPUT', 'VAT_INPUT'] } }, select: { id: true } });
+      if (vat) throw new BadRequestException('The transition account must be different from the PPN account');
+    }
+    const text = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() || null);
+    return {
+      details: {
+        invoiceLabel: text(dto.invoiceLabel),
+        description: text(dto.description),
+        taxGroup: text(dto.taxGroup),
+        countryCode: text(dto.countryCode),
+        categoryCode: text(dto.categoryCode),
+        legalNotes: text(dto.legalNotes),
+        affectBase: dto.affectBase,
+        exigibility: dto.exigibility,
+        cashBasisAccountId: dto.cashBasisAccountId,
+      },
+      supplyScope: dto.supplyScope,
+      distribution,
+      fiscalPositions: fiscalPositionIds.map((x) => ({ id: x })),
+      originalTaxes: originalTaxIds.map((x) => ({ id: x })),
+    };
+  }
+
+  // -------------------------------------------------------------
+  // FISCAL POSITIONS (Odoo account.fiscal.position)
+  // -------------------------------------------------------------
+
+  async listFiscalPositions(actor: TaxActor): Promise<FiscalPositionDto[]> {
+    const rows = await this.prisma.fiscalPosition.findMany({
+      where: { tenantId: actor.tenantId, companyId: actor.companyId },
+      orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
+    });
+    return rows.map(toPositionDto);
+  }
+
+  async saveFiscalPosition(actor: TaxActor, dto: FiscalPositionInputDto, id?: string): Promise<FiscalPositionDto> {
+    const own = { tenantId: actor.tenantId, companyId: actor.companyId };
+    if (id && !(await this.prisma.fiscalPosition.findFirst({ where: { ...own, id }, select: { id: true } }))) {
+      throw new NotFoundException('Fiscal position not found');
+    }
+    const data = {
+      name: dto.name.trim(),
+      sequence: dto.sequence,
+      autoApply: dto.autoApply,
+      vatRequired: dto.vatRequired,
+      countryCode: dto.countryCode === undefined ? undefined : dto.countryCode || null,
+      note: dto.note === undefined ? undefined : dto.note?.trim() || null,
+      isActive: dto.isActive,
+    };
+    try {
+      const saved = id
+        ? await this.prisma.fiscalPosition.update({ where: { id }, data })
+        : await this.prisma.fiscalPosition.create({ data: { ...data, ...own } });
+      await this.audit.log({
+        ...own,
+        userId: actor.userId,
+        action: id ? 'FISCAL_POSITION_UPDATED' : 'FISCAL_POSITION_CREATED',
+        entity: 'FiscalPosition',
+        entityId: saved.id,
+        payload: { ...data },
+      });
+      return toPositionDto(saved);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException(`Fiscal position "${data.name}" already exists`);
+      throw err;
+    }
+  }
+
+  /** The partner's own position wins; otherwise the first "detect automatically" one that matches (Odoo _get_fiscal_position). */
+  private async positionOf(tenantId: string, companyId: string, partnerId: string) {
+    const partner = await this.prisma.contact.findFirst({
+      where: { id: partnerId, tenantId, companyId },
+      select: { fiscalPositionId: true, taxIdType: true, taxIdNumber: true, addresses: { select: { type: true, isPrimary: true, countryCode: true } } },
+    });
+    if (!partner) return null;
+    const include = { taxes: { where: { isActive: true }, include: { ...SETTINGS }, orderBy: { code: 'asc' as const } } };
+    if (partner.fiscalPositionId) {
+      return this.prisma.fiscalPosition.findFirst({ where: { id: partner.fiscalPositionId, tenantId, companyId, isActive: true }, include });
+    }
+    const address = partner.addresses.find((a) => a.type === 'DELIVERY') ?? partner.addresses.find((a) => a.isPrimary) ?? partner.addresses[0];
+    if (!address) return null;
+    const candidates = await this.prisma.fiscalPosition.findMany({
+      where: { tenantId, companyId, isActive: true, autoApply: true },
+      include,
+      orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
+    });
+    const hasVat = partner.taxIdType === 'NPWP' && Boolean(partner.taxIdNumber);
+    return candidates.find((p) => (!p.vatRequired || hasVat) && (!p.countryCode || p.countryCode === address.countryCode)) ?? null;
+  }
+
+  /**
+   * How the partner's fiscal position changes a default tax (Odoo map_tax): a tax of the position that lists it as
+   * "replaces" takes its place; a position without any tax removes the taxes that belong to no position.
+   */
+  async fiscalMapper(tenantId: string, companyId: string, partnerId: string | null | undefined) {
+    const position = partnerId ? await this.positionOf(tenantId, companyId, partnerId) : null;
+    const taxed = position ? await this.prisma.taxCode.findMany({ where: { companyId, fiscalPositions: { some: {} } }, select: { id: true } }) : [];
+    const belongsSomewhere = new Set(taxed.map((t) => t.id));
+    const map = <T extends TaxCode>(tax: T | null): T | TaxCode | null => {
+      if (!position || !tax) return tax;
+      if (!position.taxes.length) return belongsSomewhere.has(tax.id) ? tax : null;
+      return position.taxes.find((t) => t.scope === tax.scope && t.originalTaxes.some((o) => o.id === tax.id)) ?? tax;
+    };
+    return { position, map };
+  }
+
+  async fiscalMap(actor: TaxActor, partnerId: string): Promise<FiscalMapDto> {
+    const { position, map } = await this.fiscalMapper(actor.tenantId, actor.companyId, partnerId);
+    const taxes: FiscalMapDto['taxes'] = {};
+    if (position) {
+      const all = await this.prisma.taxCode.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId, isActive: true }, include: SETTINGS });
+      for (const tax of all) {
+        const mapped = map(tax);
+        if (mapped?.id === tax.id) continue;
+        taxes[tax.id] = mapped ? toDto(mapped as TaxRow, false) : null;
+      }
+    }
+    return { fiscalPositionId: position?.id ?? null, fiscalPositionName: position?.name ?? null, taxes };
   }
 
   // -------------------------------------------------------------
@@ -288,7 +464,15 @@ function assertRule(n: number, d: number) {
   if (n > d) throw new BadRequestException('The DPP factor cannot exceed 1 (numerator ≤ denominator)');
 }
 
-function toDto(c: TaxCode, inUse: boolean): TaxCodeDto {
+const SETTINGS = { fiscalPositions: { select: { id: true } }, originalTaxes: { select: { id: true } } } as const;
+type TaxRow = TaxCode & { fiscalPositions?: Array<{ id: string }>; originalTaxes?: Array<{ id: string }> };
+
+function toPositionDto(p: FiscalPosition): FiscalPositionDto {
+  const { id, name, sequence, autoApply, vatRequired, countryCode, note, isActive } = p;
+  return { id, name, sequence, autoApply, vatRequired, countryCode, note, isActive };
+}
+
+function toDto(c: TaxRow, inUse: boolean): TaxCodeDto {
   return {
     id: c.id,
     code: c.code,
@@ -300,6 +484,19 @@ function toDto(c: TaxCode, inUse: boolean): TaxCodeDto {
     priceIncluded: c.priceIncluded,
     isActive: c.isActive,
     inUse,
+    invoiceLabel: c.invoiceLabel,
+    description: c.description,
+    taxGroup: c.taxGroup,
+    countryCode: c.countryCode,
+    categoryCode: c.categoryCode,
+    legalNotes: c.legalNotes,
+    affectBase: c.affectBase,
+    exigibility: c.exigibility as TaxCodeDto['exigibility'],
+    cashBasisAccountId: c.cashBasisAccountId,
+    supplyScope: (c.supplyScope as TaxCodeDto['supplyScope']) ?? null,
+    distribution: distributionOf(c),
+    fiscalPositionIds: c.fiscalPositions?.map((p) => p.id) ?? [],
+    originalTaxIds: c.originalTaxes?.map((t) => t.id) ?? [],
   };
 }
 

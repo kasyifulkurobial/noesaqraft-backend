@@ -75,6 +75,10 @@ export class UpdateContactDto {
   @MaxLength(2000)
   notes?: string;
 
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid fiscal position' })
+  fiscalPositionId?: string | null;
+
   /** null clears the main address */
   @IsOptional()
   @ValidateNested()

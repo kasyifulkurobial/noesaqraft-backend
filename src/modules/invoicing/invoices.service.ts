@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
@@ -18,6 +19,7 @@ import { ApplyCreditDto, CancelDto, CreateInvoiceDto, InvoiceLineDto, QueryInvoi
 import { OrderQuantitiesService } from './order-quantities.service';
 import { validateDistribution, distributionJson, readDistribution } from '../../core/analytics/analytic-distribution';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
+import { taxPostings } from '../../core/taxes/tax-distribution';
 
 export interface InvoicingActor {
   tenantId: string;
@@ -55,6 +57,13 @@ export function assertAmountsFit(lines: LineCreate[]): void {
   if (lineTooLarge || Object.values(totals).some(tooLarge)) {
     throw new BadRequestException('The amount of this document is too large. A line or the document total cannot exceed Rp 9.999.999.999.999,99.');
   }
+}
+
+/** One waiting PPN amount: transition account → PPN account; credit is signed as it was posted on `from`. */
+interface CashBasisPart {
+  from: string;
+  to: string;
+  credit: string;
 }
 
 @Injectable()
@@ -355,7 +364,7 @@ export class InvoicesService {
         await this.hooks.run('vendor-bill.before-post', tx, { tenantId: actor.tenantId, companyId: actor.companyId, documentId: inv.id });
       }
 
-      const { entryLines, lineAccounts } = await this.buildEntryLines(tx, actor.companyId, inv);
+      const { entryLines, lineAccounts, cashBasis } = await this.buildEntryLines(tx, actor.companyId, inv);
       const journal = await this.ledger.journalByCode(tx, actor.companyId, meta.journalCode);
       const documentNumber = await this.repo.generateNumber(tx, actor.tenantId, actor.companyId, meta.sequenceType, inv.isDownPayment ? (meta.isCreditNote ? 'RDP' : 'DP') : meta.prefix, inv.invoiceDate);
 
@@ -380,6 +389,7 @@ export class InvoicesService {
           status: 'POSTED',
           documentNumber,
           postedAt: new Date(),
+          cashBasis: cashBasis.length ? (cashBasis as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
           ...(settledByDownPayment ? { paymentState: 'PAID' as const } : {}),
           // Tax identity as of posting (the legal moment), frozen afterwards; credit notes keep the original's
           ...(meta.isCreditNote ? {} : taxSnapshot(partner)),
@@ -427,19 +437,20 @@ export class InvoicesService {
         // A posted credit note that settled nothing yet (the document was paid when it was issued) still belongs to this document
         const creditNotes = await tx.invoice.count({ where: { reversedInvoiceId: id, status: 'POSTED' } });
         if (creditNotes > 0) throw new BadRequestException('The document has credit notes. Cancel the credit notes first.');
-        await this.ledger.assertOriginalsInOpenPeriod(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { invoiceId: id }, what: 'This document' });
+        const ownEntries: Prisma.JournalEntryWhereInput = { invoiceId: id, NOT: { sourceKey: { startsWith: 'cashbasis:' } } };
+        await this.ledger.assertOriginalsInOpenPeriod(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: ownEntries, what: 'This document' });
         if (inv.isDownPayment) {
           const deducted = await tx.invoiceLine.count({ where: { downPaymentInvoiceId: id, invoice: { status: { not: 'CANCELLED' } } } });
           if (deducted > 0) throw new BadRequestException('This down payment was already deducted on another invoice. Cancel that invoice first.');
         }
         // A cancelled credit note gives back what it had settled on the original document
         const ownApplications = await tx.documentAllocation.findMany({ where: { creditNoteId: id, status: 'ACTIVE' } });
-        for (const a of ownApplications) await this.reverseAllocation(tx, a.id, a.invoiceId, id, a.amount);
+        for (const a of ownApplications) await this.reverseAllocation(tx, a.id, a.invoiceId, id, a.amount, actor.userId);
 
         await this.ledger.reverseEntries(tx, {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
-          where: { invoiceId: id },
+          where: ownEntries,
           reason,
           createdById: actor.userId,
           date: jakartaDay(),
@@ -912,9 +923,17 @@ export class InvoicesService {
       if (diff) push(priceDiffAccount!.id, `${line.productNameSnapshot} (selisih harga)`, diff, readDistribution(line.analyticDistribution));
     }
     // PPN: output tax on the customer side, creditable input tax on the vendor side
-    const taxTotal = sum(inv.lines.map((l) => l.taxAmount));
-    if (!taxTotal.isZero()) {
-      push(await accountId(meta.side === 'CUSTOMER' ? 'VAT_OUTPUT' : 'VAT_INPUT'), meta.side === 'CUSTOMER' ? 'PPN Keluaran' : 'PPN Masukan', taxTotal);
+    // Split by each tax code's distribution; a part without an account goes to the PPN account. A tax due on payment
+    // waits on its transition account, and adjustPaid moves it on as the document is paid.
+    const cashBasis: CashBasisPart[] = [];
+    for (const part of await taxPostings(tx, companyId, inv.lines, meta.isCreditNote ? 'refund' : 'invoice')) {
+      if (part.amount.isZero()) continue;
+      const account = part.accountId ?? (await accountId(meta.side === 'CUSTOMER' ? 'VAT_OUTPUT' : 'VAT_INPUT'));
+      const label = meta.side === 'CUSTOMER' ? 'PPN Keluaran' : 'PPN Masukan';
+      // A document of 0 (fully covered by a down payment) is never paid, so nothing may wait for a payment
+      const waits = part.transitionAccountId && !inv.totalAmount.isZero();
+      push(waits ? part.transitionAccountId! : account, label, part.amount);
+      if (waits) cashBasis.push({ from: part.transitionAccountId!, to: account, credit: (lineOnCredit ? part.amount : part.amount.neg()).toFixed(2) });
     }
     // PPh Withholding (Phase 18.4a): sits on the SAME side as the partner receivable/payable (opposite to lineOnCredit),
     // reducing the net receivable/payable while keeping the gross revenue/expense intact.
@@ -941,7 +960,7 @@ export class InvoicesService {
       label: `${meta.label} ${inv.partnerNameSnapshot}`,
       ...(lineOnCredit ? { debit: inv.totalAmount } : { credit: inv.totalAmount }),
     });
-    return { entryLines, lineAccounts };
+    return { entryLines, lineAccounts, cashBasis };
   }
 
   /**
@@ -1128,8 +1147,8 @@ export class InvoicesService {
     await tx.documentAllocation.create({
       data: { tenantId: actor.tenantId, companyId: actor.companyId, invoiceId: originalId, creditNoteId, amount: applied },
     });
-    await this.adjustPaid(tx, originalId, applied);
-    await this.adjustPaid(tx, creditNoteId, applied);
+    await this.adjustPaid(tx, originalId, applied, { userId: actor.userId });
+    await this.adjustPaid(tx, creditNoteId, applied, { userId: actor.userId });
     return applied;
   }
 
@@ -1241,8 +1260,8 @@ export class InvoicesService {
       await tx.documentAllocation.create({
         data: { tenantId: actor.tenantId, companyId: actor.companyId, invoiceId, amount, ...(dto.paymentId ? { paymentId: dto.paymentId } : { creditNoteId: dto.creditNoteId }) },
       });
-      await this.adjustPaid(tx, invoiceId, amount);
-      if (dto.creditNoteId) await this.adjustPaid(tx, dto.creditNoteId, amount);
+      await this.adjustPaid(tx, invoiceId, amount, { userId: actor.userId });
+      if (dto.creditNoteId) await this.adjustPaid(tx, dto.creditNoteId, amount, { userId: actor.userId });
       return { amount, creditLabel, documentNumber: inv.documentNumber };
     }, TX_OPTIONS);
     await this.log(actor, 'invoicing.credit.applied', invoiceId, { credit: applied.creditLabel, amount: applied.amount.toFixed(2), documentNumber: applied.documentNumber });
@@ -1272,25 +1291,66 @@ export class InvoicesService {
           throw new BadRequestException('This payment settled more than it received (a short pay written off to the difference account). Cancel the payment instead of removing one allocation');
         }
       }
-      await this.reverseAllocation(tx, allocationId, invoiceId, alloc.creditNoteId, alloc.amount);
+      await this.reverseAllocation(tx, allocationId, invoiceId, alloc.creditNoteId, alloc.amount, actor.userId);
       return { amount: alloc.amount };
     }, TX_OPTIONS);
     await this.log(actor, 'invoicing.credit.removed', invoiceId, { allocationId, amount: info.amount.toFixed(2) });
     return this.get(actor, invoiceId);
   }
 
-  async reverseAllocation(tx: Prisma.TransactionClient, allocationId: string, invoiceId: string, creditNoteId: string | null, amount: Prisma.Decimal) {
+  async reverseAllocation(tx: Prisma.TransactionClient, allocationId: string, invoiceId: string, creditNoteId: string | null, amount: Prisma.Decimal, userId: string | null) {
     await tx.documentAllocation.update({ where: { id: allocationId }, data: { status: 'REVERSED' } });
-    await this.adjustPaid(tx, invoiceId, amount.neg());
-    if (creditNoteId) await this.adjustPaid(tx, creditNoteId, amount.neg());
+    await this.adjustPaid(tx, invoiceId, amount.neg(), { userId });
+    if (creditNoteId) await this.adjustPaid(tx, creditNoteId, amount.neg(), { userId });
   }
 
   /** The only code path changing amountPaid; callers hold the invoice row lock. */
-  async adjustPaid(tx: Prisma.TransactionClient, invoiceId: string, delta: Prisma.Decimal) {
-    const inv = await tx.invoice.findUniqueOrThrow({ where: { id: invoiceId }, select: { totalAmount: true, amountPaid: true } });
+  async adjustPaid(tx: Prisma.TransactionClient, invoiceId: string, delta: Prisma.Decimal, by: { userId: string | null; date?: Date }) {
+    const inv = await tx.invoice.findUniqueOrThrow({
+      where: { id: invoiceId },
+      select: { id: true, tenantId: true, companyId: true, partnerId: true, documentNumber: true, totalAmount: true, amountPaid: true, cashBasis: true },
+    });
     const paid = inv.amountPaid.add(delta);
     if (paid.isNegative() || paid.gt(inv.totalAmount)) throw new ConflictException('The allocations exceed the document amount');
     await tx.invoice.update({ where: { id: invoiceId }, data: { amountPaid: paid, paymentState: paymentStateFor(inv.totalAmount, paid) } });
+    await this.moveCashBasisTax(tx, inv, paid, by);
+  }
+
+  /**
+   * Cash basis (Odoo "Based on Payment"): the paid share of the waiting PPN moves from the transition account to the PPN
+   * account; a removed payment moves it back. Shares are rounded on the running total, so full payment moves it exactly.
+   */
+  private async moveCashBasisTax(
+    tx: Prisma.TransactionClient,
+    inv: { id: string; tenantId: string; companyId: string; partnerId: string; documentNumber: string | null; totalAmount: Prisma.Decimal; amountPaid: Prisma.Decimal; cashBasis: Prisma.JsonValue },
+    paid: Prisma.Decimal,
+    by: { userId: string | null; date?: Date },
+  ) {
+    const parts = inv.cashBasis as unknown as CashBasisPart[] | null;
+    if (!parts?.length || inv.totalAmount.isZero()) return;
+    const lines: PostingLine[] = [];
+    for (const part of parts) {
+      const share = (amount: Prisma.Decimal) => money(new Prisma.Decimal(part.credit).mul(amount).div(inv.totalAmount));
+      const move = share(paid).sub(share(inv.amountPaid));
+      if (move.isZero()) continue;
+      const [debit, credit] = move.gt(0) ? [part.from, part.to] : [part.to, part.from];
+      const label = `PPN atas pembayaran ${inv.documentNumber}`;
+      lines.push({ accountId: debit, partnerId: inv.partnerId, label, debit: move.abs() }, { accountId: credit, partnerId: inv.partnerId, label, credit: move.abs() });
+    }
+    if (!lines.length) return;
+    // The journal of the document itself (sales or purchases)
+    const posted = await tx.journalEntry.findFirstOrThrow({ where: { companyId: inv.companyId, sourceKey: `invoice:${inv.id}:post` }, select: { journalId: true } });
+    await this.ledger.post(tx, {
+      tenantId: inv.tenantId,
+      companyId: inv.companyId,
+      journalId: posted.journalId,
+      sourceKey: `cashbasis:${inv.id}:${randomUUID()}`,
+      date: by.date ?? new Date(),
+      reference: `PPN atas pembayaran · ${inv.documentNumber}`,
+      invoiceId: inv.id,
+      createdById: by.userId,
+      lines,
+    });
   }
 
   async log(actor: InvoicingActor, action: string, entityId: string, payload: Record<string, unknown>) {

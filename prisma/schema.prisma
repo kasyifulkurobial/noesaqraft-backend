@@ -329,9 +329,27 @@ model TaxCode {
   dppDenominator Int      @default(1)
   priceIncluded  Boolean  @default(false)
   isActive       Boolean  @default(true)
+  /// Odoo "Tax Scope": GOODS or SERVICE; empty = both
+  supplyScope    String?  @db.VarChar(10)
+  /// Where posting puts the tax: {invoice: [{percent, accountId}], refund: [...]}; empty = 100% on the VAT account
+  distribution   Json?
+  invoiceLabel   String?  @db.VarChar(100)
+  description    String?  @db.VarChar(500)
+  taxGroup       String?  @db.VarChar(60)
+  countryCode    String?  @default("ID") @db.VarChar(2)
+  categoryCode   String?  @db.VarChar(3)
+  legalNotes     String?  @db.VarChar(1000)
+  /// Kept for later: a document line holds one tax, so there is no subsequent tax to affect yet
+  affectBase     Boolean  @default(false)
+  /// ON_INVOICE, or ON_PAYMENT (cash basis: PPN waits on cashBasisAccountId until the document is paid)
+  exigibility       String  @default("ON_INVOICE") @db.VarChar(12)
+  cashBasisAccountId String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  fiscalPositions    FiscalPosition[]    @relation("FiscalPositionTaxes")
+  originalTaxes      TaxCode[]           @relation("TaxReplacement")
+  replacedByTaxes    TaxCode[]           @relation("TaxReplacement")
   tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company            Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   invoiceLines       InvoiceLine[]
@@ -346,6 +364,29 @@ model TaxCode {
   @@unique([companyId, code])
   @@index([tenantId, companyId, scope, isActive])
   @@map("core_tax_codes")
+}
+
+/// Odoo fiscal position: replaces the default taxes for some partners (manual on the contact, or detected)
+model FiscalPosition {
+  id          String   @id @default(uuid())
+  tenantId    String
+  companyId   String
+  name        String   @db.VarChar(100)
+  sequence    Int      @default(10)
+  autoApply   Boolean  @default(false)
+  vatRequired Boolean  @default(false)
+  countryCode String?  @db.VarChar(2)
+  note        String?  @db.VarChar(500)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  taxes    TaxCode[] @relation("FiscalPositionTaxes")
+  contacts Contact[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("core_fiscal_positions")
 }
 
 /// Withholding taxes / PPh Potong-Pungut (Phase 18.4a): deducted from the gross untaxed amount on bills and invoices.
@@ -687,7 +728,9 @@ model Contact {
   isPkp           Boolean     @default(false)
   creditLimit     Decimal     @default(0.00) @db.Decimal(15, 2)
   loyaltyPoints   Int         @default(0)
+  fiscalPositionId String?
 
+  fiscalPosition          FiscalPosition?          @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
   tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company                 Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   parentContact           Contact?                 @relation("ContactHierarchy", fields: [parentContactId], references: [id], onDelete: SetNull)
@@ -2549,6 +2592,8 @@ model Invoice {
   documentNumber           String?             @db.VarChar(50)
   isDownPayment            Boolean             @default(false)
   status                   InvoiceStatus       @default(DRAFT)
+  /// PPN waiting for payment, frozen at posting: [{from, to, credit}] (cash basis)
+  cashBasis                Json?
   paymentState             InvoicePaymentState @default(NOT_PAID)
   partnerId                String
   partnerNameSnapshot      String              @db.VarChar(255)

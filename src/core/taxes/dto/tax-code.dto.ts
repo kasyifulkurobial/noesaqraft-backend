@@ -1,11 +1,102 @@
 import { Transform, Type } from 'class-transformer';
 import { ToNumber } from '../../../common/to-number';
-import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 
 const SCOPES = ['SALE', 'PURCHASE'] as const;
 const WHT_TYPES = ['PPH_23', 'PPH_4_2', 'PPH_21', 'PPH_22'] as const;
+const SUPPLY_SCOPES = ['GOODS', 'SERVICE'];
 
-export class CreateTaxCodeDto {
+export class TaxDistributionLineDto {
+  @ToNumber()
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Distribution percent: at most 2 decimals' })
+  @Min(0.01, { message: 'Distribution percent must be greater than 0' })
+  @Max(100)
+  percent!: number;
+
+  @IsOptional()
+  @IsUUID()
+  accountId?: string | null;
+}
+
+export class TaxDistributionDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => TaxDistributionLineDto)
+  invoice!: TaxDistributionLineDto[];
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => TaxDistributionLineDto)
+  refund!: TaxDistributionLineDto[];
+}
+
+/** Settings that never change the amounts of a document, so they stay editable on a used code */
+class TaxSettingsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  invoiceLabel?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  taxGroup?: string | null;
+
+  @IsOptional()
+  @Matches(/^[A-Z]{2}$/, { message: 'Country: 2-letter code, for example ID' })
+  countryCode?: string | null;
+
+  @IsOptional()
+  @Matches(/^[A-Z]{1,3}$/, { message: 'Invalid tax category code' })
+  categoryCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  legalNotes?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  affectBase?: boolean;
+
+  @IsOptional()
+  @IsIn(['ON_INVOICE', 'ON_PAYMENT'], { message: 'Tax exigibility must be ON_INVOICE or ON_PAYMENT' })
+  exigibility?: 'ON_INVOICE' | 'ON_PAYMENT';
+
+  @IsOptional()
+  @IsUUID()
+  cashBasisAccountId?: string | null;
+
+  @IsOptional()
+  @IsIn(SUPPLY_SCOPES, { message: 'Tax scope must be GOODS or SERVICE' })
+  supplyScope?: 'GOODS' | 'SERVICE' | null;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TaxDistributionDto)
+  distribution?: TaxDistributionDto;
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  fiscalPositionIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  originalTaxIds?: string[];
+}
+
+export class CreateTaxCodeDto extends TaxSettingsDto {
   @IsString()
   @Matches(/^[A-Za-z0-9-]{2,20}$/, { message: 'Tax code: 2–20 characters, letters, digits or hyphens' })
   code!: string;
@@ -40,7 +131,7 @@ export class CreateTaxCodeDto {
   priceIncluded!: boolean;
 }
 
-export class UpdateTaxCodeDto {
+export class UpdateTaxCodeDto extends TaxSettingsDto {
   @IsOptional()
   @IsString()
   @MinLength(2, { message: 'Tax name must be at least 2 characters' })
@@ -149,4 +240,39 @@ export class UpdateWithholdingTaxCodeDto {
   @Min(0.01)
   @Max(100)
   rate?: number;
+}
+
+export class FiscalPositionInputDto {
+  @IsString()
+  @MinLength(2, { message: 'Name must be at least 2 characters' })
+  @MaxLength(100)
+  name!: string;
+
+  @IsOptional()
+  @ToNumber()
+  @IsInt()
+  @Min(0)
+  @Max(9999)
+  sequence?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  autoApply?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  vatRequired?: boolean;
+
+  @IsOptional()
+  @Matches(/^[A-Z]{2}$/, { message: 'Country: 2-letter code, for example ID' })
+  countryCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }

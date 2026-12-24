@@ -1,3 +1,4 @@
+import { TaxesModule } from '../../core/taxes/taxes.module';
 import { InventoryReferenceGuardService } from './inventory-reference-guard.service';
 import { Module } from '@nestjs/common';
 import { InventoryController } from './inventory.controller';
@@ -34,7 +35,7 @@ import { PurchaseModule } from '../purchase/purchase.module';
 
 // PrismaModule, AuditModule and DomainEventsModule are global
 @Module({
-  imports: [CompaniesModule, InvoicingModule, PurchaseModule],
+  imports: [CompaniesModule, InvoicingModule, PurchaseModule, TaxesModule],
   controllers: [InventoryController, LotsController, ReorderingRulesController, ScrapController, OperationTypesController, LandedCostsController, PutawayRulesController, StorageCategoriesController],
   providers: [
     InventoryActiveGuard,
