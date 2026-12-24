@@ -1,3 +1,5 @@
+import { journalSettings } from '../../common/journal-settings';
+import { incomingMailDomain } from './incoming-mail';
 import { jakartaDay } from '../../common/date-range';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -385,20 +387,25 @@ export class InvoicingReportsService {
       defaultAccountId: j.defaultAccountId,
       defaultAccountCode: j.defaultAccount?.code ?? null,
       isActive: j.isActive,
+      ...journalSettings(j),
+      aliasDomain: incomingMailDomain(),
     }));
   }
 
-  /** Additional cash/bank journal with its own asset account (e.g. a second bank account). */
+  /** Additional journal: cash/bank with its own asset account, credit card with its own liability account, or miscellaneous. */
   async createPaymentJournal(actor: InvoicingActor, dto: CreatePaymentJournalDto): Promise<FinancialJournalDto[]> {
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
     const code = dto.code.toUpperCase();
     try {
       await this.prisma.$transaction(async (tx) => {
-        const account = await tx.financialAccount.create({
-          data: { tenantId: actor.tenantId, companyId: actor.companyId, code: dto.accountCode, name: dto.name.trim(), type: 'ASSET' },
-        });
+        const account =
+          dto.type === 'GENERAL'
+            ? null
+            : await tx.financialAccount.create({
+                data: { tenantId: actor.tenantId, companyId: actor.companyId, code: dto.accountCode!, name: dto.name.trim(), type: dto.type === 'CREDIT' ? 'LIABILITY' : 'ASSET' },
+              });
         await tx.financialJournal.create({
-          data: { tenantId: actor.tenantId, companyId: actor.companyId, code, name: dto.name.trim(), type: dto.type, defaultAccountId: account.id },
+          data: { tenantId: actor.tenantId, companyId: actor.companyId, code, name: dto.name.trim(), type: dto.type, defaultAccountId: account?.id, paymentSequence: dto.type !== 'GENERAL' },
         });
       });
     } catch (err) {

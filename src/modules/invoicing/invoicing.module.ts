@@ -1,3 +1,5 @@
+import { MailService } from '../../common/mail/mail.service';
+import { JournalMailService } from './journal-mail.service';
 import { CompaniesModule } from '../../core/companies/companies.module';
 import { TaxesModule } from '../../core/taxes/taxes.module';
 import { Module } from '@nestjs/common';
@@ -37,6 +39,8 @@ import { OrderStatusListener } from './order-status.listener';
     CreditLimitGuardService,
     OrderStatusListener,
     PdfService,
+    MailService,
+    JournalMailService,
   ],
   // Shared ledger infrastructure for the Accounting module (no second ledger)
   exports: [LedgerService, OrderQuantitiesService, OrderInvoicingService, InvoicingRepository, InvoicingReportsService],

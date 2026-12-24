@@ -2407,6 +2407,7 @@ enum FinancialJournalType {
   PURCHASE
   CASH
   BANK
+  CREDIT
   GENERAL
 }
 
@@ -2494,6 +2495,27 @@ model FinancialJournal {
   type             FinancialJournalType
   defaultAccountId String?
   isActive         Boolean              @default(true)
+  /// Credit notes get their own numbering (Odoo "Dedicated Credit Note Sequence")
+  refundSequence   Boolean              @default(true)
+  /// Vendor bills numbered per vendor (purchase journal)
+  selfBilling      Boolean              @default(false)
+  /// Local part of the address that turns incoming mail into draft vendor bills; one mailbox serves all companies
+  aliasName        String?              @unique @db.VarChar(64)
+  /// Who set the alias: the author of what arrives by mail
+  aliasOwnerId     String?
+  /// "Send Copy To": addresses, separated by ';', that receive posted and received documents
+  copyTo           String?              @db.VarChar(500)
+  /// Payment reference printed on customer invoices: INVOICE | PARTNER, then FULL | EUROPEAN | NUMBER
+  referenceType    String               @default("INVOICE") @db.VarChar(10)
+  referenceModel   String               @default("FULL") @db.VarChar(10)
+  /// Payments of a bank, cash or credit card journal are numbered on their own (Odoo "Dedicated Payment Sequence")
+  paymentSequence  Boolean              @default(false)
+  bankAccountNumber String?             @db.VarChar(64)
+  /// UNDEFINED | MANUAL
+  bankFeeds        String               @default("UNDEFINED") @db.VarChar(10)
+  /// Names of the ways money comes in and goes out through this journal
+  inboundMethods   String[]             @default(["Manual Payment"])
+  outboundMethods  String[]             @default(["Manual Payment"])
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
 
@@ -2607,6 +2629,8 @@ model Invoice {
   taxInvoiceNumber         String?             @db.VarChar(17)
   efakturExportedAt        DateTime?
   vendorReference          String?             @db.VarChar(100)
+  /// What the customer quotes when paying, frozen at posting
+  paymentReference         String?             @db.VarChar(60)
   invoiceDate              DateTime            @default(now())
   dueDate                  DateTime?
   currencyCode             String              @default("IDR") @db.VarChar(10)
@@ -2739,6 +2763,8 @@ model Payment {
   partnerId      String
   journalId      String
   method         String           @db.VarChar(20)
+  /// The journal's payment method it was made with
+  methodLine     String?          @db.VarChar(60)
   paymentDate    DateTime
   currencyCode   String           @default("IDR") @db.VarChar(10)
   amount         Decimal          @db.Decimal(15, 2)

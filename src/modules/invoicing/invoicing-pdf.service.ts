@@ -72,7 +72,7 @@ export class InvoicingPdfService {
               { label: 'SISA TAGIHAN:', amount: Number(inv.amountDue), bold: true },
             ]
           : [],
-      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.notes, ...(await this.legalNotes(actor, inv.lines))].filter(Boolean).join('\n') || null,
+      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.paymentReference ? `Referensi pembayaran: ${inv.paymentReference}` : null, inv.notes, ...(await this.legalNotes(actor, inv.lines))].filter(Boolean).join('\n') || null,
       footerNote: NOT_TAX_DOCUMENT,
     });
     return { buffer, filename: `${number.replace(/\//g, '-')}.pdf` };

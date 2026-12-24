@@ -1,8 +1,9 @@
+import { PAYMENT_JOURNAL_TYPES } from '../../common/journal-settings';
 import { createHash } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, FinancialJournal } from '@prisma/client';
 import type { PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { InvoicingRepository } from './invoicing.repository';
@@ -26,6 +27,14 @@ function assertSameRequest(stored: string | null, hash: string): void {
 }
 
 const KEY_REUSED_MESSAGE = 'This idempotency key was already used for a different payment request. Use a new key for a new payment.';
+
+/** The journal's payment method for this direction: the one asked for, otherwise the first */
+function methodOf(journal: FinancialJournal, direction: 'INBOUND' | 'OUTBOUND', wanted?: string): string {
+  const lines = direction === 'INBOUND' ? journal.inboundMethods : journal.outboundMethods;
+  const found = wanted ? lines.find((l) => l === wanted) : lines[0];
+  if (!found) throw new BadRequestException(`Journal ${journal.code} has no ${wanted ? `payment method "${wanted}"` : 'payment method'} for ${direction === 'INBOUND' ? 'incoming' : 'outgoing'} payments`);
+  return found;
+}
 
 @Injectable()
 export class PaymentsService {
@@ -58,6 +67,8 @@ export class PaymentsService {
     const hash = fingerprint('payment', {
       journalId: dto.journalId,
       method: dto.method,
+      // Only when sent, so that requests made before it existed keep their fingerprint
+      ...(dto.methodLine ? { methodLine: dto.methodLine } : {}),
       paymentDate: dto.paymentDate ?? null,
       reference: dto.reference?.trim() || null,
       amount: dto.amount === undefined ? null : money(dto.amount).toFixed(2),
@@ -82,9 +93,9 @@ export class PaymentsService {
     try {
       paymentId = await this.prisma.$transaction(async (tx) => {
         const journal = await tx.financialJournal.findFirst({
-          where: { id: dto.journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true, type: { in: ['CASH', 'BANK'] } },
+          where: { id: dto.journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true, type: { in: PAYMENT_JOURNAL_TYPES } },
         });
-        if (!journal?.defaultAccountId) throw new BadRequestException('The payment journal must be an active cash or bank journal of this company');
+        if (!journal?.defaultAccountId) throw new BadRequestException('The payment journal must be an active cash, bank or credit card journal of this company');
 
         if ((await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, ids)) !== ids.length) {
           throw new BadRequestException('Document not found or belongs to another company');
@@ -155,7 +166,8 @@ export class PaymentsService {
         const remainder = writeOff ? new Prisma.Decimal(0) : difference;
         const paymentDate = dto.paymentDate ? new Date(dto.paymentDate) : jakartaDay();
         const direction = meta.settlementDirection;
-        const paymentNumber = await this.repo.generateNumber(tx, actor.tenantId, actor.companyId, `PAYMENT_${direction}`, direction === 'INBOUND' ? 'PAY/IN' : 'PAY/OUT', paymentDate);
+        const methodLine = methodOf(journal, direction, dto.methodLine);
+        const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate);
 
         const payment = await tx.payment.create({
           data: {
@@ -167,6 +179,7 @@ export class PaymentsService {
             partnerId: partner.id,
             journalId: journal.id,
             method: dto.method,
+            methodLine,
             paymentDate,
             amount: total,
             writtenOffAmount: writeOff && difference.gt(0) ? difference : new Prisma.Decimal(0),
@@ -255,6 +268,8 @@ export class PaymentsService {
       sourceId,
       journalId: dto.journalId,
       method: dto.method,
+      // Only when sent, so that requests made before it existed keep their fingerprint
+      ...(dto.methodLine ? { methodLine: dto.methodLine } : {}),
       paymentDate: dto.paymentDate ?? null,
       reference: dto.reference?.trim() || null,
       amount: dto.amount === undefined ? null : money(dto.amount).toFixed(2),
@@ -286,13 +301,14 @@ export class PaymentsService {
         if (amount.gt(available)) throw new BadRequestException(`The refund ${formatIdr(amount)} exceeds the open credit of ${source.paymentNumber} (${formatIdr(available)})`);
 
         const journal = await tx.financialJournal.findFirst({
-          where: { id: dto.journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true, type: { in: ['CASH', 'BANK'] } },
+          where: { id: dto.journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true, type: { in: PAYMENT_JOURNAL_TYPES } },
         });
-        if (!journal?.defaultAccountId) throw new BadRequestException('The payment journal must be an active cash or bank journal of this company');
+        if (!journal?.defaultAccountId) throw new BadRequestException('The payment journal must be an active cash, bank or credit card journal of this company');
         const paymentDate = dto.paymentDate ? new Date(dto.paymentDate) : jakartaDay();
         // The mirror of the payment: a customer's credit goes back out, a vendor's advance comes back in
         const direction = source.direction === 'INBOUND' ? ('OUTBOUND' as const) : ('INBOUND' as const);
-        const paymentNumber = await this.repo.generateNumber(tx, actor.tenantId, actor.companyId, `PAYMENT_${direction}`, direction === 'INBOUND' ? 'PAY/IN' : 'PAY/OUT', paymentDate);
+        const methodLine = methodOf(journal, direction, dto.methodLine);
+        const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate);
         const payment = await tx.payment.create({
           data: {
             tenantId: actor.tenantId,
@@ -303,6 +319,7 @@ export class PaymentsService {
             partnerId: source.partnerId,
             journalId: journal.id,
             method: dto.method,
+            methodLine,
             paymentDate,
             amount,
             reference: dto.reference?.trim() || `Pengembalian ${source.paymentNumber}`,
@@ -339,6 +356,12 @@ export class PaymentsService {
       throw err;
     }
     return this.get(actor, paymentId);
+  }
+
+  /** A journal with its own payment sequence numbers its payments apart from the rest (Odoo "Dedicated Payment Sequence") */
+  private paymentNumber(tx: Prisma.TransactionClient, actor: InvoicingActor, journal: FinancialJournal, direction: 'INBOUND' | 'OUTBOUND', date: Date): Promise<string> {
+    const [sequenceType, prefix] = journal.paymentSequence ? [`PAY:${journal.id}`, `P${journal.code}`] : [`PAYMENT_${direction}`, direction === 'INBOUND' ? 'PAY/IN' : 'PAY/OUT'];
+    return this.repo.generateNumber(tx, actor.tenantId, actor.companyId, sequenceType, prefix, date);
   }
 
   async cancel(actor: InvoicingActor, id: string, dto: CancelDto): Promise<PaymentDetailDto> {

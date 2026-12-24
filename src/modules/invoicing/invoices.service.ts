@@ -1,3 +1,6 @@
+import type { JournalReferenceModel, JournalReferenceType } from '@nusa-erp/core-manifest';
+import { DomainEventsService } from '../../core/events/domain-events.service';
+import { paymentReference } from './payment-reference';
 import { randomUUID } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
@@ -76,6 +79,7 @@ export class InvoicesService {
     private readonly quantities: OrderQuantitiesService,
     private readonly hooks: PostingHooksService,
     private readonly taxes: TaxesService,
+    private readonly events: DomainEventsService,
   ) {}
 
   // -------------------------------------------------------------
@@ -96,7 +100,8 @@ export class InvoicesService {
   // DRAFTS
   // -------------------------------------------------------------
 
-  async create(actor: InvoicingActor, dto: CreateInvoiceDto): Promise<InvoiceDetailDto> {
+  /** requestKey makes a creation that may be retried (incoming mail) happen once */
+  async create(actor: InvoicingActor, dto: CreateInvoiceDto, requestKey?: string): Promise<InvoiceDetailDto> {
     if (dto.invoiceDate) documentDateOf(dto.invoiceDate, 'invoice date');
     if (dto.dueDate) documentDateOf(dto.dueDate, 'due date');
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
@@ -146,6 +151,7 @@ export class InvoicesService {
           invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : jakartaDay(),
           dueDate,
           notes: dto.notes?.trim() || null,
+          requestKey,
           ...totalsOf(lines),
           createdById: actor.userId,
           lines: { create: lines },
@@ -366,7 +372,16 @@ export class InvoicesService {
 
       const { entryLines, lineAccounts, cashBasis } = await this.buildEntryLines(tx, actor.companyId, inv);
       const journal = await this.ledger.journalByCode(tx, actor.companyId, meta.journalCode);
-      const documentNumber = await this.repo.generateNumber(tx, actor.tenantId, actor.companyId, meta.sequenceType, inv.isDownPayment ? (meta.isCreditNote ? 'RDP' : 'DP') : meta.prefix, inv.invoiceDate);
+      // The journal decides how the document is numbered: credit notes may share the invoice sequence, documents may run per partner (self billing)
+      const sharedSequence = meta.isCreditNote && !journal.refundSequence;
+      const numbering = sharedSequence ? DOCUMENT_TYPES[meta.side === 'CUSTOMER' ? 'CUSTOMER_INVOICE' : 'VENDOR_BILL'] : meta;
+      let prefix = inv.isDownPayment ? (numbering.isCreditNote ? 'RDP' : 'DP') : numbering.prefix;
+      let sequenceType = numbering.sequenceType;
+      if (journal.selfBilling) {
+        prefix += inv.partnerId.slice(0, 8).toUpperCase();
+        sequenceType = `${meta.side === 'VENDOR' ? 'SB' : 'SI'}${numbering.isCreditNote ? 'R' : ''}:${inv.partnerId}`;
+      }
+      const documentNumber = await this.repo.generateNumber(tx, actor.tenantId, actor.companyId, sequenceType, prefix, inv.invoiceDate);
 
       await this.ledger.post(tx, {
         tenantId: actor.tenantId,
@@ -388,6 +403,10 @@ export class InvoicesService {
         data: {
           status: 'POSTED',
           documentNumber,
+          paymentReference:
+            inv.documentType === 'CUSTOMER_INVOICE'
+              ? paymentReference(journal.referenceType as JournalReferenceType, journal.referenceModel as JournalReferenceModel, documentNumber, inv.partnerId)
+              : null,
           postedAt: new Date(),
           cashBasis: cashBasis.length ? (cashBasis as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
           ...(settledByDownPayment ? { paymentState: 'PAID' as const } : {}),
@@ -412,6 +431,7 @@ export class InvoicesService {
       return { documentNumber, applied };
     }, TX_OPTIONS);
 
+    await this.events.emit('invoicing.document.posted', { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId ?? null, orderId: id });
     return this.get(actor, id);
   }
 

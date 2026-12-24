@@ -1,3 +1,4 @@
+import { PAYMENT_JOURNAL_TYPES } from '../../common/journal-settings';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { documentDateOf } from '../../common/document-date';
 import { jakartaDay } from '../../common/date-range';
@@ -389,7 +390,7 @@ export class BankService {
 
   private async bankJournal(actor: AccountingActor, journalId: string) {
     const journal = await this.prisma.financialJournal.findFirst({ where: { id: journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true } });
-    if (!journal || (journal.type !== 'CASH' && journal.type !== 'BANK') || !journal.defaultAccountId) {
+    if (!journal || !PAYMENT_JOURNAL_TYPES.includes(journal.type) || !journal.defaultAccountId) {
       throw new BadRequestException('Select an active bank or cash journal that has a bank/cash account');
     }
     return journal;

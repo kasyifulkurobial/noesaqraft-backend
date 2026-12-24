@@ -119,6 +119,60 @@ export class QueryAccountsDto {
 
 export class UpdateJournalDto {
   @IsOptional()
+  @IsBoolean()
+  refundSequence?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  selfBilling?: boolean;
+
+  /** Empty or null removes the alias */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  aliasName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  copyTo?: string | null;
+
+  @IsOptional()
+  @IsIn(['INVOICE', 'PARTNER'])
+  referenceType?: 'INVOICE' | 'PARTNER';
+
+  @IsOptional()
+  @IsIn(['FULL', 'EUROPEAN', 'NUMBER'])
+  referenceModel?: 'FULL' | 'EUROPEAN' | 'NUMBER';
+
+  @IsOptional()
+  @IsBoolean()
+  paymentSequence?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  bankAccountNumber?: string | null;
+
+  @IsOptional()
+  @IsIn(['UNDEFINED', 'MANUAL'])
+  bankFeeds?: 'UNDEFINED' | 'MANUAL';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  inboundMethods?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  outboundMethods?: string[];
+
+  @IsOptional()
   @IsString()
   @MinLength(2)
   @MaxLength(120)

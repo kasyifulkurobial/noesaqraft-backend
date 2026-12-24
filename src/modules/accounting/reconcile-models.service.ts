@@ -1,3 +1,4 @@
+import { PAYMENT_JOURNAL_TYPES } from '../../common/journal-settings';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { ReconcileModelDto } from '@nusa-erp/core-manifest';
@@ -96,7 +97,7 @@ export class ReconcileModelsService {
   private async assertJournal(actor: AccountingActor, journalId: string | null | undefined): Promise<void> {
     if (!journalId) return;
     const j = await this.prisma.financialJournal.findFirst({ where: { id: journalId, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true } });
-    if (!j || (j.type !== 'BANK' && j.type !== 'CASH')) throw new BadRequestException('Choose an active bank or cash journal');
+    if (!j || !PAYMENT_JOURNAL_TYPES.includes(j.type)) throw new BadRequestException('Choose an active bank or cash journal');
   }
 
   /** The counterpart accounts: active, of this company, not a receivable/payable control account and not a bank or cash account */
@@ -104,7 +105,7 @@ export class ReconcileModelsService {
     const ids = Array.from(new Set(lines.map((l) => l.accountId)));
     const [accounts, banks] = await Promise.all([
       this.prisma.financialAccount.findMany({ where: { id: { in: ids }, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true }, select: { id: true, code: true, role: true } }),
-      this.prisma.financialJournal.findMany({ where: { companyId: actor.companyId, type: { in: ['BANK', 'CASH'] }, defaultAccountId: { in: ids } }, select: { defaultAccountId: true } }),
+      this.prisma.financialJournal.findMany({ where: { companyId: actor.companyId, type: { in: PAYMENT_JOURNAL_TYPES }, defaultAccountId: { in: ids } }, select: { defaultAccountId: true } }),
     ]);
     if (accounts.length !== ids.length) throw new BadRequestException('An account of the model was not found or is inactive');
     const control = accounts.find((a) => isControlRole(a.role));

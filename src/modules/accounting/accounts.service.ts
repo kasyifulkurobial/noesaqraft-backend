@@ -1,3 +1,4 @@
+import { PAYMENT_JOURNAL_TYPES, journalSettings, journalSettingsData } from '../../common/journal-settings';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { documentDateOf } from '../../common/document-date';
 import { FinancialAccountType, Prisma } from '@prisma/client';
@@ -223,6 +224,7 @@ export class AccountsService {
       defaultAccountName: j.defaultAccount?.name ?? null,
       isActive: j.isActive,
       entryCount: j._count.entries,
+      ...journalSettings(j),
     }));
   }
 
@@ -233,16 +235,23 @@ export class AccountsService {
       throw new BadRequestException(`Journal ${journal.code} is used for posting and cannot be deactivated`);
     }
     if (dto.defaultAccountId !== undefined && dto.defaultAccountId !== journal.defaultAccountId) {
-      if (journal.type !== 'CASH' && journal.type !== 'BANK') throw new BadRequestException('Only bank and cash journals have a bank/cash account');
+      if (!PAYMENT_JOURNAL_TYPES.includes(journal.type)) throw new BadRequestException('Only bank, cash and credit card journals have a bank/cash account');
       if (!dto.defaultAccountId) throw new BadRequestException('A bank or cash journal needs a bank/cash account');
       const account = await this.prisma.financialAccount.findFirst({ where: { id: dto.defaultAccountId, companyId: actor.companyId, isActive: true } });
-      if (!account || account.type !== 'ASSET' || isControlRole(account.role)) {
-        throw new BadRequestException('The bank/cash account must be an active asset account of this company (not a receivable or payable account)');
+      if (!account || account.type !== (journal.type === 'CREDIT' ? 'LIABILITY' : 'ASSET') || isControlRole(account.role)) {
+        throw new BadRequestException('The account must be an active asset account (liability for a credit card) of this company, not a receivable or payable account');
       }
       const matches = await this.prisma.bankReconciliationMatch.count({ where: { status: 'ACTIVE', statementLine: { journalId: id } } });
       if (matches > 0) throw new BadRequestException('The bank/cash account cannot be changed because this journal has active reconciliations');
     }
-    await this.prisma.financialJournal.update({ where: { id }, data: { name: dto.name?.trim(), defaultAccountId: dto.defaultAccountId ?? undefined, isActive: dto.isActive } });
+    const settings = journalSettingsData(actor.userId, journal.type, dto);
+    try {
+      await this.prisma.financialJournal.update({ where: { id }, data: { name: dto.name?.trim(), defaultAccountId: dto.defaultAccountId ?? undefined, isActive: dto.isActive, ...settings } });
+    } catch (err) {
+      // The mailbox is shared, so an alias belongs to one journal of the whole installation
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw new ConflictException('This email alias is already used by another journal');
+      throw err;
+    }
     await this.log(actor, 'accounting.journal.updated', id, { code: journal.code, changes: { ...dto } });
     return this.journals(actor);
   }

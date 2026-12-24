@@ -35,6 +35,10 @@ export interface DomainEventMap {
   'pos.order.completed': OrderLifecycleEvent;
   /** A POS draft was cancelled (orderId = the POS order) */
   'pos.order.cancelled': OrderLifecycleEvent;
+  /** An invoice or bill was posted (orderId = the document) */
+  'invoicing.document.posted': OrderLifecycleEvent;
+  /** A manual journal entry was posted (orderId = the entry) */
+  'accounting.entry.posted': OrderLifecycleEvent;
 }
 
 export type DomainEventName = keyof DomainEventMap;

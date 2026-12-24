@@ -271,6 +271,11 @@ export class RegisterPaymentDto {
   method: 'CASH' | 'BANK_TRANSFER' | 'OTHER';
 
   @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  methodLine?: string;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid payment date format' })
   paymentDate?: string;
 
@@ -338,6 +343,11 @@ export class RefundPaymentDto {
   method: 'CASH' | 'BANK_TRANSFER' | 'OTHER';
 
   @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  methodLine?: string;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid payment date format' })
   paymentDate?: string;
 
@@ -383,11 +393,13 @@ export class CreatePaymentJournalDto {
   @MaxLength(120)
   name: string;
 
-  @IsIn(['CASH', 'BANK'], { message: 'The payment journal type must be CASH or BANK' })
-  type: 'CASH' | 'BANK';
+  @IsIn(['CASH', 'BANK', 'CREDIT', 'GENERAL'], { message: 'The journal type must be CASH, BANK, CREDIT or GENERAL' })
+  type: 'CASH' | 'BANK' | 'CREDIT' | 'GENERAL';
 
+  /** Bank, cash and credit card journals get their own account; a miscellaneous journal has none */
+  @ValidateIf((o) => o.type !== 'GENERAL')
   @Matches(/^[0-9]{3,10}$/, { message: 'Account code: 3–10 digits' })
-  accountCode: string;
+  accountCode?: string;
 }
 
 export class UpdateAccountDto {

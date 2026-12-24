@@ -4,6 +4,7 @@ import { jakartaDay } from '../../common/date-range';
 import { Prisma } from '@prisma/client';
 import type { ManualEntryDetailDto, ManualEntryListItemDto, PageResult } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { DomainEventsService } from '../../core/events/domain-events.service';
 import { LedgerService } from '../invoicing/ledger.service';
 import { ZERO, isControlRole, money, sum } from '../invoicing/invoicing.constants';
 import { entryInclude, toEntryDto } from '../invoicing/invoicing.repository';
@@ -33,6 +34,7 @@ export class EntriesService {
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
     private readonly accounts: AccountsService,
+    private readonly events: DomainEventsService,
   ) {}
 
   async list(actor: AccountingActor, q: QueryEntriesDto): Promise<PageResult<ManualEntryListItemDto>> {
@@ -155,6 +157,7 @@ export class EntriesService {
       await this.accounts.logIn(tx, actor, 'accounting.entry.posted', id, { entryNumber: posted.entryNumber, total: posted.totalDebit.toFixed(2), reference: e.reference });
       return posted.entryNumber;
     }, TX);
+    await this.events.emit('accounting.entry.posted', { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, orderId: id });
     return this.get(actor, id);
   }
 
