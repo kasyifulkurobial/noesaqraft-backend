@@ -22,7 +22,7 @@ export interface SendMailOptions {
     filename: string;
   } | null;
   /** More PDFs next to `attachment` */
-  extraAttachments?: Array<{ buffer: Buffer; filename: string }>;
+  extraAttachments?: Array<{ buffer: Buffer; filename: string; contentType?: string }>;
   /** Copies of the mail */
   cc?: string[];
 }
@@ -108,7 +108,7 @@ export class MailService {
    * customer communication tracking. Throws when the mail was not accepted by the SMTP server.
    */
   async sendDocumentEmail(actor: MailActor, options: SendMailOptions): Promise<SendMailResult> {
-    const files = [options.attachment, ...(options.extraAttachments ?? [])].filter((f): f is { buffer: Buffer; filename: string } => Boolean(f?.buffer?.length));
+    const files = [options.attachment, ...(options.extraAttachments ?? [])].filter((f): f is { buffer: Buffer; filename: string; contentType?: string } => Boolean(f?.buffer?.length));
     const hasAttachment = files.length > 0;
     const attachmentName = hasAttachment ? files.map((f) => f.filename).join(', ').slice(0, 255) : null;
     const recipientEmail = options.recipientEmail.trim();
@@ -150,7 +150,7 @@ export class MailService {
         subject,
         text: options.bodyText.trim(),
         ...(options.cc?.length ? { cc: options.cc } : {}),
-        ...(hasAttachment ? { attachments: files.map((f) => ({ filename: f.filename, content: f.buffer, contentType: 'application/pdf' })) } : {}),
+        ...(hasAttachment ? { attachments: files.map((f) => ({ filename: f.filename, content: f.buffer, contentType: f.contentType ?? 'application/pdf' })) } : {}),
       });
       if (info.rejected?.length) throw new Error(`rejected: ${info.rejected.join(', ')}`);
     } catch (error) {

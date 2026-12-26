@@ -1,12 +1,23 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { FinancialAccountType, Prisma } from '@prisma/client';
-import type { AccountingOverviewDto, BalanceSheetDto, GeneralLedgerDto, ProfitLossDto, ReportLineDto, TrialBalanceDto } from '@nusa-erp/core-manifest';
+import type {
+  AccountingOverviewDto,
+  BalanceSheetAccountDto,
+  BalanceSheetBucket,
+  BalanceSheetDto,
+  GeneralLedgerDto,
+  ProfitLossDto,
+  ReportLineDto,
+  TrialBalanceDto,
+} from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { ZERO } from '../invoicing/invoicing.constants';
 import { jakartaDay } from '../../common/date-range';
 import { AccountingActor, addDays } from './accounts.service';
 import { DEFAULT_GROUP, GROUP_LABELS, utcTimestamp } from './accounting.constants';
 import { QueryLedgerDto } from './dto/accounting.dto';
+import { buildBalanceSheetPdf, buildBalanceSheetXlsx, type BalanceSheetExportOptions } from './balance-sheet-export';
 
 interface AccountBalanceRow {
   id: string;
@@ -32,21 +43,57 @@ function today(): Date {
   return jakartaDay();
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function parseJournalIds(raw?: string | string[]): string[] {
+  const list = Array.isArray(raw) ? raw : (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (list.some((id) => !UUID_RE.test(id))) throw new BadRequestException('Invalid journal id');
+  return Array.from(new Set(list));
+}
+
+function classifyBalanceSheetBucket(
+  a: { id: string; code: string; type: FinancialAccountType; reportGroup: string | null; role: string | null },
+  cashBankIds: ReadonlySet<string>,
+  creditCardIds: ReadonlySet<string>,
+): BalanceSheetBucket | null {
+  if (a.type === 'ASSET') {
+    if (a.role === 'CASH' || a.role === 'BANK' || cashBankIds.has(a.id)) return 'BANK_CASH';
+    if (a.role === 'RECEIVABLE') return 'RECEIVABLE';
+    const g = a.reportGroup ?? DEFAULT_GROUP.ASSET;
+    if (g === 'FIXED_ASSET') return 'FIXED_ASSETS';
+    if (g === 'OTHER_ASSET') return 'NON_CURRENT_ASSETS';
+    if ((a.role && a.role.startsWith('PREPAID_TAX_')) || a.code === '1400') return 'PREPAYMENTS';
+    return 'CURRENT_ASSETS';
+  }
+  if (a.type === 'LIABILITY') {
+    if (a.role === 'PAYABLE') return 'PAYABLES';
+    if (creditCardIds.has(a.id)) return 'CREDIT_CARDS';
+    const g = a.reportGroup ?? DEFAULT_GROUP.LIABILITY;
+    if (g === 'LONG_TERM_LIABILITY') return 'NON_CURRENT_LIABILITIES';
+    return 'CURRENT_LIABILITIES';
+  }
+  if (a.type === 'EQUITY') return 'EQUITY';
+  return null;
+}
+
 @Injectable()
 export class ReportsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly companyProfile: CompanyProfileService,
+  ) {}
 
   /** Opening (before `from`) and period movements (from..to inclusive) per account, aggregated in PostgreSQL. */
-  async balances(companyId: string, from: Date, to: Date): Promise<AccountBalanceRow[]> {
+  async balances(companyId: string, from: Date, to: Date, journalIds: string[] = []): Promise<AccountBalanceRow[]> {
     const toExclusive = addDays(to, 1);
+    const journalSql = journalIds.length ? Prisma.sql`AND e."journalId" IN (${Prisma.join(journalIds)})` : Prisma.empty;
     const rows = await this.prisma.$queryRaw<AccountBalanceRow[]>`
       SELECT a.id, a.code, a.name, a.type::text AS type, a."isActive", a."reportGroup", a.role,
-        COALESCE(SUM(CASE WHEN e.date < ${utcTimestamp(from)} THEN l.debit - l.credit END), 0) AS opening,
-        COALESCE(SUM(CASE WHEN e.date >= ${utcTimestamp(from)} THEN l.debit END), 0) AS "periodDebit",
-        COALESCE(SUM(CASE WHEN e.date >= ${utcTimestamp(from)} THEN l.credit END), 0) AS "periodCredit"
+        COALESCE(SUM(CASE WHEN e.id IS NOT NULL AND e.date < ${utcTimestamp(from)} THEN l.debit - l.credit END), 0) AS opening,
+        COALESCE(SUM(CASE WHEN e.id IS NOT NULL AND e.date >= ${utcTimestamp(from)} THEN l.debit END), 0) AS "periodDebit",
+        COALESCE(SUM(CASE WHEN e.id IS NOT NULL AND e.date >= ${utcTimestamp(from)} THEN l.credit END), 0) AS "periodCredit"
       FROM mod_acc_accounts a
       LEFT JOIN mod_acc_journal_entry_lines l ON l."accountId" = a.id
-      LEFT JOIN mod_acc_journal_entries e ON e.id = l."entryId" AND e.date < ${utcTimestamp(toExclusive)}
+      LEFT JOIN mod_acc_journal_entries e ON e.id = l."entryId" AND e.date < ${utcTimestamp(toExclusive)} ${journalSql}
       WHERE a."companyId" = ${companyId}
       GROUP BY a.id
       ORDER BY a.code`;
@@ -61,7 +108,8 @@ export class ReportsService {
     const toExclusive = addDays(to, 1);
     const page = q.page ?? 1;
     const limit = q.limit ?? 50;
-    const journal = q.journalId ? Prisma.sql`AND e."journalId" = ${q.journalId}` : Prisma.empty;
+    const jIds = q.journalIds ? parseJournalIds(q.journalIds) : q.journalId ? [q.journalId] : [];
+    const journal = jIds.length ? Prisma.sql`AND e."journalId" IN (${Prisma.join(jIds)})` : Prisma.empty;
 
     const [[agg], rows] = await Promise.all([
       this.prisma.$queryRaw<Array<{ opening: unknown; debit: unknown; credit: unknown; n: bigint }>>`
@@ -246,50 +294,226 @@ export class ReportsService {
   }
 
   /** Without year-end closing, cumulative income − expense is shown as unclosed current earnings in equity. */
-  async balanceSheet(actor: AccountingActor, asOf?: string): Promise<BalanceSheetDto> {
+  async balanceSheet(
+    actor: AccountingActor,
+    asOf?: string,
+    opts: { compareAsOf?: string; journalIds?: string | string[] } = {},
+  ): Promise<BalanceSheetDto> {
     const date = day(asOf, today());
-    const rows = await this.balances(actor.companyId, EPOCH, date);
-    const balance = (r: AccountBalanceRow) => r.periodDebit.sub(r.periodCredit); // EPOCH start: opening is 0
+    const fiscalStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const compareDate = opts.compareAsOf ? day(opts.compareAsOf, date) : null;
+    const compareFiscalStart = compareDate ? new Date(Date.UTC(compareDate.getUTCFullYear(), 0, 1)) : null;
+    const journalIds = parseJournalIds(opts.journalIds);
+
+    const [rows, cmpRows, journals, company] = await Promise.all([
+      this.balances(actor.companyId, fiscalStart, date, journalIds),
+      compareDate && compareFiscalStart ? this.balances(actor.companyId, compareFiscalStart, compareDate, journalIds) : Promise.resolve(null),
+      this.prisma.financialJournal.findMany({
+        where: { companyId: actor.companyId },
+        select: { id: true, code: true, name: true, type: true, defaultAccountId: true },
+      }),
+      this.prisma.company.findFirst({ where: { id: actor.companyId, tenantId: actor.tenantId }, select: { currency: true } }),
+    ]);
+
+    if (journalIds.length > 0) {
+      const validIds = new Set(journals.map((j) => j.id));
+      if (journalIds.some((id) => !validIds.has(id))) throw new BadRequestException('Journal not found in active company');
+    }
+
+    const currencyCode = company?.currency ?? 'IDR';
+    const currRow = await this.prisma.currency.findFirst({ where: { tenantId: actor.tenantId, code: currencyCode }, select: { symbol: true } });
+    const currencySymbol =
+      currRow?.symbol ??
+      new Intl.NumberFormat('en', { style: 'currency', currency: currencyCode, currencyDisplay: 'narrowSymbol' })
+        .formatToParts(1)
+        .find((p) => p.type === 'currency')?.value ??
+      currencyCode;
+
+    // Count draft manual entries + draft invoices/bills on or before `asOf` (Odoo `common_warning_draft_in_period`)
+    const toExclusive = addDays(date, 1);
+    const selectedJournalTypes = new Set(
+      (journalIds.length ? journals.filter((j) => journalIds.includes(j.id)) : journals).map((j) => j.type),
+    );
+    const draftDocTypes: Array<'CUSTOMER_INVOICE' | 'CUSTOMER_CREDIT_NOTE' | 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE'> = [
+      ...(selectedJournalTypes.has('SALES') ? (['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] as const) : []),
+      ...(selectedJournalTypes.has('PURCHASE') ? (['VENDOR_BILL', 'VENDOR_CREDIT_NOTE'] as const) : []),
+    ];
+    const [draftManual, draftInvoices] = await Promise.all([
+      this.prisma.manualEntry.count({
+        where: {
+          companyId: actor.companyId,
+          status: 'DRAFT',
+          date: { lt: toExclusive },
+          ...(journalIds.length ? { journalId: { in: journalIds } } : {}),
+        },
+      }),
+      draftDocTypes.length
+        ? this.prisma.invoice.count({
+            where: {
+              companyId: actor.companyId,
+              status: 'DRAFT',
+              invoiceDate: { lt: toExclusive },
+              ...(journalIds.length ? { documentType: { in: draftDocTypes } } : {}),
+            },
+          })
+        : Promise.resolve(0),
+    ]);
+    const unpostedEntriesCount = draftManual + draftInvoices;
+
+    const cashBankIds = new Set(journals.filter((j) => (j.type === 'CASH' || j.type === 'BANK') && j.defaultAccountId).map((j) => j.defaultAccountId!));
+    const creditCardIds = new Set(journals.filter((j) => j.type === 'CREDIT' && j.defaultAccountId).map((j) => j.defaultAccountId!));
+
+    const fyDelta = (r: AccountBalanceRow) => r.periodDebit.sub(r.periodCredit);
+    const closing = (r: AccountBalanceRow) => r.opening.add(fyDelta(r));
+    const cmpById = new Map((cmpRows ?? []).map((r) => [r.id, r]));
+
     const section = (type: FinancialAccountType, natural: 1 | -1): ReportLineDto[] =>
       rows
-        .filter((r) => r.type === type && !balance(r).isZero())
-        .map((r) => ({
-          accountId: r.id,
-          code: r.code,
-          name: r.name,
-          group: GROUP_LABELS[r.reportGroup ?? DEFAULT_GROUP[type]] ?? '',
-          amount: balance(r).mul(natural).toFixed(2),
-          compareAmount: null,
-        }));
+        .filter((r) => {
+          if (r.type !== type) return false;
+          const cur = closing(r);
+          const prev = cmpById.get(r.id);
+          return !cur.isZero() || Boolean(prev && !closing(prev).isZero());
+        })
+        .map((r) => {
+          const prev = cmpById.get(r.id);
+          return {
+            accountId: r.id,
+            code: r.code,
+            name: r.name,
+            group: GROUP_LABELS[r.reportGroup ?? DEFAULT_GROUP[type]] ?? '',
+            amount: closing(r).mul(natural).toFixed(2),
+            compareAmount: cmpRows ? (prev ? closing(prev).mul(natural) : ZERO).toFixed(2) : null,
+          };
+        });
+
     const assets = section('ASSET', 1);
     const liabilities = section('LIABILITY', -1);
     const equity = section('EQUITY', -1);
-    const earnings = rows.filter((r) => r.type === 'INCOME' || r.type === 'EXPENSE').reduce((acc, r) => acc.sub(balance(r)), ZERO);
-    // Odoo keeps "current year" and "previous years" unallocated earnings apart: the fiscal year is the calendar year
-    const yearRows = await this.balances(actor.companyId, new Date(Date.UTC(date.getUTCFullYear(), 0, 1)), date);
-    const currentYear = yearRows.filter((r) => r.type === 'INCOME' || r.type === 'EXPENSE').reduce((acc, r) => acc.sub(r.periodDebit.sub(r.periodCredit)), ZERO);
-    const previousYears = earnings.sub(currentYear);
-    if (!previousYears.isZero()) {
-      equity.push({ accountId: null, code: null, name: 'Previous years earnings (not yet closed)', group: GROUP_LABELS.RETAINED_EARNINGS!, amount: previousYears.toFixed(2), compareAmount: null });
+
+    const calcEarnings = (set: AccountBalanceRow[]) => {
+      const pnl = set.filter((r) => r.type === 'INCOME' || r.type === 'EXPENSE');
+      const currentYear = pnl.reduce((acc, r) => acc.sub(fyDelta(r)), ZERO);
+      const previousYears = pnl.reduce((acc, r) => acc.sub(r.opening), ZERO);
+      return { currentYear, previousYears, total: previousYears.add(currentYear) };
+    };
+    const earn = calcEarnings(rows);
+    const cmpEarn = cmpRows ? calcEarnings(cmpRows) : null;
+
+    if (!earn.previousYears.isZero() || (cmpEarn && !cmpEarn.previousYears.isZero())) {
+      equity.push({
+        accountId: null,
+        code: null,
+        name: 'Previous years earnings (not yet closed)',
+        group: GROUP_LABELS.RETAINED_EARNINGS!,
+        amount: earn.previousYears.toFixed(2),
+        compareAmount: cmpEarn ? cmpEarn.previousYears.toFixed(2) : null,
+      });
     }
-    if (!currentYear.isZero() || (previousYears.isZero() && !earnings.isZero())) {
-      equity.push({ accountId: null, code: null, name: 'Current year earnings (not yet closed)', group: GROUP_LABELS.RETAINED_EARNINGS!, amount: currentYear.toFixed(2), compareAmount: null });
+    if (!earn.currentYear.isZero() || (earn.previousYears.isZero() && !earn.total.isZero()) || (cmpEarn && !cmpEarn.currentYear.isZero())) {
+      equity.push({
+        accountId: null,
+        code: null,
+        name: 'Current year earnings (not yet closed)',
+        group: GROUP_LABELS.RETAINED_EARNINGS!,
+        amount: earn.currentYear.toFixed(2),
+        compareAmount: cmpEarn ? cmpEarn.currentYear.toFixed(2) : null,
+      });
     }
-    const sumOf = (ls: ReportLineDto[]) => ls.reduce((acc, l) => acc.add(l.amount), ZERO);
+
+    const accounts: BalanceSheetAccountDto[] = [];
+    for (const r of rows) {
+      const bucket = classifyBalanceSheetBucket(r, cashBankIds, creditCardIds);
+      if (!bucket) continue;
+      const natural = r.type === 'ASSET' ? 1 : -1;
+      const amt = closing(r).mul(natural);
+      const fyAmt = fyDelta(r).mul(natural);
+      const prev = cmpById.get(r.id);
+      const cmpAmt = cmpRows ? (prev ? closing(prev).mul(natural) : ZERO) : null;
+      const cmpFyAmt = cmpRows ? (prev ? fyDelta(prev).mul(natural) : ZERO) : null;
+      if (amt.isZero() && fyAmt.isZero() && (!cmpAmt || cmpAmt.isZero()) && (!cmpFyAmt || cmpFyAmt.isZero())) continue;
+      accounts.push({
+        accountId: r.id,
+        code: r.code,
+        name: r.name,
+        bucket,
+        amount: amt.toFixed(2),
+        compareAmount: cmpAmt ? cmpAmt.toFixed(2) : null,
+        fiscalYearAmount: fyAmt.toFixed(2),
+        compareFiscalYearAmount: cmpFyAmt ? cmpFyAmt.toFixed(2) : null,
+      });
+    }
+
+    const sumOf = (ls: ReportLineDto[], key: 'amount' | 'compareAmount' = 'amount') =>
+      ls.reduce((acc, l) => acc.add(l[key] ?? 0), ZERO);
     const totalAssets = sumOf(assets);
     const totalLiabilities = sumOf(liabilities);
     const totalEquity = sumOf(equity);
     const difference = totalAssets.sub(totalLiabilities.add(totalEquity));
+
     return {
       asOf: date.toISOString().slice(0, 10),
+      compareAsOf: compareDate ? compareDate.toISOString().slice(0, 10) : null,
+      journalIds,
+      currencySymbol,
+      unpostedEntriesCount,
       assets,
       liabilities,
       equity,
+      accounts,
+      earnings: {
+        currentYear: earn.currentYear.toFixed(2),
+        previousYears: earn.previousYears.toFixed(2),
+        compareCurrentYear: cmpEarn ? cmpEarn.currentYear.toFixed(2) : null,
+        comparePreviousYears: cmpEarn ? cmpEarn.previousYears.toFixed(2) : null,
+      },
+      compareTotals: cmpRows
+        ? {
+            totalAssets: sumOf(assets, 'compareAmount').toFixed(2),
+            totalLiabilities: sumOf(liabilities, 'compareAmount').toFixed(2),
+            totalEquity: sumOf(equity, 'compareAmount').toFixed(2),
+          }
+        : null,
       totalAssets: totalAssets.toFixed(2),
       totalLiabilities: totalLiabilities.toFixed(2),
       totalEquity: totalEquity.toFixed(2),
       difference: difference.toFixed(2),
       isBalanced: difference.isZero(),
+    };
+  }
+
+  async exportBalanceSheet(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    q: { asOf?: string; compareAsOf?: string; journalIds?: string } & BalanceSheetExportOptions,
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const [dto, company, journals] = await Promise.all([
+      this.balanceSheet(actor, q.asOf, { compareAsOf: q.compareAsOf, journalIds: q.journalIds }),
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      q.journalIds
+        ? this.prisma.financialJournal.findMany({
+            where: { companyId: actor.companyId, id: { in: parseJournalIds(q.journalIds) } },
+            select: { code: true },
+            orderBy: { code: 'asc' },
+          })
+        : Promise.resolve([]),
+    ]);
+    const exportOpts: BalanceSheetExportOptions = {
+      ...q,
+      journalLabel: journals.length ? journals.map((j) => j.code).join(', ') : 'All Journals',
+    };
+    const baseName = `balance-sheet-${dto.asOf}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildBalanceSheetXlsx(dto, company, exportOpts),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildBalanceSheetPdf(dto, company, exportOpts),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
     };
   }
 

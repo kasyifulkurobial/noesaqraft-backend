@@ -335,6 +335,11 @@ export class QueryLedgerDto {
   journalId?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  journalIds?: string;
+
+  @IsOptional()
   @IsDateString({ strict: true })
   dateFrom?: string;
 
@@ -375,6 +380,48 @@ export class QueryAsOfDto {
   @IsOptional()
   @IsDateString({ strict: true })
   asOf?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  compareAsOf?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  journalIds?: string;
+}
+
+export class QueryBalanceSheetExportDto extends QueryAsOfDto {
+  @IsOptional()
+  @IsIn(['pdf', 'xlsx'])
+  format?: 'pdf' | 'xlsx';
+
+  @IsOptional()
+  @IsIn(['us', 'standard'])
+  variant?: 'us' | 'standard';
+
+  @IsOptional()
+  @IsIn(['descending', 'ascending'])
+  periodOrder?: 'descending' | 'ascending';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unfoldAll?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  hideZero?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  unfolded?: string;
 }
 
 // -------------------------------------------------------------

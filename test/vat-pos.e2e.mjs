@@ -237,7 +237,7 @@ test('Nusa ERP — PPN at the POS and cash rounding E2E (Phase 17.2c)', async (t
 
       const balance = async (accountCode) => {
         const rows = await prisma.journalEntryLine.findMany({ where: { entry: { invoiceId: inv.data.id }, account: { code: accountCode, companyId: ctx.hq } } });
-        return rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0);
+        return Math.round(rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0) * 100) / 100; // float sum depends on row order
       };
       const bank = (await api('GET', '/accounting/journals', A())).data.find((j) => j.code === 'BNK');
       const pay = (amount) => api('POST', '/invoicing/payments', { ...A(), body: { idempotencyKey: randomUUID(), journalId: bank.id, method: 'BANK_TRANSFER', allocations: [{ invoiceId: inv.data.id, amount }] } });
@@ -258,7 +258,7 @@ test('Nusa ERP — PPN at the POS and cash rounding E2E (Phase 17.2c)', async (t
       ok(await api('POST', `/invoicing/invoices/${draft.id}/post`, { ...A(), body: { version: draft.version } }), 'post credit note');
       const both = async (accountCode) => {
         const rows = await prisma.journalEntryLine.findMany({ where: { entry: { invoiceId: { in: [inv.data.id, draft.id] } }, account: { code: accountCode, companyId: ctx.hq } } });
-        return rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0);
+        return Math.round(rows.reduce((a, l) => a + Number(l.debit) - Number(l.credit), 0) * 100) / 100; // float sum depends on row order
       };
       assert.deepEqual([await both('2310'), await both(x.code)], [0, 0], 'credit note cancels the PPN');
       const posted2 = (await api('GET', `/invoicing/invoices/${draft.id}`, A())).data;

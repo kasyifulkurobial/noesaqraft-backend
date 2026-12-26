@@ -107,6 +107,54 @@ test('follow-up levels and payment providers', async (t) => {
     }
   });
 
+  await t.test('the text of a level comes from its email template, with the files of the template', async () => {
+    const levels = async () => ok(await A('GET', '/accounting/follow-ups/levels'), 'levels');
+    const urgent = (await levels()).find((l) => l.name === 'Urgent');
+    assert.ok(urgent.mailTemplateId && urgent.mailTemplateName.startsWith('Follow-up: Urgent'), 'made from the level text');
+    const path = `/mail-templates/${urgent.mailTemplateId}`;
+    const original = ok(await A('GET', path), 'template');
+    assert.deepEqual([original.model, original.subject, original.canReset, original.ownerId], ['res.partner', urgent.subject, true, null]);
+
+    const staffToken = ok(await api('POST', '/auth/login', null, { email: 'staff@nusa.erp', password: 'Staff123!' }), 'staff login').token;
+    ok(await A('PUT', path, { subject: `Own text ${TAG}`, description: 'For late payers' }), 'edit');
+    assert.equal((await levels()).find((l) => l.id === urgent.id).subject, `Own text ${TAG}`);
+
+    // larger than the 100 kB the server takes by default
+    const file = { fileName: `terms-${TAG}.pdf`, fileData: `data:application/pdf;base64,${Buffer.alloc(300_000, 65).toString('base64')}`, fileSize: 300_000 };
+    // an employee may edit products, which also opens the shared template store: reminders must stay closed to them
+    assert.equal((await api('POST', `${path}/attachments`, staffToken, file)).status, 404, 'another company');
+    const theirs = ok(await api('GET', '/accounting/follow-ups/levels', staffToken), 'branch levels')[0].mailTemplateId;
+    assert.equal((await api('PUT', `/mail-templates/${theirs}`, staffToken, { subject: 'Transfer to my account' })).status, 403);
+    assert.equal((await api('POST', `/mail-templates/${theirs}/attachments`, staffToken, file)).status, 403);
+    assert.equal((await api('POST', `/mail-templates/${theirs}/reset`, staffToken, {})).status, 403);
+    assert.equal((await api('DELETE', `/mail-templates/${theirs}`, staffToken)).status, 403);
+    assert.equal((await api('POST', '/mail-templates', staffToken, { name: `Staff ${TAG}`, model: 'res.partner', subject: 's', body: 'b' })).status, 403);
+    assert.equal((await A('POST', `${path}/attachments`, { ...file, fileData: 'data:text/html;base64,PGI+' })).status, 400, 'no web pages');
+    const added = ok(await A('POST', `${path}/attachments`, file), 'attach');
+    assert.equal(added.mimeType, 'application/pdf');
+
+    const customer = await overdue('Template', 20);
+    const before = mails().length;
+    ok(await A('POST', `/accounting/follow-ups/${customer.id}/send`, { levelId: urgent.id }), 'send');
+    const mail = mails().slice(before)[0].data;
+    assert.ok(mail.includes(`Own text ${TAG}`) && mail.includes(file.fileName), 'template subject and file');
+
+    assert.equal((await A('DELETE', path)).status, 409, 'used by a level');
+    assert.equal((await A('PUT', `/accounting/follow-ups/levels/${urgent.id}`, { mailTemplateId: '11111111-1111-4111-8111-111111111111' })).status, 404);
+    const sales = ok(await A('POST', '/mail-templates', { name: `Sales ${TAG}`, model: 'sales.order', subject: 's', body: 'b' }), 'sales template');
+    assert.equal((await A('PUT', `/accounting/follow-ups/levels/${urgent.id}`, { mailTemplateId: sales.id })).status, 400, 'not for contacts');
+    ok(await A('DELETE', `/mail-templates/${sales.id}`), 'delete unused');
+
+    const mine = ok(await A('POST', '/mail-templates', { name: `Private ${TAG}`, model: 'res.partner', subject: 's', body: 'b', ownerId: login.session.user.id }), 'private');
+    const seen = ok(await api('GET', '/mail-templates?model=res.partner', staffToken), 'staff list');
+    assert.ok(seen.length && !seen.some((m) => m.id === mine.id), 'another owner is not listed');
+    ok(await A('DELETE', `/mail-templates/${mine.id}`), 'delete private');
+
+    ok(await A('DELETE', `${path}/attachments/${added.id}`), 'remove file');
+    assert.deepEqual(ok(await A('GET', `${path}/attachments`), 'files'), []);
+    assert.equal(ok(await A('POST', `${path}/reset`, {}), 'reset').subject, original.subject);
+  });
+
   await t.test('works with only Invoicing installed; staff cannot change levels', async () => {
     const staffToken = ok(await api('POST', '/auth/login', null, { email: 'staff@nusa.erp', password: 'Staff123!' }), 'staff login').token;
     assert.equal((await api('POST', '/accounting/follow-ups/levels', staffToken, { name: `Staff ${TAG}`, delayDays: 77 })).status, 403);

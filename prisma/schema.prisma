@@ -4391,11 +4391,19 @@ model MailTemplate {
   subject   String   @db.VarChar(255)
   body      String   @db.Text
   isActive  Boolean  @default(true)
+  /// When this template should be used
+  description     String? @db.VarChar(255)
+  /// A template with an owner is offered to that user (and administrators) only; null = shared with all users
+  ownerId         String?
+  /// The text the template was created with by the system, for "Reset Template"; null for templates made by users
+  originalSubject String? @db.VarChar(255)
+  originalBody    String? @db.Text
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company            Company?            @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dunningLevels      DunningLevel[]
   quotationTemplates QuotationTemplate[]
   loyaltyPrograms    LoyaltyProgram[]
   products           Product[]           @relation("ProductInvoiceMailTemplate")
@@ -5153,11 +5161,14 @@ model DunningLevel {
   activityUserId  String?
   activitySummary String?  @db.VarChar(200)
   activityNote    String?
+  /// Email and letter text; `subject` and `body` above are only used when this is empty
+  mailTemplateId  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  tenant  Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  mailTemplate MailTemplate? @relation(fields: [mailTemplateId], references: [id], onDelete: SetNull)
   logs    DunningLog[]
 
   @@unique([companyId, sequence])

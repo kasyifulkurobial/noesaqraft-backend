@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 const MAIL_BODY_MAX = 10_000;
@@ -32,6 +32,16 @@ export class CreateMailTemplateDto {
   @IsOptional()
   @IsUUID('4', { message: 'Company ID must be a valid UUID' })
   companyId?: string | null;
+
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(255)
+  description?: string | null;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Owner must be a valid user' })
+  ownerId?: string | null;
 
   @IsOptional()
   @IsBoolean()
@@ -71,6 +81,38 @@ export class UpdateMailTemplateDto {
   companyId?: string | null;
 
   @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(255)
+  description?: string | null;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Owner must be a valid user' })
+  ownerId?: string | null;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+export class CreateMailTemplateAttachmentDto {
+  @Transform(trimText)
+  @IsNotEmpty({ message: 'File name is required' })
+  @IsString()
+  @MaxLength(255)
+  fileName!: string;
+
+  /** base64 data URI */
+  @IsString()
+  @MaxLength(7_000_000, { message: 'The file is too large (max ~5 MB)' })
+  fileData!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  mimeType?: string;
+
+  @IsOptional()
+  @IsInt()
+  fileSize?: number;
 }

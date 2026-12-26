@@ -16,10 +16,10 @@ import type {
 const FEED_LIMIT = 200;
 /** Most files one document keeps, and the largest stored file (the base64 text of a data URI) */
 const MAX_ATTACHMENTS_PER_DOCUMENT = 100;
-const MAX_FILE_DATA_LENGTH = 7_000_000;
+export const MAX_FILE_DATA_LENGTH = 7_000_000;
 const SAFE_ATTACHMENT_MIME =
   '(image\\/(?:png|jpe?g|gif|webp|bmp)|application\\/pdf|text\\/(?:plain|csv)|application\\/(?:msword|zip|x-zip-compressed|vnd\\.openxmlformats-officedocument\\.[a-z0-9.-]+|vnd\\.ms-(?:excel|powerpoint)))';
-const DATA_URI = new RegExp(
+export const DATA_URI = new RegExp(
   `^data:${SAFE_ATTACHMENT_MIME}(;[a-z0-9-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/]*={0,2}$`,
   'i',
 );

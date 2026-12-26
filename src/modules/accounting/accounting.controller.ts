@@ -28,8 +28,6 @@ import { BankService } from './bank.service';
 import { ReconcileModelsService } from './reconcile-models.service';
 import { ApplyReconcileModelDto, AutoMatchDto, CreateReconcileModelDto, UpdateLockDatesDto, UpdateReconcileModelDto } from './dto/reconcile.dto';
 import { MatchingService } from './matching.service';
-import { InvoicingReportsService } from '../invoicing/invoicing-reports.service';
-import { QueryAgedBalancesDto, QueryPartnerLedgerDto } from '../invoicing/dto/invoicing.dto';
 import {
   ApproveMatchDto,
   CreateAccountDto,
@@ -39,11 +37,8 @@ import {
   CreateStatementLinesDto,
   ImportBankCsvDto,
   QueryAccountsDto,
-  QueryAsOfDto,
   QueryEntriesDto,
-  QueryLedgerDto,
   QueryMatchingBillsDto,
-  QueryRangeDto,
   QueryStatementLinesDto,
   ReverseEntryDto,
   OptionalVersionDto,
@@ -89,7 +84,6 @@ export class AccountingController {
     private readonly bank: BankService,
     private readonly reconcileModelsService: ReconcileModelsService,
     private readonly matching: MatchingService,
-    private readonly invoicingReports: InvoicingReportsService,
   ) {}
 
   // -------------------------------------------------------------
@@ -101,47 +95,6 @@ export class AccountingController {
   async overview(@CurrentUser() user: AuthenticatedRequestUser) {
     const a = actor(user);
     return this.reports.overview(a, await this.matching.countDraftsNeedingReview(a));
-  }
-
-  @Get('ledger')
-  @RequirePermissions('accounting.read')
-  ledger(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryLedgerDto) {
-    return this.reports.generalLedger(actor(user), q);
-  }
-
-  @Get('reports/trial-balance')
-  @RequirePermissions('accounting.reports.read')
-  trialBalance(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.reports.trialBalance(actor(user), q.dateFrom, q.dateTo);
-  }
-
-  @Get('reports/profit-loss')
-  @RequirePermissions('accounting.reports.read')
-  profitLoss(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.reports.profitLoss(actor(user), q.dateFrom, q.dateTo, q.compare ?? false);
-  }
-
-  @Get('reports/balance-sheet')
-  @RequirePermissions('accounting.reports.read')
-  balanceSheet(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAsOfDto) {
-    return this.reports.balanceSheet(actor(user), q.asOf);
-  }
-
-  @Get('reports/aged-balances')
-  @RequirePermissions('accounting.reports.read')
-  agedBalances(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAgedBalancesDto) {
-    return this.invoicingReports.agedBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf);
-  }
-
-  @Get('reports/partner-ledger')
-  @RequirePermissions('accounting.reports.read')
-  partnerLedger(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPartnerLedgerDto) {
-    return this.invoicingReports.partnerLedger(actor(user), {
-      side: q.side ?? 'ALL',
-      partnerId: q.partnerId,
-      dateFrom: q.dateFrom,
-      dateTo: q.dateTo,
-    });
   }
 
   // -------------------------------------------------------------

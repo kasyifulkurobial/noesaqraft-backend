@@ -17,7 +17,7 @@ import { RequireAnyPermission } from '../auth/decorators/require-permissions.dec
 import { AnyModuleActiveGuard } from '../modules/module-active.guard';
 import { CurrentUser, type AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { MailTemplatesService, type MailTemplateActor } from './mail-templates.service';
-import { CreateMailTemplateDto, UpdateMailTemplateDto } from './dto/mail-template.dto';
+import { CreateMailTemplateAttachmentDto, CreateMailTemplateDto, UpdateMailTemplateDto } from './dto/mail-template.dto';
 
 function toActor(user: AuthenticatedRequestUser): MailTemplateActor {
   const companyId = user?.activeCompanyId;
@@ -27,6 +27,7 @@ function toActor(user: AuthenticatedRequestUser): MailTemplateActor {
     companyId,
     userId: user.id,
     isSystemAdmin: user.roles?.includes('system-admin') ?? false,
+    permissions: user.permissions,
   };
 }
 
@@ -35,19 +36,25 @@ export const CoreMailTemplatesActiveGuard = AnyModuleActiveGuard(
   'Email Templates',
 );
 
+// Follow-up levels use these templates, so the permissions of follow-ups count too
+const READ = ['sales.read', 'products.read', 'invoicing.read', 'crm.read', 'accounting.read'];
+const MANAGE = ['sales.manage', 'products.update', 'invoicing.manage', 'crm.manage', 'accounting.followups.manage'];
+
+const uuid = new ParseUUIDPipe({ version: '4' });
+
 @Controller('mail-templates')
 @UseGuards(AuthGuard, PermissionsGuard, CoreMailTemplatesActiveGuard)
 export class MailTemplatesController {
   constructor(private readonly service: MailTemplatesService) {}
 
   @Get()
-  @RequireAnyPermission('sales.read', 'products.read', 'invoicing.read', 'crm.read')
+  @RequireAnyPermission(...READ)
   list(@CurrentUser() user: AuthenticatedRequestUser, @Query('model') model?: string) {
     return this.service.list(toActor(user), model);
   }
 
   @Get(':id')
-  @RequireAnyPermission('sales.read', 'products.read', 'invoicing.read', 'crm.read')
+  @RequireAnyPermission(...READ)
   getById(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -56,13 +63,13 @@ export class MailTemplatesController {
   }
 
   @Post()
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
+  @RequireAnyPermission(...MANAGE)
   create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateMailTemplateDto) {
     return this.service.create(toActor(user), dto);
   }
 
   @Put(':id')
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
+  @RequireAnyPermission(...MANAGE)
   update(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -72,11 +79,41 @@ export class MailTemplatesController {
   }
 
   @Delete(':id')
-  @RequireAnyPermission('sales.manage', 'products.update', 'invoicing.manage', 'crm.manage')
+  @RequireAnyPermission(...MANAGE)
   delete(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
     return this.service.delete(toActor(user), id);
+  }
+
+  @Post(':id/reset')
+  @RequireAnyPermission(...MANAGE)
+  reset(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.service.reset(toActor(user), id);
+  }
+
+  @Get(':id/attachments')
+  @RequireAnyPermission(...READ)
+  attachments(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.service.listAttachments(toActor(user), id);
+  }
+
+  @Get(':id/attachments/:attachmentId')
+  @RequireAnyPermission(...READ)
+  attachment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Param('attachmentId', uuid) attachmentId: string) {
+    return this.service.getAttachment(toActor(user), id, attachmentId);
+  }
+
+  @Post(':id/attachments')
+  @RequireAnyPermission(...MANAGE)
+  addAttachment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CreateMailTemplateAttachmentDto) {
+    return this.service.addAttachment(toActor(user), id, dto);
+  }
+
+  @Delete(':id/attachments/:attachmentId')
+  @RequireAnyPermission(...MANAGE)
+  deleteAttachment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Param('attachmentId', uuid) attachmentId: string) {
+    return this.service.deleteAttachment(toActor(user), id, attachmentId);
   }
 }

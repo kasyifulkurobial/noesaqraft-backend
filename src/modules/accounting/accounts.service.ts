@@ -15,6 +15,7 @@ export interface AccountingActor {
   tenantId: string;
   companyId: string;
   userId: string | null;
+  isSystemAdmin?: boolean;
 }
 
 /** Journals the posting engine depends on: they cannot be deactivated. */

@@ -11,7 +11,8 @@ import { ReconcileModelsService } from './reconcile-models.service';
 import { MatchingService } from './matching.service';
 import { AnalyticController } from './analytic.controller';
 import { FollowUpsController } from './follow-ups.controller';
-import { CashFlowController } from './cash-flow.controller';
+import { ReportingController } from './reporting.controller';
+import { ManagementReportsService } from './management-reports.service';
 import { CashFlowService } from './cash-flow.service';
 import { AnalyticService } from './analytic.service';
 import { FollowUpsService } from './follow-ups.service';
@@ -22,7 +23,7 @@ import { CollaborationModule } from '../../core/collaboration/collaboration.modu
 // Builds on the Invoicing ledger (LedgerService, OrderQuantitiesService); never the other way round
 @Module({
   imports: [InvoicingModule, CompaniesModule, CollaborationModule],
-  controllers: [AccountingController, AnalyticController, FollowUpsController, CashFlowController],
-  providers: [AccountingActiveGuard, AccountsService, EntriesService, ReportsService, BankService, ReconcileModelsService, MatchingService, AnalyticService, FollowUpsService, FollowUpScheduler, CashFlowService, MailService, PdfService],
+  controllers: [AccountingController, AnalyticController, FollowUpsController, ReportingController],
+  providers: [AccountingActiveGuard, AccountsService, EntriesService, ReportsService, BankService, ReconcileModelsService, MatchingService, AnalyticService, FollowUpsService, FollowUpScheduler, CashFlowService, ManagementReportsService, MailService, PdfService],
 })
 export class AccountingModule {}

@@ -1,6 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import { ToNumber } from '../../../common/to-number';
 import {
+  IsIn,
   IsBoolean,
   IsDateString,
   IsInt,
@@ -140,16 +141,8 @@ export class UpdateDunningLevelDto {
   delayDays?: number;
 
   @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(200)
-  subject?: string;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(5000)
-  body?: string;
+  @IsUUID('4', { message: 'Email template must be a valid id' })
+  mailTemplateId?: string | null;
 
   @IsOptional()
   @IsBoolean()
@@ -229,3 +222,22 @@ export class QueryCashFlowDto {
   @IsString()
   journalIds?: string;
 }
+
+export class QueryInvoiceAnalysisDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dateFrom?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dateTo?: string;
+
+  @IsOptional()
+  @IsIn(['CUSTOMER', 'VENDOR'])
+  side?: 'CUSTOMER' | 'VENDOR';
+
+  @IsOptional()
+  @IsIn(['PARTNER', 'PRODUCT', 'CATEGORY', 'SALESPERSON'])
+  groupBy?: 'PARTNER' | 'PRODUCT' | 'CATEGORY' | 'SALESPERSON';
+}
+

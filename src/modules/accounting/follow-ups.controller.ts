@@ -11,7 +11,7 @@ import { QueryFollowUpLetterDto, QueryFollowUpLogDto, QueryFollowUpsDto, SendFol
 
 function actor(user: AuthenticatedRequestUser): AccountingActor {
   if (!user?.activeCompanyId) throw new BadRequestException('No active company was found in your session.');
-  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null };
+  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null, isSystemAdmin: user.roles?.includes('system-admin') ?? false };
 }
 
 const uuid = new ParseUUIDPipe();

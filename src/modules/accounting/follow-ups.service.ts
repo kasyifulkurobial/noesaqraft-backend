@@ -8,11 +8,14 @@ import { PdfService } from '../../common/pdf/pdf.service';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { assertCompanyUser, companyUsers } from '../../core/modules/company-users';
 import { ActivitiesService } from '../../core/collaboration/activities.service';
+import { MailTemplatesService, MAIL_TEMPLATE_DOCUMENT } from '../../core/collaboration/mail-templates.service';
 import { InvoicingPdfService } from '../invoicing/invoicing-pdf.service';
 import type { AccountingActor } from './accounts.service';
 import type { SendFollowUpDto, UpdateDunningLevelDto } from './dto/analytic.dto';
 
 const DAY_MS = 86_400_000;
+/** "Applies to" of the reminder templates: the customer */
+const TEMPLATE_MODEL = 'res.partner';
 const letterName = (sequence: number, partner: string) => `Surat-Pengingat-${sequence}-${partner.replace(/[^A-Za-z0-9]+/g, '-').slice(0, 40)}.pdf`;
 const idr = (n: number) => `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(n)}`;
 const idDate = (d: Date) => d.toLocaleDateString('id-ID', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -53,6 +56,7 @@ export class FollowUpsService {
     private readonly companyProfile: CompanyProfileService,
     private readonly activities: ActivitiesService,
     private readonly invoicePdfs: InvoicingPdfService,
+    private readonly mailTemplates: MailTemplatesService,
   ) {}
 
   private readonly logger = new Logger(FollowUpsService.name);
@@ -69,11 +73,43 @@ export class FollowUpsService {
         skipDuplicates: true,
       });
     }
-    const levels = await this.prisma.dunningLevel.findMany({ where: { companyId: actor.companyId }, orderBy: [{ delayDays: 'asc' }, { sequence: 'asc' }] });
+    await this.linkTemplates(actor);
+    const levels = await this.prisma.dunningLevel.findMany({
+      where: { companyId: actor.companyId },
+      orderBy: [{ delayDays: 'asc' }, { sequence: 'asc' }],
+      include: { mailTemplate: { select: { name: true, subject: true, body: true } } },
+    });
     const typeIds = levels.map((l) => l.activityTypeId).filter((v): v is string => Boolean(v));
     const types = typeIds.length ? await this.prisma.activityType.findMany({ where: { id: { in: typeIds }, companyId: actor.companyId }, select: { id: true, name: true } }) : [];
     // Levels are numbered by their delay, as in Odoo: the stored sequence only keeps rows unique
     return levels.map((l, i) => toLevelDto(l, i + 1, types.find((t) => t.id === l.activityTypeId)?.name ?? null));
+  }
+
+  /** A level without an email template gets one made from its own text (new companies, and levels from before templates). */
+  private async linkTemplates(actor: AccountingActor) {
+    const where = { companyId: actor.companyId, mailTemplateId: null };
+    if (!(await this.prisma.dunningLevel.count({ where }))) return;
+    await this.withLevelLock(actor, async (tx) => {
+      for (const level of await tx.dunningLevel.findMany({ where, orderBy: { delayDays: 'asc' } })) {
+        const base = `Follow-up: ${level.name}`;
+        let name = base;
+        for (let i = 2; await tx.mailTemplate.findFirst({ where: { tenantId: actor.tenantId, name }, select: { id: true } }); i++) name = `${base} (${i})`;
+        const original = DEFAULT_LEVELS.find((d) => d.name === level.name);
+        const template = await tx.mailTemplate.create({
+          data: {
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            name,
+            model: TEMPLATE_MODEL,
+            subject: level.subject,
+            body: level.body,
+            originalSubject: original?.subject ?? level.subject,
+            originalBody: original?.body ?? level.body,
+          },
+        });
+        await tx.dunningLevel.update({ where: { id: level.id }, data: { mailTemplateId: template.id } });
+      }
+    });
   }
 
   async options(actor: AccountingActor): Promise<FollowUpOptionsDto> {
@@ -141,6 +177,10 @@ export class FollowUpsService {
     if (dto.activityTypeId) {
       const type = await this.prisma.activityType.findFirst({ where: { id: dto.activityTypeId, tenantId: actor.tenantId, companyId: actor.companyId }, select: { id: true } });
       if (!type) throw new BadRequestException('The activity type was not found');
+    }
+    if (dto.mailTemplateId && dto.mailTemplateId !== current?.mailTemplateId) {
+      const template = await this.mailTemplates.getById({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId ?? undefined, isSystemAdmin: actor.isSystemAdmin }, dto.mailTemplateId);
+      if (template.model !== TEMPLATE_MODEL) throw new BadRequestException('Choose an email template that applies to contacts');
     }
     if (dto.activityUserId) await assertCompanyUser(this.prisma, actor.tenantId, actor.companyId, dto.activityUserId, 'The responsible user');
     for (const userId of dto.followerIds ?? []) await assertCompanyUser(this.prisma, actor.tenantId, actor.companyId, userId, 'A follower');
@@ -296,6 +336,12 @@ export class FollowUpsService {
 
     if (byEmail) {
       try {
+        const files = level.mailTemplateId
+          ? await this.prisma.chatterAttachment.findMany({
+              where: { tenantId: actor.tenantId, companyId: actor.companyId, documentType: MAIL_TEMPLATE_DOCUMENT, documentId: level.mailTemplateId },
+              select: { fileName: true, mimeType: true, fileData: true },
+            })
+          : [];
         // shortcut: the 20 oldest invoices are attached, so that the mail stays within what mail servers accept
         const invoices = level.attachInvoices ? await Promise.all(row.invoices.slice(0, 20).map((i) => this.invoicePdfs.invoicePdf(actor, i.id))) : [];
         const followers = level.followerIds.length
@@ -312,7 +358,7 @@ export class FollowUpsService {
             documentId: partnerId,
             documentNumber: `FU-L${level.sequence}`,
             attachment: level.printLetter ? { buffer: letter, filename: letterName(level.sequence, row.partnerName) } : null,
-            extraAttachments: invoices,
+            extraAttachments: [...invoices, ...files.map((f) => ({ filename: f.fileName, contentType: f.mimeType, buffer: Buffer.from(f.fileData.slice(f.fileData.indexOf(',') + 1), 'base64') }))],
             cc: followers.map((u) => u.email),
           },
         );
@@ -428,9 +474,18 @@ export class FollowUpsService {
   }
 }
 
-function toLevelDto(l: Prisma.DunningLevelGetPayload<object>, sequence: number, activityTypeName: string | null): DunningLevelDto {
-  const { tenantId: _t, companyId: _c, createdAt: _a, updatedAt: _u, sequence: _s, ...fields } = l;
-  return { ...fields, sequence, activityTypeName };
+type LevelRow = Prisma.DunningLevelGetPayload<{ include: { mailTemplate: { select: { name: true; subject: true; body: true } } } }>;
+
+function toLevelDto(l: LevelRow, sequence: number, activityTypeName: string | null): DunningLevelDto {
+  const { tenantId: _t, companyId: _c, createdAt: _a, updatedAt: _u, sequence: _s, mailTemplate, ...fields } = l;
+  return {
+    ...fields,
+    subject: mailTemplate?.subject ?? fields.subject,
+    body: mailTemplate?.body ?? fields.body,
+    mailTemplateName: mailTemplate?.name ?? null,
+    sequence,
+    activityTypeName,
+  };
 }
 
 function toLogDto(

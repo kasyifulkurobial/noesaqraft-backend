@@ -1,6 +1,8 @@
 import { ModuleManifest } from '@nusa-erp/core-manifest';
 
 const READ = ['invoicing.read'];
+// Each accepts the Invoicing permission or the Accounting one that opened these reports before
+const REPORTS = ['invoicing.reports.read', 'accounting.reports.read'];
 
 export const invoicingManifest: ModuleManifest = {
   id: 'invoicing',
@@ -60,15 +62,51 @@ export const invoicingManifest: ModuleManifest = {
     },
     {
       id: 'invoicing-tax-reporting-group',
-      label: 'Tax & Reporting',
+      label: 'Reporting',
       icon: 'mdi-chart-box-outline',
       path: '/invoicing/efaktur',
       order: 40,
       permissions: READ,
       children: [
-        { id: 'invoicing-efaktur', label: 'e-Faktur', icon: 'mdi-file-certificate-outline', path: '/invoicing/efaktur', order: 10, permissions: READ },
-        { id: 'invoicing-withholding', label: 'Bukti Potong (PPh)', icon: 'mdi-file-percent-outline', path: '/invoicing/bukti-potong', order: 20, permissions: READ },
-        { id: 'invoicing-reporting', label: 'Reporting', icon: 'mdi-chart-box-outline', path: '/invoicing/reporting', order: 30, permissions: ['invoicing.reports.read'] },
+        // Sections as in Odoo's Reporting menu
+        {
+          id: 'invoicing-reports-statements', label: 'Statement Reports', icon: 'mdi-folder-outline', path: '', order: 10,
+          children: [
+            { id: 'invoicing-report-balance-sheet', label: 'Balance Sheet', icon: 'mdi-bank-outline', path: '/invoicing/reports/balance-sheet', order: 10, permissions: REPORTS },
+            { id: 'invoicing-report-profit-loss', label: 'Profit and Loss', icon: 'mdi-chart-line', path: '/invoicing/reports/profit-loss', order: 20, permissions: REPORTS },
+            { id: 'invoicing-report-cash-flow', label: 'Cash Flow Statement', icon: 'mdi-cash-multiple', path: '/invoicing/reports/cash-flow', order: 30, permissions: REPORTS },
+          ],
+        },
+        {
+          id: 'invoicing-reports-ledgers', label: 'Ledgers', icon: 'mdi-folder-outline', path: '', order: 20,
+          children: [
+            { id: 'invoicing-report-trial-balance', label: 'Trial Balance', icon: 'mdi-scale-balance', path: '/invoicing/reports/trial-balance', order: 10, permissions: REPORTS },
+            { id: 'invoicing-report-general-ledger', label: 'General Ledger', icon: 'mdi-book-open-page-variant-outline', path: '/invoicing/reports/general-ledger', order: 20, permissions: REPORTS },
+          ],
+        },
+        {
+          id: 'invoicing-reports-partners', label: 'Partner Reports', icon: 'mdi-folder-outline', path: '', order: 30,
+          children: [
+            { id: 'invoicing-report-partner-ledger', label: 'Partner Ledger', icon: 'mdi-account-details-outline', path: '/invoicing/reports/partner-ledger', order: 10, permissions: REPORTS },
+            { id: 'invoicing-report-aged-receivable', label: 'Aged Receivable', icon: 'mdi-clock-alert-outline', path: '/invoicing/reports/aged-receivable', order: 20, permissions: REPORTS },
+            { id: 'invoicing-report-aged-payable', label: 'Aged Payable', icon: 'mdi-clock-alert-outline', path: '/invoicing/reports/aged-payable', order: 30, permissions: REPORTS },
+          ],
+        },
+        {
+          id: 'invoicing-reports-taxes', label: 'Taxes & Fiscal', icon: 'mdi-folder-outline', path: '', order: 40,
+          children: [
+            { id: 'invoicing-report-tax', label: 'Tax Report', icon: 'mdi-percent-outline', path: '/invoicing/reports/tax', order: 10, permissions: REPORTS },
+            { id: 'invoicing-efaktur', label: 'e-Faktur', icon: 'mdi-file-certificate-outline', path: '/invoicing/efaktur', order: 20, permissions: READ },
+            { id: 'invoicing-withholding', label: 'Bukti Potong (PPh)', icon: 'mdi-file-percent-outline', path: '/invoicing/bukti-potong', order: 30, permissions: READ },
+          ],
+        },
+        {
+          id: 'invoicing-reports-management', label: 'Management', icon: 'mdi-folder-outline', path: '', order: 50,
+          children: [
+            { id: 'invoicing-report-invoice-analysis', label: 'Invoice Analysis', icon: 'mdi-chart-bar', path: '/invoicing/reports/invoice-analysis', order: 10, permissions: REPORTS },
+            { id: 'invoicing-report-executive-summary', label: 'Executive Summary', icon: 'mdi-view-dashboard-outline', path: '/invoicing/reports/executive-summary', order: 20, permissions: REPORTS },
+          ],
+        },
       ],
     },
     {
