@@ -29,7 +29,6 @@ export class ManufacturingController {
     private readonly subcontracting: SubcontractingService,
   ) {}
 
-  // ---- work centers ----
   @Get('work-centers')
   @RequirePermissions('manufacturing.read')
   workCenters(@CurrentUser() user: User) {
@@ -48,7 +47,6 @@ export class ManufacturingController {
     return this.boms.saveWorkCenter(moduleActor(user), id, dto);
   }
 
-  // ---- bills of materials ----
   @Get('boms')
   @RequirePermissions('manufacturing.read')
   listBoms(@CurrentUser() user: User, @Query() q: QueryBomsDto) {
@@ -85,7 +83,6 @@ export class ManufacturingController {
     return this.boms.restore(moduleActor(user), id, revisionId);
   }
 
-  // ---- subcontracting ----
   @Get('subcontracting/overview')
   @RequirePermissions('manufacturing.read')
   subcontractOverview(@CurrentUser() user: User) {
@@ -104,7 +101,6 @@ export class ManufacturingController {
     return this.subcontracting.resupply(moduleActor(user), dto);
   }
 
-  // ---- manufacturing orders ----
   @Get('productions')
   @RequirePermissions('manufacturing.read')
   list(@CurrentUser() user: User, @Query() q: QueryProductionsDto) {

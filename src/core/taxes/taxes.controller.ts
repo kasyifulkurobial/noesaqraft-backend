@@ -21,7 +21,7 @@ const actorOf = (u: AuthenticatedRequestUser): TaxActor => ({ tenantId: u.tenant
 @Controller('taxes')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class TaxesController {
-  constructor(private readonly taxes: TaxesService) {}
+  constructor(private readonly taxes: TaxesService) { }
 
   @Authenticated()
   @Get()
@@ -66,46 +66,46 @@ export class TaxesController {
     return this.taxes.saveFiscalPosition(actorOf(user), dto, id);
   }
 
-  /** Read by every document form: how this partner's fiscal position changes the default taxes. */
+  /** Read by every document form: how this partner's fiscal position (or the one chosen on the document) changes the default taxes. */
   @Authenticated()
   @Get('fiscal-map/:partnerId')
-  fiscalMap(@CurrentUser() user: AuthenticatedRequestUser, @Param('partnerId', new ParseUUIDPipe()) partnerId: string) {
-    return this.taxes.fiscalMap(actorOf(user), partnerId);
-  }
-
-  // -------------------------------------------------------------
-  // WITHHOLDING TAX CODES (PPh 23, 4(2), 21, 22 — Phase 18.4a)
-  // -------------------------------------------------------------
-
-  @Authenticated()
-  @Get('withholding')
-  listWithholding(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryTaxCodesDto) {
-    return this.taxes.listWithholding(actorOf(user), q);
-  }
-
-  @Post('withholding')
-  @RequirePermissions('invoicing.manage')
-  createWithholding(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateWithholdingTaxCodeDto) {
-    return this.taxes.createWithholding(actorOf(user), dto);
-  }
-
-  @Put('withholding/:id')
-  @RequirePermissions('invoicing.manage')
-  putWithholding(
+  fiscalMap(
     @CurrentUser() user: AuthenticatedRequestUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: UpdateWithholdingTaxCodeDto,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Query('positionId', new ParseUUIDPipe({ optional: true })) positionId?: string,
   ) {
-    return this.taxes.updateWithholding(actorOf(user), id, dto);
+    return this.taxes.fiscalMap(actorOf(user), partnerId, positionId);
   }
 
-  @Patch('withholding/:id')
-  @RequirePermissions('invoicing.manage')
-  patchWithholding(
-    @CurrentUser() user: AuthenticatedRequestUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: UpdateWithholdingTaxCodeDto,
-  ) {
-    return this.taxes.updateWithholding(actorOf(user), id, dto);
-  }
+@Authenticated()
+@Get('withholding')
+listWithholding(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryTaxCodesDto) {
+  return this.taxes.listWithholding(actorOf(user), q);
+}
+
+@Post('withholding')
+@RequirePermissions('invoicing.manage')
+createWithholding(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateWithholdingTaxCodeDto) {
+  return this.taxes.createWithholding(actorOf(user), dto);
+}
+
+@Put('withholding/:id')
+@RequirePermissions('invoicing.manage')
+putWithholding(
+  @CurrentUser() user: AuthenticatedRequestUser,
+  @Param('id', new ParseUUIDPipe()) id: string,
+  @Body() dto: UpdateWithholdingTaxCodeDto,
+) {
+  return this.taxes.updateWithholding(actorOf(user), id, dto);
+}
+
+@Patch('withholding/:id')
+@RequirePermissions('invoicing.manage')
+patchWithholding(
+  @CurrentUser() user: AuthenticatedRequestUser,
+  @Param('id', new ParseUUIDPipe()) id: string,
+  @Body() dto: UpdateWithholdingTaxCodeDto,
+) {
+  return this.taxes.updateWithholding(actorOf(user), id, dto);
+}
 }

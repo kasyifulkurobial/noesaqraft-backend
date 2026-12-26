@@ -81,9 +81,6 @@ export class AuthService {
     this.rateLimits.delete(key);
   }
 
-  /**
-   * Authenticate user with email and password
-   */
   async login(
     dto: LoginDto,
     meta: { ipAddress?: string; userAgent?: string },
@@ -91,7 +88,6 @@ export class AuthService {
     const rateLimitKey = `${meta.ipAddress || 'unknown'}:${dto.email.toLowerCase()}`;
     this.checkRateLimit(rateLimitKey);
 
-    // Find user across all tenants or default tenant
     const user = await this.prisma.user.findFirst({
       where: { email: dto.email.toLowerCase() },
       include: {
@@ -177,19 +173,16 @@ export class AuthService {
 
     this.clearRateLimit(rateLimitKey);
 
-    // Determine initial active company
     const defaultMembership =
       user.memberships.find((m) => m.isDefault) || user.memberships[0]!;
     const activeCompanyId = defaultMembership.companyId;
 
-    // Generate secure random session token
     const rawToken = randomBytes(32).toString('hex');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
 
     // Session duration: 7 days
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    // Save session in database
     await this.prisma.session.create({
       data: {
         tenantId: user.tenantId,
@@ -202,13 +195,11 @@ export class AuthService {
       },
     });
 
-    // Update last login
     await this.prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
     });
 
-    // Audit log
     await this.auditService.log({
       tenantId: user.tenantId,
       companyId: activeCompanyId,
@@ -223,9 +214,6 @@ export class AuthService {
     return { token: rawToken, session: sessionData };
   }
 
-  /**
-   * Terminate active session
-   */
   async logout(sessionToken: string, userId?: string, tenantId?: string): Promise<void> {
     if (!sessionToken) return;
 
@@ -252,9 +240,6 @@ export class AuthService {
     }
   }
 
-  /**
-   * Get authenticated profile, active company context, memberships, and aggregated permissions
-   */
   async getMe(userId: string, activeCompanyId?: string): Promise<AuthSessionResponse> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -290,7 +275,6 @@ export class AuthService {
       throw new ForbiddenException('The user has no active company membership');
     }
 
-    // Resolve active company
     let targetCompanyId = activeCompanyId;
     let targetMembership = user.memberships.find((m) => m.companyId === targetCompanyId);
 
@@ -366,7 +350,6 @@ export class AuthService {
     sessionId: string,
     targetCompanyId: string,
   ): Promise<AuthSessionResponse> {
-    // Validate target company membership
     const membership = await this.prisma.membership.findFirst({
       where: {
         userId,
@@ -383,7 +366,6 @@ export class AuthService {
       throw new ForbiddenException('You have no permission or membership in this company');
     }
 
-    // Update active company in session
     await this.prisma.session.update({
       where: { id: sessionId },
       data: { activeCompanyId: targetCompanyId },

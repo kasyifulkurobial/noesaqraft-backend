@@ -205,7 +205,6 @@ test('Sales and Purchase parity fixes', async (t) => {
     assert.equal(upd.status, 400, 'nor can an update point at a foreign product');
   });
 
-  // ---- Purchase ---------------------------------------------------------------------------------------------------------
   const price = async (extra) => {
     const r = await api('POST', '/purchase/pricelists', { ...A(), body: { vendorId: ctx.vendor, productId: ctx.product, minQuantity: 1, uomId: ctx.pcs, unitPrice: 800, ...extra } });
     if (r.status < 300) ctx.prices.push(r.data.id);

@@ -2,20 +2,20 @@ import { PAYMENT_JOURNAL_TYPES } from '../../common/journal-settings';
 import { createHash } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, FinancialJournal, Invoice } from '@prisma/client';
 import { taxPostings } from '../../core/taxes/tax-distribution';
-import type { PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
+import type { BulkPaymentResult, PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { InvoicingRepository } from './invoicing.repository';
 import { LedgerService } from './ledger.service';
 import { CONCURRENCY_MESSAGE, InvoicesService, InvoicingActor, TX_OPTIONS } from './invoices.service';
 import { DOCUMENT_TYPES, formatIdr, isControlRole, money, sum } from './invoicing.constants';
 import { AuditService } from '../../core/audit/audit.service';
+import { BulkPaymentDto, CancelPaymentDto, QueryPaymentsDto, RefundPaymentDto, RegisterPaymentDto, UpdateDraftPaymentDto } from './dto/invoicing.dto';
 
-/** Phase 11 supports a single company currency (IDR). */
+/** Supports a single company currency (IDR). */
 const PAYMENT_CURRENCY = 'IDR';
-import { CancelDto, QueryPaymentsDto, RefundPaymentDto, RegisterPaymentDto } from './dto/invoicing.dto';
 
 /** What a payment request asks for, as a hash: a retry repeats it exactly, so another request under the same key is a mistake */
 function fingerprint(kind: 'payment' | 'refund', parts: Record<string, unknown>): string {
@@ -62,14 +62,17 @@ export class PaymentsService {
    * partner. An amount above the allocations leaves the rest open as a credit of the partner (Odoo "Keep open"): it sits on the
    * receivable (or payable) account with the partner, like the unreconciled line of an Odoo payment, and is applied to a document
    * later with `InvoicesService.applyCredit` (an allocation, no entry). A payment without any document is an advance payment.
+   *
+   * With `draft` the request goes through the same checks and is only kept; `confirm` registers it later.
    */
   async register(actor: InvoicingActor, dto: RegisterPaymentDto): Promise<PaymentDetailDto> {
-    if (dto.paymentDate) documentDateOf(dto.paymentDate, 'payment date');
     const hash = fingerprint('payment', {
       journalId: dto.journalId,
       method: dto.method,
       // Only when sent, so that requests made before it existed keep their fingerprint
       ...(dto.methodLine ? { methodLine: dto.methodLine } : {}),
+      ...(dto.partnerBankAccountId ? { partnerBankAccountId: dto.partnerBankAccountId } : {}),
+      ...(dto.draft ? { draft: true } : {}),
       paymentDate: dto.paymentDate ?? null,
       reference: dto.reference?.trim() || null,
       amount: dto.amount === undefined ? null : money(dto.amount).toFixed(2),
@@ -82,7 +85,97 @@ export class PaymentsService {
     });
     const replay = await this.byKey(actor, dto.idempotencyKey, hash);
     if (replay) return replay;
+    return this.write(actor, dto, hash);
+  }
 
+  /** Change a draft: the whole request again */
+  async updateDraft(actor: InvoicingActor, id: string, dto: UpdateDraftPaymentDto): Promise<PaymentDetailDto> {
+    return this.write(actor, { ...dto, draft: true }, null, { id, version: dto.version });
+  }
+
+  /** Register a draft: everything is checked again, as the documents may have been paid or cancelled since */
+  async confirm(actor: InvoicingActor, id: string, version: number): Promise<PaymentDetailDto> {
+    const draft = await this.prisma.payment.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { status: true, draftRequest: true, idempotencyKey: true } });
+    if (!draft) throw new NotFoundException('Payment not found');
+    if (draft.status !== 'DRAFT' || !draft.draftRequest) throw new ConflictException('Only a draft payment can be confirmed');
+    const request = draft.draftRequest as unknown as Omit<RegisterPaymentDto, 'idempotencyKey' | 'draft'>;
+    return this.write(actor, { ...request, idempotencyKey: draft.idempotencyKey, draft: false }, null, { id, version });
+  }
+
+  /** A draft booked nothing, so it is simply removed */
+  async deleteDraft(actor: InvoicingActor, id: string): Promise<{ id: string; deleted: true }> {
+    await this.prisma.$transaction(async (tx) => {
+      const draft = await tx.payment.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { amount: true, partnerId: true } });
+      if (!draft) throw new NotFoundException('Payment not found');
+      const res = await tx.payment.deleteMany({ where: { id, companyId: actor.companyId, status: 'DRAFT' } });
+      if (res.count === 0) throw new BadRequestException('Only a draft payment can be deleted. Cancel a confirmed payment instead.');
+      await this.logIn(tx, actor, 'invoicing.payment.draft_deleted', id, { amount: draft.amount.toFixed(2), partnerId: draft.partnerId });
+    }, TX_OPTIONS);
+    return { id, deleted: true };
+  }
+
+  /** Handed to the bank by hand, or not after all. A payment in a batch follows the batch. */
+  async setSent(actor: InvoicingActor, id: string, sent: boolean): Promise<PaymentDetailDto> {
+    const res = await this.prisma.payment.updateMany({
+      where: { id, tenantId: actor.tenantId, companyId: actor.companyId, status: 'POSTED', batchId: null, journal: { type: { not: 'CASH' } } },
+      data: { sentAt: sent ? new Date() : null },
+    });
+    if (res.count === 0) throw new BadRequestException('Only a confirmed bank payment that is in no batch can be marked as sent');
+    await this.audit.log({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, action: sent ? 'invoicing.payment.sent' : 'invoicing.payment.unsent', entity: 'Payment', entityId: id, payload: {} });
+    return this.get(actor, id);
+  }
+
+  /**
+   * Pay what is due on several documents: one payment per partner (or per document). Every payment is its own transaction with a key
+   * made from the request's key, so one that fails does not undo the others and sending the request again only makes the missing ones.
+   */
+  async registerMany(actor: InvoicingActor, dto: BulkPaymentDto): Promise<Omit<BulkPaymentResult, 'batch'>> {
+    const docs = await this.prisma.invoice.findMany({
+      where: { id: { in: dto.invoiceIds }, tenantId: actor.tenantId, companyId: actor.companyId },
+      select: { id: true, partnerId: true, partnerNameSnapshot: true, documentNumber: true, documentType: true, totalAmount: true, amountPaid: true, partnerBankAccountId: true },
+      orderBy: [{ partnerNameSnapshot: 'asc' }, { invoiceDate: 'asc' }],
+    });
+    if (docs.length !== dto.invoiceIds.length) throw new BadRequestException('Document not found or belongs to another company');
+    if (new Set(docs.map((d) => DOCUMENT_TYPES[d.documentType].settlementDirection)).size > 1) throw new BadRequestException('Select only documents we pay, or only documents we are paid for');
+    const journal = await this.prisma.financialJournal.findFirst({ where: { id: dto.journalId, companyId: actor.companyId }, select: { type: true } });
+
+    const groups = new Map<string, typeof docs>();
+    for (const d of docs) {
+      const key = dto.groupByPartner === false ? d.id : d.partnerId;
+      groups.set(key, [...(groups.get(key) ?? []), d]);
+    }
+    const result: Omit<BulkPaymentResult, 'batch'> = { payments: [], failed: [] };
+    for (const [key, group] of groups) {
+      try {
+        // On a repeated request the documents are paid already: the first answer comes back by its key
+        const idempotencyKey = `${dto.idempotencyKey}-${key}`;
+        const done = await this.prisma.payment.findUnique({ where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey } }, select: { id: true } });
+        const accounts = new Set(group.map((d) => d.partnerBankAccountId));
+        const [account] = accounts;
+        const payment = done
+          ? await this.get(actor, done.id)
+          : await this.register(actor, {
+              idempotencyKey,
+              journalId: dto.journalId,
+              method: dto.method,
+              methodLine: dto.methodLine,
+              paymentDate: dto.paymentDate,
+              reference: dto.reference?.trim() || group.map((d) => d.documentNumber).join(', ').slice(0, 255),
+              // Documents that name different accounts leave the choice to whoever sends the payment
+              ...(accounts.size === 1 && account && journal?.type !== 'CASH' ? { partnerBankAccountId: account } : {}),
+              allocations: group.map((d) => ({ invoiceId: d.id, amount: Number(d.totalAmount.sub(d.amountPaid)) })),
+            });
+        result.payments.push({ id: payment.id, paymentNumber: payment.paymentNumber, partnerName: payment.partnerName, amount: payment.amount });
+      } catch (err) {
+        if (!(err instanceof HttpException)) throw err;
+        result.failed.push({ partnerName: group[0]!.partnerNameSnapshot, documents: group.map((d) => d.documentNumber ?? 'draft'), message: err.message });
+      }
+    }
+    return result;
+  }
+
+  private async write(actor: InvoicingActor, dto: RegisterPaymentDto, hash: string | null, draft?: { id: string; version: number }): Promise<PaymentDetailDto> {
+    if (dto.paymentDate) documentDateOf(dto.paymentDate, 'payment date');
     const allocationInputs = dto.allocations ?? [];
     const ids = allocationInputs.map((a) => a.invoiceId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each document can be allocated only once per payment');
@@ -101,14 +194,22 @@ export class PaymentsService {
         if ((await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, ids)) !== ids.length) {
           throw new BadRequestException('Document not found or belongs to another company');
         }
-        // A concurrent retry with the same key may have committed while this request waited on the lock
-        const duplicate = await tx.payment.findUnique({
-          where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: dto.idempotencyKey } },
-          select: { id: true, requestHash: true },
-        });
-        if (duplicate) {
-          assertSameRequest(duplicate.requestHash, hash);
-          return duplicate.id;
+        if (draft) {
+          const rows = await tx.$queryRaw<Array<{ status: string; version: number }>>`
+            SELECT status::text AS status, version FROM mod_invoicing_payments WHERE id = ${draft.id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
+          if (!rows[0]) throw new NotFoundException('Payment not found');
+          if (rows[0].status !== 'DRAFT') throw new ConflictException('This payment is not a draft any more');
+          if (rows[0].version !== draft.version) throw new ConflictException(CONCURRENCY_MESSAGE);
+        } else {
+          // A concurrent retry with the same key may have committed while this request waited on the lock
+          const duplicate = await tx.payment.findUnique({
+            where: { companyId_idempotencyKey: { companyId: actor.companyId, idempotencyKey: dto.idempotencyKey } },
+            select: { id: true, requestHash: true },
+          });
+          if (duplicate) {
+            assertSameRequest(duplicate.requestHash, hash!);
+            return duplicate.id;
+          }
         }
         const docs = ids.length > 0 ? await tx.invoice.findMany({ where: { id: { in: ids } } }) : [];
         let partner: { id: string; name: string };
@@ -133,6 +234,7 @@ export class PaymentsService {
           const doc = docs.find((d) => d.id === a.invoiceId)!;
           const label = doc.documentNumber ?? 'draft';
           if (doc.status !== 'POSTED') throw new BadRequestException(`Document ${label} is not posted or is cancelled`);
+          if (doc.paymentBlocked) throw new BadRequestException(`Payment of ${label} is on hold. Release it on the bill first.`);
           if (doc.partnerId !== partner.id) throw new BadRequestException('All documents in one payment must belong to the same partner');
           const docMeta = DOCUMENT_TYPES[doc.documentType];
           if (docMeta.side !== meta.side || docMeta.settlementDirection !== meta.settlementDirection) {
@@ -178,31 +280,47 @@ export class PaymentsService {
         const remainder = writeOff || early ? new Prisma.Decimal(0) : difference;
         const direction = meta.settlementDirection;
         const methodLine = methodOf(journal, direction, dto.methodLine);
+        if (dto.partnerBankAccountId) {
+          if (direction !== 'OUTBOUND' || journal.type === 'CASH') throw new BadRequestException('A bank account to pay to is only for outgoing bank payments');
+          const account = await tx.contactBankAccount.count({ where: { id: dto.partnerBankAccountId, contactId: partner.id, companyId: actor.companyId } });
+          if (!account) throw new BadRequestException(`The bank account does not belong to ${partner.name}`);
+        }
+        const header = {
+          direction,
+          partnerType: meta.side,
+          partnerId: partner.id,
+          journalId: journal.id,
+          method: dto.method,
+          methodLine,
+          paymentDate,
+          amount: total,
+          reference: dto.reference?.trim() || null,
+          partnerBankAccountId: dto.partnerBankAccountId ?? null,
+        };
+        const identity = { tenantId: actor.tenantId, companyId: actor.companyId, idempotencyKey: dto.idempotencyKey, requestHash: hash, createdById: actor.userId };
+        if (dto.draft) {
+          const { idempotencyKey: _key, draft: _draft, version: _version, ...request } = dto as RegisterPaymentDto & { version?: number };
+          // The day it is confirmed is not the day it was drafted: the date is part of what is kept
+          const data = { ...header, draftRequest: { ...request, methodLine, paymentDate: paymentDate.toISOString() } as unknown as Prisma.InputJsonValue };
+          const saved = draft
+            ? await tx.payment.update({ where: { id: draft.id }, data: { ...data, version: { increment: 1 } } })
+            : await tx.payment.create({ data: { ...identity, ...data, status: 'DRAFT' } });
+          await this.logIn(tx, actor, draft ? 'invoicing.payment.draft_updated' : 'invoicing.payment.drafted', saved.id, { amount: total.toFixed(2), documents: ids });
+          return saved.id;
+        }
         const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate);
 
-        const payment = await tx.payment.create({
-          data: {
-            tenantId: actor.tenantId,
-            companyId: actor.companyId,
-            paymentNumber,
-            direction,
-            partnerType: meta.side,
-            partnerId: partner.id,
-            journalId: journal.id,
-            method: dto.method,
-            methodLine,
-            paymentDate,
-            amount: total,
-            writtenOffAmount: writeOff && difference.gt(0) ? difference : new Prisma.Decimal(0),
-            reference: dto.reference?.trim() || null,
-            idempotencyKey: dto.idempotencyKey,
-            requestHash: hash,
-            createdById: actor.userId,
-            allocations: {
-              create: allocations.map((a) => ({ tenantId: actor.tenantId, companyId: actor.companyId, invoiceId: a.doc.id, amount: a.amount })),
-            },
+        const posted = {
+          ...header,
+          paymentNumber,
+          writtenOffAmount: writeOff && difference.gt(0) ? difference : new Prisma.Decimal(0),
+          allocations: {
+            create: allocations.map((a) => ({ tenantId: actor.tenantId, companyId: actor.companyId, invoiceId: a.doc.id, amount: a.amount })),
           },
-        });
+        };
+        const payment = draft
+          ? await tx.payment.update({ where: { id: draft.id }, data: { ...posted, status: 'POSTED', draftRequest: Prisma.DbNull, postedAt: new Date(), version: { increment: 1 } } })
+          : await tx.payment.create({ data: { ...identity, ...posted } });
         for (const a of allocations) await this.invoices.adjustPaid(tx, a.doc.id, a.amount, { userId: actor.userId, date: paymentDate });
 
         // Inbound: cash/bank up, receivable (or payable refund) down. Outbound is the mirror.
@@ -261,7 +379,7 @@ export class PaymentsService {
       }, TX_OPTIONS);
     } catch (err) {
       // Same idempotency key submitted concurrently: return the payment that won
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      if (hash && err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         const existing = await this.byKey(actor, dto.idempotencyKey, hash);
         if (existing) return existing;
       }
@@ -405,14 +523,15 @@ export class PaymentsService {
     return this.repo.generateNumber(tx, actor.tenantId, actor.companyId, sequenceType, prefix, date);
   }
 
-  async cancel(actor: InvoicingActor, id: string, dto: CancelDto): Promise<PaymentDetailDto> {
+  async cancel(actor: InvoicingActor, id: string, dto: CancelPaymentDto): Promise<PaymentDetailDto> {
     const reason = dto.reason.trim();
     const paymentNumber = await this.prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM mod_invoicing_payments WHERE id = ${id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
       if (rows.length === 0) throw new NotFoundException('Payment not found');
       const payment = await tx.payment.findUniqueOrThrow({ where: { id }, include: { allocations: { where: { status: 'ACTIVE' } } } });
-      if (payment.status !== 'POSTED') throw new ConflictException('The payment is already cancelled');
+      if (payment.status !== 'POSTED') throw new ConflictException(payment.status === 'DRAFT' ? 'A draft payment is deleted, not cancelled' : 'The payment is already cancelled');
+      if (dto.rejected && !payment.sentAt) throw new BadRequestException('Only a payment that was sent to the bank can be rejected');
       if (payment.version !== dto.version) throw new ConflictException(CONCURRENCY_MESSAGE);
       // A payment whose credit was given back is cancelled after the refund
       const refunds = await tx.payment.count({ where: { refundOfId: id, status: 'POSTED' } });
@@ -434,10 +553,10 @@ export class PaymentsService {
 
       const res = await tx.payment.updateMany({
         where: { id, version: dto.version, status: 'POSTED' },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason, version: { increment: 1 } },
+        data: { status: 'CANCELLED', rejected: dto.rejected ?? false, cancelledAt: new Date(), cancelReason: reason, version: { increment: 1 } },
       });
       if (res.count === 0) throw new ConflictException(CONCURRENCY_MESSAGE);
-      await this.logIn(tx, actor, 'invoicing.payment.cancelled', id, { paymentNumber: payment.paymentNumber, amount: payment.amount.toFixed(2), reason });
+      await this.logIn(tx, actor, dto.rejected ? 'invoicing.payment.rejected' : 'invoicing.payment.cancelled', id, { paymentNumber: payment.paymentNumber, amount: payment.amount.toFixed(2), reason });
       return payment.paymentNumber;
     }, TX_OPTIONS);
 

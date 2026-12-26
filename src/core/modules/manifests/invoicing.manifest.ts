@@ -57,7 +57,11 @@ export const invoicingManifest: ModuleManifest = {
       permissions: READ,
       children: [
         { id: 'invoicing-vendor-bills', label: 'Bills', icon: 'mdi-file-document-arrow-right-outline', path: '/invoicing/vendor-bills', order: 10, permissions: READ },
-        { id: 'invoicing-vendor-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/invoicing/payments?direction=OUTBOUND', order: 20, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-vendor-refunds', label: 'Refunds', icon: 'mdi-file-undo-outline', path: '/invoicing/vendor-refunds', order: 20, permissions: READ },
+        { id: 'invoicing-vendor-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/invoicing/vendor-payments', order: 30, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-batch-payments', label: 'Batch Payments', icon: 'mdi-bank-transfer-out', path: '/invoicing/batch-payments', order: 40, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-vendor-products', label: 'Products', icon: 'mdi-package-variant-closed', path: '/invoicing/vendor-products', order: 50, permissions: ['products.read'], requiresModule: 'products' },
+        { id: 'invoicing-vendors', label: 'Vendors', icon: 'mdi-store-outline', path: '/invoicing/vendors', order: 60, permissions: ['contacts.read'] },
       ],
     },
     {

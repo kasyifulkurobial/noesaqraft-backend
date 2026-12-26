@@ -6,7 +6,13 @@ import type {
   BalanceSheetBucket,
   BalanceSheetDto,
   GeneralLedgerDto,
+  LedgerLineDto,
+  PartnerLedgerDto,
+  ProfitLossAccountDto,
+  ProfitLossBucket,
   ProfitLossDto,
+  ProfitLossSummaryDto,
+  ReportGroup,
   ReportLineDto,
   TrialBalanceDto,
 } from '@nusa-erp/core-manifest';
@@ -17,7 +23,23 @@ import { jakartaDay } from '../../common/date-range';
 import { AccountingActor, addDays } from './accounts.service';
 import { DEFAULT_GROUP, GROUP_LABELS, utcTimestamp } from './accounting.constants';
 import { QueryLedgerDto } from './dto/accounting.dto';
-import { buildBalanceSheetPdf, buildBalanceSheetXlsx, type BalanceSheetExportOptions } from './balance-sheet-export';
+import {
+  buildBalanceSheetPdf,
+  buildBalanceSheetXlsx,
+  buildGeneralLedgerPdf,
+  buildGeneralLedgerXlsx,
+  buildPartnerLedgerPdf,
+  buildPartnerLedgerXlsx,
+  buildProfitLossPdf,
+  buildProfitLossXlsx,
+  buildTrialBalancePdf,
+  buildTrialBalanceXlsx,
+  type BalanceSheetExportOptions,
+  type GeneralLedgerExportInput,
+  type PartnerLedgerExportOptions,
+  type ProfitLossExportOptions,
+  type TrialBalanceExportOptions,
+} from './balance-sheet-export';
 
 interface AccountBalanceRow {
   id: string;
@@ -177,140 +199,14 @@ export class ReportsService {
     };
   }
 
-  /** Net amounts shown on the debit or credit side by sign; totals must be equal for a balanced ledger. */
-  async trialBalance(actor: AccountingActor, dateFrom?: string, dateTo?: string): Promise<TrialBalanceDto> {
-    const from = day(dateFrom, EPOCH);
-    const to = day(dateTo, today());
-    const split = (v: Prisma.Decimal) => (v.gte(0) ? { d: v, c: ZERO } : { d: ZERO, c: v.neg() });
-    // Income and expense start over with the fiscal year (the calendar year), as in Odoo: what earlier years made is not in their
-    // opening balance but in one line of equity, "Previous years unallocated earnings", so that the opening totals stay equal
-    const base = await this.balances(actor.companyId, from, to);
-    const prior = new Map<string, Prisma.Decimal>();
-    if (dateFrom) {
-      const fiscalYearStart = new Date(Date.UTC(from.getUTCFullYear(), 0, 1));
-      for (const r of await this.balances(actor.companyId, fiscalYearStart, to)) {
-        if ((r.type === 'INCOME' || r.type === 'EXPENSE') && !r.opening.isZero()) prior.set(r.id, r.opening);
-      }
-    }
-    const adjusted = base.map((r) => (prior.has(r.id) ? { ...r, opening: r.opening.sub(prior.get(r.id)!) } : r));
-    const priorTotal = Array.from(prior.values()).reduce((s, v) => s.add(v), ZERO);
-    if (!priorTotal.isZero()) {
-      adjusted.push({ id: '', code: '', name: 'Previous years unallocated earnings', type: 'EQUITY', isActive: true, opening: priorTotal, periodDebit: ZERO, periodCredit: ZERO } as unknown as AccountBalanceRow);
-    }
-    const rows = adjusted
-      .filter((r) => !r.opening.isZero() || !r.periodDebit.isZero() || !r.periodCredit.isZero())
-      .map((r) => {
-        const o = split(r.opening);
-        const c = split(r.opening.add(r.periodDebit).sub(r.periodCredit));
-        return {
-          accountId: r.id,
-          code: r.code,
-          name: r.name,
-          type: r.type,
-          isActive: r.isActive,
-          openingDebit: o.d,
-          openingCredit: o.c,
-          periodDebit: r.periodDebit,
-          periodCredit: r.periodCredit,
-          closingDebit: c.d,
-          closingCredit: c.c,
-        };
-      });
-    const keys = ['openingDebit', 'openingCredit', 'periodDebit', 'periodCredit', 'closingDebit', 'closingCredit'] as const;
-    const fixed = (v: Record<(typeof keys)[number], Prisma.Decimal>): TrialBalanceDto['totals'] => ({
-      openingDebit: v.openingDebit.toFixed(2),
-      openingCredit: v.openingCredit.toFixed(2),
-      periodDebit: v.periodDebit.toFixed(2),
-      periodCredit: v.periodCredit.toFixed(2),
-      closingDebit: v.closingDebit.toFixed(2),
-      closingCredit: v.closingCredit.toFixed(2),
-    });
-    const totals = Object.fromEntries(keys.map((k) => [k, rows.reduce((acc, r) => acc.add(r[k]), ZERO)])) as Record<(typeof keys)[number], Prisma.Decimal>;
-    return {
-      dateFrom: dateFrom ? from.toISOString().slice(0, 10) : null,
-      dateTo: to.toISOString().slice(0, 10),
-      rows: rows.map((r) => ({
-        accountId: r.accountId,
-        code: r.code,
-        name: r.name,
-        type: r.type,
-        isActive: r.isActive,
-        ...fixed(r),
-      })),
-      totals: fixed(totals),
-      isBalanced: totals.openingDebit.equals(totals.openingCredit) && totals.periodDebit.equals(totals.periodCredit) && totals.closingDebit.equals(totals.closingCredit),
-    };
-  }
-
-  async profitLoss(actor: AccountingActor, dateFrom?: string, dateTo?: string, compare = false): Promise<ProfitLossDto> {
-    const now = today();
-    const from = day(dateFrom, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
-    const to = day(dateTo, now);
-    const length = Math.round((to.getTime() - from.getTime()) / 864e5) + 1;
-    const compareTo = compare ? addDays(from, -1) : null;
-    const compareFrom = compareTo ? addDays(compareTo, -(length - 1)) : null;
-
-    const current = await this.balances(actor.companyId, from, to);
-    const previous = compareFrom && compareTo ? await this.balances(actor.companyId, compareFrom, compareTo) : null;
-    // Natural sign: income = credit − debit, expense = debit − credit
-    const movement = (r: AccountBalanceRow) => (r.type === 'INCOME' ? r.periodCredit.sub(r.periodDebit) : r.periodDebit.sub(r.periodCredit));
-    const lines = (type: FinancialAccountType): Array<ReportLineDto & { raw: Prisma.Decimal; rawCompare: Prisma.Decimal }> =>
-      current
-        .filter((r) => r.type === type)
-        .map((r) => {
-          const prev = previous?.find((p) => p.id === r.id);
-          const raw = movement(r);
-          const rawCompare = prev ? movement(prev) : ZERO;
-          return {
-            accountId: r.id,
-            code: r.code,
-            name: r.name,
-            group: GROUP_LABELS[r.reportGroup ?? DEFAULT_GROUP[type]] ?? r.reportGroup ?? '',
-            amount: raw.toFixed(2),
-            compareAmount: previous ? rawCompare.toFixed(2) : null,
-            raw,
-            rawCompare,
-          };
-        })
-        .filter((l) => !l.raw.isZero() || !l.rawCompare.isZero());
-    const income = lines('INCOME');
-    const expense = lines('EXPENSE');
-    const total = (ls: typeof income, key: 'raw' | 'rawCompare') => ls.reduce((acc, l) => acc.add(l[key]), ZERO);
-    const strip = (ls: typeof income): ReportLineDto[] => ls.map(({ raw: _r, rawCompare: _c, ...l }) => l);
-    return {
-      dateFrom: from.toISOString().slice(0, 10),
-      dateTo: to.toISOString().slice(0, 10),
-      compareFrom: compareFrom?.toISOString().slice(0, 10) ?? null,
-      compareTo: compareTo?.toISOString().slice(0, 10) ?? null,
-      income: strip(income),
-      expense: strip(expense),
-      totalIncome: total(income, 'raw').toFixed(2),
-      totalExpense: total(expense, 'raw').toFixed(2),
-      compareTotalIncome: previous ? total(income, 'rawCompare').toFixed(2) : null,
-      compareTotalExpense: previous ? total(expense, 'rawCompare').toFixed(2) : null,
-      netProfit: total(income, 'raw').sub(total(expense, 'raw')).toFixed(2),
-      compareNetProfit: previous ? total(income, 'rawCompare').sub(total(expense, 'rawCompare')).toFixed(2) : null,
-    };
-  }
-
-  /** Without year-end closing, cumulative income − expense is shown as unclosed current earnings in equity. */
-  async balanceSheet(
-    actor: AccountingActor,
-    asOf?: string,
-    opts: { compareAsOf?: string; journalIds?: string | string[] } = {},
-  ): Promise<BalanceSheetDto> {
-    const date = day(asOf, today());
-    const fiscalStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-    const compareDate = opts.compareAsOf ? day(opts.compareAsOf, date) : null;
-    const compareFiscalStart = compareDate ? new Date(Date.UTC(compareDate.getUTCFullYear(), 0, 1)) : null;
-    const journalIds = parseJournalIds(opts.journalIds);
-
-    const [rows, cmpRows, journals, company] = await Promise.all([
-      this.balances(actor.companyId, fiscalStart, date, journalIds),
-      compareDate && compareFiscalStart ? this.balances(actor.companyId, compareFiscalStart, compareDate, journalIds) : Promise.resolve(null),
+  /** Shared company currency symbol, journal validation, and Odoo 19 unposted entries count on or before `asOfDate`. */
+  private async reportContext(actor: AccountingActor, asOfDate: Date, rawJournalIds?: string | string[]) {
+    const journalIds = parseJournalIds(rawJournalIds);
+    const [journals, company] = await Promise.all([
       this.prisma.financialJournal.findMany({
         where: { companyId: actor.companyId },
         select: { id: true, code: true, name: true, type: true, defaultAccountId: true },
+        orderBy: { code: 'asc' },
       }),
       this.prisma.company.findFirst({ where: { id: actor.companyId, tenantId: actor.tenantId }, select: { currency: true } }),
     ]);
@@ -329,11 +225,9 @@ export class ReportsService {
         .find((p) => p.type === 'currency')?.value ??
       currencyCode;
 
-    // Count draft manual entries + draft invoices/bills on or before `asOf` (Odoo `common_warning_draft_in_period`)
-    const toExclusive = addDays(date, 1);
-    const selectedJournalTypes = new Set(
-      (journalIds.length ? journals.filter((j) => journalIds.includes(j.id)) : journals).map((j) => j.type),
-    );
+    const toExclusive = addDays(asOfDate, 1);
+    const pickedJournals = journalIds.length ? journals.filter((j) => journalIds.includes(j.id)) : journals;
+    const selectedJournalTypes = new Set(pickedJournals.map((j) => j.type));
     const draftDocTypes: Array<'CUSTOMER_INVOICE' | 'CUSTOMER_CREDIT_NOTE' | 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE'> = [
       ...(selectedJournalTypes.has('SALES') ? (['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] as const) : []),
       ...(selectedJournalTypes.has('PURCHASE') ? (['VENDOR_BILL', 'VENDOR_CREDIT_NOTE'] as const) : []),
@@ -358,7 +252,304 @@ export class ReportsService {
           })
         : Promise.resolve(0),
     ]);
-    const unpostedEntriesCount = draftManual + draftInvoices;
+
+    return {
+      journalIds,
+      journals,
+      journalLabel: journalIds.length ? pickedJournals.map((j) => j.code).join(', ') : 'All Journals',
+      currencySymbol,
+      unpostedEntriesCount: draftManual + draftInvoices,
+    };
+  }
+
+  /** Net amounts shown on the debit or credit side by sign; totals must be equal for a balanced ledger. */
+  async trialBalance(
+    actor: AccountingActor,
+    dateFrom?: string,
+    dateTo?: string,
+    opts: { compareFrom?: string; compareTo?: string; journalIds?: string | string[] } = {},
+  ): Promise<TrialBalanceDto> {
+    const from = day(dateFrom, EPOCH);
+    const to = day(dateTo, today());
+    const cmpFrom = opts.compareFrom ? day(opts.compareFrom, from) : null;
+    const cmpTo = opts.compareTo ? day(opts.compareTo, to) : null;
+    const hasComp = Boolean(cmpFrom && cmpTo);
+    const ctx = await this.reportContext(actor, to, opts.journalIds);
+    const split = (v: Prisma.Decimal) => (v.gte(0) ? { d: v, c: ZERO } : { d: ZERO, c: v.neg() });
+
+    // Income and expense start over with the fiscal year (the calendar year), as in Odoo: what earlier years made is not in their
+    // opening balance but in one line of equity, "Previous years unallocated earnings", so that the opening totals stay equal
+    const [base, cmpBase] = await Promise.all([
+      this.balances(actor.companyId, from, to, ctx.journalIds),
+      hasComp && cmpFrom && cmpTo ? this.balances(actor.companyId, cmpFrom, cmpTo, ctx.journalIds) : Promise.resolve(null),
+    ]);
+    const cmpById = new Map((cmpBase ?? []).map((r) => [r.id, r]));
+
+    const prior = new Map<string, Prisma.Decimal>();
+    if (dateFrom) {
+      const fiscalYearStart = new Date(Date.UTC(from.getUTCFullYear(), 0, 1));
+      for (const r of await this.balances(actor.companyId, fiscalYearStart, to, ctx.journalIds)) {
+        if ((r.type === 'INCOME' || r.type === 'EXPENSE') && !r.opening.isZero()) prior.set(r.id, r.opening);
+      }
+    }
+    const adjusted = base.map((r) => (prior.has(r.id) ? { ...r, opening: r.opening.sub(prior.get(r.id)!) } : r));
+    const priorTotal = Array.from(prior.values()).reduce((s, v) => s.add(v), ZERO);
+    if (!priorTotal.isZero()) {
+      adjusted.push({
+        id: '',
+        code: '',
+        name: 'Previous years unallocated earnings',
+        type: 'EQUITY',
+        isActive: true,
+        reportGroup: 'RETAINED_EARNINGS',
+        role: null,
+        opening: priorTotal,
+        periodDebit: ZERO,
+        periodCredit: ZERO,
+      });
+    }
+
+    const rows = adjusted
+      .filter((r) => {
+        const cmp = r.id ? cmpById.get(r.id) : undefined;
+        return (
+          !r.opening.isZero() ||
+          !r.periodDebit.isZero() ||
+          !r.periodCredit.isZero() ||
+          Boolean(cmp && (!cmp.periodDebit.isZero() || !cmp.periodCredit.isZero()))
+        );
+      })
+      .map((r) => {
+        const endNet = r.opening.add(r.periodDebit).sub(r.periodCredit);
+        const o = split(r.opening);
+        const c = split(endNet);
+        const cmp = r.id ? cmpById.get(r.id) : undefined;
+        return {
+          accountId: r.id,
+          code: r.code,
+          name: r.name,
+          type: r.type,
+          isActive: r.isActive,
+          reportGroup: (r.reportGroup as ReportGroup | null) ?? null,
+          openingDebit: o.d,
+          openingCredit: o.c,
+          periodDebit: r.periodDebit,
+          periodCredit: r.periodCredit,
+          closingDebit: c.d,
+          closingCredit: c.c,
+          initialBalance: r.opening.toFixed(2),
+          endBalance: endNet.toFixed(2),
+          compareDebit: hasComp ? (cmp?.periodDebit ?? ZERO).toFixed(2) : null,
+          compareCredit: hasComp ? (cmp?.periodCredit ?? ZERO).toFixed(2) : null,
+          rawCmpDebit: cmp?.periodDebit ?? ZERO,
+          rawCmpCredit: cmp?.periodCredit ?? ZERO,
+        };
+      });
+    const keys = ['openingDebit', 'openingCredit', 'periodDebit', 'periodCredit', 'closingDebit', 'closingCredit'] as const;
+    const fixed = (v: Record<(typeof keys)[number], Prisma.Decimal>): TrialBalanceDto['totals'] => ({
+      openingDebit: v.openingDebit.toFixed(2),
+      openingCredit: v.openingCredit.toFixed(2),
+      periodDebit: v.periodDebit.toFixed(2),
+      periodCredit: v.periodCredit.toFixed(2),
+      closingDebit: v.closingDebit.toFixed(2),
+      closingCredit: v.closingCredit.toFixed(2),
+    });
+    const totals = Object.fromEntries(keys.map((k) => [k, rows.reduce((acc, r) => acc.add(r[k]), ZERO)])) as Record<(typeof keys)[number], Prisma.Decimal>;
+    const cmpTotalDr = rows.reduce((acc, r) => acc.add(r.rawCmpDebit), ZERO);
+    const cmpTotalCr = rows.reduce((acc, r) => acc.add(r.rawCmpCredit), ZERO);
+
+    return {
+      dateFrom: dateFrom ? from.toISOString().slice(0, 10) : null,
+      dateTo: to.toISOString().slice(0, 10),
+      compareFrom: hasComp && cmpFrom ? cmpFrom.toISOString().slice(0, 10) : null,
+      compareTo: hasComp && cmpTo ? cmpTo.toISOString().slice(0, 10) : null,
+      journalIds: ctx.journalIds,
+      currencySymbol: ctx.currencySymbol,
+      unpostedEntriesCount: ctx.unpostedEntriesCount,
+      rows: rows.map((r) => ({
+        accountId: r.accountId,
+        code: r.code,
+        name: r.name,
+        type: r.type,
+        isActive: r.isActive,
+        reportGroup: r.reportGroup,
+        initialBalance: r.initialBalance,
+        endBalance: r.endBalance,
+        compareDebit: r.compareDebit,
+        compareCredit: r.compareCredit,
+        ...fixed(r),
+      })),
+      totals: fixed(totals),
+      compareTotals: hasComp ? { periodDebit: cmpTotalDr.toFixed(2), periodCredit: cmpTotalCr.toFixed(2) } : null,
+      isBalanced: totals.openingDebit.equals(totals.openingCredit) && totals.periodDebit.equals(totals.periodCredit) && totals.closingDebit.equals(totals.closingCredit),
+    };
+  }
+
+  async profitLoss(
+    actor: AccountingActor,
+    dateFrom?: string,
+    dateTo?: string,
+    compareOrOpts: boolean | { compare?: boolean; compareFrom?: string; compareTo?: string; journalIds?: string | string[] } = false,
+  ): Promise<ProfitLossDto> {
+    const opts = typeof compareOrOpts === 'boolean' ? { compare: compareOrOpts } : compareOrOpts;
+    const now = today();
+    const from = day(dateFrom, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
+    const to = day(dateTo, now);
+    const length = Math.round((to.getTime() - from.getTime()) / 864e5) + 1;
+    const compareTo = opts.compareTo ? day(opts.compareTo, to) : opts.compare ? addDays(from, -1) : null;
+    const compareFrom = opts.compareFrom
+      ? day(opts.compareFrom, from)
+      : compareTo
+        ? addDays(compareTo, -(length - 1))
+        : null;
+
+    const ctx = await this.reportContext(actor, to, opts.journalIds);
+    const [current, previous] = await Promise.all([
+      this.balances(actor.companyId, from, to, ctx.journalIds),
+      compareFrom && compareTo ? this.balances(actor.companyId, compareFrom, compareTo, ctx.journalIds) : Promise.resolve(null),
+    ]);
+    const prevById = new Map((previous ?? []).map((p) => [p.id, p]));
+
+    // Natural sign: income = credit − debit, expense = debit − credit
+    const movement = (r: AccountBalanceRow) => (r.type === 'INCOME' ? r.periodCredit.sub(r.periodDebit) : r.periodDebit.sub(r.periodCredit));
+    const bucketOf = (r: AccountBalanceRow): ProfitLossBucket => {
+      const g = r.reportGroup ?? DEFAULT_GROUP[r.type];
+      if (r.type === 'INCOME') return g === 'OTHER_INCOME' ? 'OTHER_INCOME' : 'OPERATING_REVENUE';
+      if (g === 'COST_OF_SALES') return 'COST_OF_SALES';
+      if (g === 'OTHER_EXPENSE') return 'OTHER_EXPENSE';
+      return 'OPERATING_EXPENSE';
+    };
+
+    const lines = (type: FinancialAccountType): Array<ReportLineDto & { bucket: ProfitLossBucket; raw: Prisma.Decimal; rawCompare: Prisma.Decimal }> =>
+      current
+        .filter((r) => r.type === type)
+        .map((r) => {
+          const prev = prevById.get(r.id);
+          const raw = movement(r);
+          const rawCompare = prev ? movement(prev) : ZERO;
+          return {
+            accountId: r.id,
+            code: r.code,
+            name: r.name,
+            group: GROUP_LABELS[r.reportGroup ?? DEFAULT_GROUP[type]] ?? r.reportGroup ?? '',
+            bucket: bucketOf(r),
+            amount: raw.toFixed(2),
+            compareAmount: previous ? rawCompare.toFixed(2) : null,
+            raw,
+            rawCompare,
+          };
+        })
+        .filter((l) => !l.raw.isZero() || !l.rawCompare.isZero());
+
+    const income = lines('INCOME');
+    const expense = lines('EXPENSE');
+    const allPnl = [...income, ...expense];
+    const accounts: ProfitLossAccountDto[] = allPnl.map((l) => ({
+      accountId: l.accountId!,
+      code: l.code ?? '',
+      name: l.name,
+      bucket: l.bucket,
+      amount: l.amount,
+      compareAmount: l.compareAmount,
+    }));
+
+    const sumBucket = (b: ProfitLossBucket, key: 'raw' | 'rawCompare') =>
+      allPnl.filter((l) => l.bucket === b).reduce((acc, l) => acc.add(l[key]), ZERO);
+    const calcSummary = (key: 'raw' | 'rawCompare') => {
+      const opRev = sumBucket('OPERATING_REVENUE', key);
+      const cos = sumBucket('COST_OF_SALES', key);
+      const gross = opRev.sub(cos);
+      const opex = sumBucket('OPERATING_EXPENSE', key);
+      const netOp = gross.sub(opex);
+      const othInc = sumBucket('OTHER_INCOME', key);
+      const othExp = sumBucket('OTHER_EXPENSE', key);
+      const netOth = othInc.sub(othExp);
+      const net = netOp.add(netOth);
+      return {
+        operatingRevenue: opRev,
+        costOfSales: cos,
+        grossProfit: gross,
+        operatingExpense: opex,
+        netOperatingIncome: netOp,
+        otherIncome: othInc,
+        otherExpense: othExp,
+        netOtherIncome: netOth,
+        netIncome: net,
+      };
+    };
+    const curS = calcSummary('raw');
+    const cmpS = previous ? calcSummary('rawCompare') : null;
+    const pct = (num: Prisma.Decimal, den: Prisma.Decimal): number | null =>
+      den.isZero() ? null : Math.round(num.div(den).mul(1000).toNumber()) / 10;
+
+    const summary: ProfitLossSummaryDto = {
+      operatingRevenue: curS.operatingRevenue.toFixed(2),
+      costOfSales: curS.costOfSales.toFixed(2),
+      grossProfit: curS.grossProfit.toFixed(2),
+      operatingExpense: curS.operatingExpense.toFixed(2),
+      netOperatingIncome: curS.netOperatingIncome.toFixed(2),
+      otherIncome: curS.otherIncome.toFixed(2),
+      otherExpense: curS.otherExpense.toFixed(2),
+      netOtherIncome: curS.netOtherIncome.toFixed(2),
+      netIncome: curS.netIncome.toFixed(2),
+      grossMarginPct: pct(curS.grossProfit, curS.operatingRevenue),
+      operatingMarginPct: pct(curS.netOperatingIncome, curS.operatingRevenue),
+      netMarginPct: pct(curS.netIncome, curS.operatingRevenue.add(curS.otherIncome)),
+      compare: cmpS
+        ? {
+            operatingRevenue: cmpS.operatingRevenue.toFixed(2),
+            costOfSales: cmpS.costOfSales.toFixed(2),
+            grossProfit: cmpS.grossProfit.toFixed(2),
+            operatingExpense: cmpS.operatingExpense.toFixed(2),
+            netOperatingIncome: cmpS.netOperatingIncome.toFixed(2),
+            otherIncome: cmpS.otherIncome.toFixed(2),
+            otherExpense: cmpS.otherExpense.toFixed(2),
+            netOtherIncome: cmpS.netOtherIncome.toFixed(2),
+            netIncome: cmpS.netIncome.toFixed(2),
+          }
+        : null,
+    };
+
+    const total = (ls: typeof income, key: 'raw' | 'rawCompare') => ls.reduce((acc, l) => acc.add(l[key]), ZERO);
+    const strip = (ls: typeof income): ReportLineDto[] => ls.map(({ raw: _r, rawCompare: _c, bucket: _b, ...l }) => l);
+    return {
+      dateFrom: from.toISOString().slice(0, 10),
+      dateTo: to.toISOString().slice(0, 10),
+      compareFrom: compareFrom?.toISOString().slice(0, 10) ?? null,
+      compareTo: compareTo?.toISOString().slice(0, 10) ?? null,
+      journalIds: ctx.journalIds,
+      currencySymbol: ctx.currencySymbol,
+      unpostedEntriesCount: ctx.unpostedEntriesCount,
+      income: strip(income),
+      expense: strip(expense),
+      accounts,
+      summary,
+      totalIncome: total(income, 'raw').toFixed(2),
+      totalExpense: total(expense, 'raw').toFixed(2),
+      compareTotalIncome: previous ? total(income, 'rawCompare').toFixed(2) : null,
+      compareTotalExpense: previous ? total(expense, 'rawCompare').toFixed(2) : null,
+      netProfit: total(income, 'raw').sub(total(expense, 'raw')).toFixed(2),
+      compareNetProfit: previous ? total(income, 'rawCompare').sub(total(expense, 'rawCompare')).toFixed(2) : null,
+    };
+  }
+
+  /** Without year-end closing, cumulative income − expense is shown as unclosed current earnings in equity. */
+  async balanceSheet(
+    actor: AccountingActor,
+    asOf?: string,
+    opts: { compareAsOf?: string; journalIds?: string | string[] } = {},
+  ): Promise<BalanceSheetDto> {
+    const date = day(asOf, today());
+    const fiscalStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const compareDate = opts.compareAsOf ? day(opts.compareAsOf, date) : null;
+    const compareFiscalStart = compareDate ? new Date(Date.UTC(compareDate.getUTCFullYear(), 0, 1)) : null;
+
+    const ctx = await this.reportContext(actor, date, opts.journalIds);
+    const { journalIds, journals, currencySymbol, unpostedEntriesCount } = ctx;
+    const [rows, cmpRows] = await Promise.all([
+      this.balances(actor.companyId, fiscalStart, date, journalIds),
+      compareDate && compareFiscalStart ? this.balances(actor.companyId, compareFiscalStart, compareDate, journalIds) : Promise.resolve(null),
+    ]);
 
     const cashBankIds = new Set(journals.filter((j) => (j.type === 'CASH' || j.type === 'BANK') && j.defaultAccountId).map((j) => j.defaultAccountId!));
     const creditCardIds = new Set(journals.filter((j) => j.type === 'CREDIT' && j.defaultAccountId).map((j) => j.defaultAccountId!));
@@ -512,6 +703,233 @@ export class ReportsService {
     }
     return {
       buffer: await buildBalanceSheetPdf(dto, company, exportOpts),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
+    };
+  }
+
+  async exportProfitLoss(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    q: {
+      dateFrom?: string;
+      dateTo?: string;
+      compare?: boolean;
+      compareFrom?: string;
+      compareTo?: string;
+      journalIds?: string;
+    } & ProfitLossExportOptions,
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const [dto, company, ctx] = await Promise.all([
+      this.profitLoss(actor, q.dateFrom, q.dateTo, {
+        compare: q.compare,
+        compareFrom: q.compareFrom,
+        compareTo: q.compareTo,
+        journalIds: q.journalIds,
+      }),
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      this.reportContext(actor, day(q.dateTo, today()), q.journalIds),
+    ]);
+    const exportOpts: ProfitLossExportOptions = { ...q, journalLabel: ctx.journalLabel };
+    const baseName = `profit-and-loss-${dto.dateFrom}_${dto.dateTo}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildProfitLossXlsx(dto, company, exportOpts),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildProfitLossPdf(dto, company, exportOpts),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
+    };
+  }
+
+  async exportTrialBalance(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    q: {
+      dateFrom?: string;
+      dateTo?: string;
+      compareFrom?: string;
+      compareTo?: string;
+      journalIds?: string;
+    } & TrialBalanceExportOptions,
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const [dto, company, ctx] = await Promise.all([
+      this.trialBalance(actor, q.dateFrom, q.dateTo, {
+        compareFrom: q.compareFrom,
+        compareTo: q.compareTo,
+        journalIds: q.journalIds,
+      }),
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      this.reportContext(actor, day(q.dateTo, today()), q.journalIds),
+    ]);
+    const exportOpts: TrialBalanceExportOptions = { ...q, journalLabel: ctx.journalLabel };
+    const baseName = `trial-balance-${dto.dateFrom ?? 'epoch'}_${dto.dateTo}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildTrialBalanceXlsx(dto, company, exportOpts),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildTrialBalancePdf(dto, company, exportOpts),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
+    };
+  }
+
+  async exportGeneralLedger(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    q: {
+      dateFrom?: string;
+      dateTo?: string;
+      journalIds?: string;
+      accountId?: string;
+      rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+      unfoldAll?: boolean;
+      hideZero?: boolean;
+      unfolded?: string[];
+      search?: string;
+    },
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const from = day(q.dateFrom, EPOCH);
+    const to = day(q.dateTo, today());
+    const toExclusive = addDays(to, 1);
+    const [tb, company, ctx] = await Promise.all([
+      this.trialBalance(actor, q.dateFrom, q.dateTo, { journalIds: q.journalIds }),
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      this.reportContext(actor, to, q.journalIds),
+    ]);
+
+    const unfoldedSet = new Set(q.unfolded ?? []);
+    if (q.accountId) unfoldedSet.add(q.accountId);
+    const term = (q.search ?? '').trim().toLowerCase();
+
+    const visibleRows = tb.rows.filter((r) => {
+      if (q.accountId && r.accountId !== q.accountId) return false;
+      if (term && !`${r.code} ${r.name}`.toLowerCase().includes(term)) return false;
+      const endBal = Number(r.endBalance ?? Number(r.closingDebit) - Number(r.closingCredit));
+      const hasMove = Number(r.periodDebit) !== 0 || Number(r.periodCredit) !== 0;
+      if (q.hideZero && Math.abs(endBal) < 0.005 && !hasMove) return false;
+      return hasMove || Math.abs(endBal) >= 0.005 || unfoldedSet.has(r.accountId);
+    });
+
+    const targetIds = visibleRows
+      .filter((r) => Boolean(r.accountId) && (Boolean(q.unfoldAll) || unfoldedSet.has(r.accountId)))
+      .map((r) => r.accountId);
+
+    const linesByAccount = new Map<string, LedgerLineDto[]>();
+    if (targetIds.length > 0) {
+      const journalSql = ctx.journalIds.length ? Prisma.sql`AND e."journalId" IN (${Prisma.join(ctx.journalIds)})` : Prisma.empty;
+      // shortcut: caps exported journal lines across unfolded accounts at 10,000 rows, stream if multi-year exports exceed 10k rows
+      const rawLines = await this.prisma.$queryRaw<Array<Record<string, unknown>>>`
+        SELECT * FROM (
+          SELECT l."accountId", l.id AS "entryLineId", e.id AS "entryId", e."entryNumber", j.code AS "journalCode", e.date, e.reference, l.label,
+            c.name AS "partnerName", l.debit, l.credit, l.sequence AS seq, e."invoiceId", e."paymentId", m.id AS "manualId",
+            SUM(l.debit - l.credit) OVER (PARTITION BY l."accountId" ORDER BY e.date, e."entryNumber", l.sequence ROWS UNBOUNDED PRECEDING) AS running
+          FROM mod_acc_journal_entry_lines l
+          JOIN mod_acc_journal_entries e ON e.id = l."entryId"
+          JOIN mod_acc_journals j ON j.id = e."journalId"
+          LEFT JOIN mod_contacts c ON c.id = l."partnerId"
+          LEFT JOIN mod_acc_manual_entries m ON m."journalEntryId" = e.id
+          WHERE l."accountId" IN (${Prisma.join(targetIds)})
+            AND l."companyId" = ${actor.companyId}
+            AND e.date >= ${utcTimestamp(from)}
+            AND e.date < ${utcTimestamp(toExclusive)}
+            ${journalSql}
+        ) t
+        ORDER BY t."accountId", t.date, t."entryNumber", t.seq
+        LIMIT 10000`;
+
+      const openingByAccount = new Map(
+        visibleRows.map((r) => [r.accountId, D(r.initialBalance ?? Number(r.openingDebit) - Number(r.openingCredit))]),
+      );
+      for (const r of rawLines) {
+        const accId = r.accountId as string;
+        const open = openingByAccount.get(accId) ?? ZERO;
+        const list = linesByAccount.get(accId) ?? [];
+        list.push({
+          entryLineId: r.entryLineId as string,
+          entryId: r.entryId as string,
+          entryNumber: r.entryNumber as string,
+          journalCode: r.journalCode as string,
+          date: (r.date as Date).toISOString(),
+          reference: r.reference as string,
+          label: r.label as string,
+          partnerName: (r.partnerName as string | null) ?? null,
+          debit: D(r.debit).toFixed(2),
+          credit: D(r.credit).toFixed(2),
+          runningBalance: open.add(D(r.running)).toFixed(2),
+          source: r.invoiceId
+            ? { kind: 'INVOICE' as const, id: r.invoiceId as string }
+            : r.paymentId
+              ? { kind: 'PAYMENT' as const, id: r.paymentId as string }
+              : r.manualId
+                ? { kind: 'MANUAL' as const, id: r.manualId as string }
+                : { kind: 'OTHER' as const, id: null },
+        });
+        linesByAccount.set(accId, list);
+      }
+    }
+
+    const input: GeneralLedgerExportInput = {
+      dateFrom: tb.dateFrom,
+      dateTo: tb.dateTo,
+      currencySymbol: ctx.currencySymbol,
+      unpostedEntriesCount: ctx.unpostedEntriesCount,
+      journalLabel: ctx.journalLabel,
+      rounding: q.rounding,
+      accounts: visibleRows.map((r) => {
+        const isUnfolded = Boolean(r.accountId) && (Boolean(q.unfoldAll) || unfoldedSet.has(r.accountId));
+        return {
+          row: r,
+          unfolded: isUnfolded,
+          openingBalance: Number(r.initialBalance ?? Number(r.openingDebit) - Number(r.openingCredit)),
+          lines: linesByAccount.get(r.accountId) ?? [],
+        };
+      }),
+    };
+    const baseName = `general-ledger-${tb.dateFrom ?? 'epoch'}_${tb.dateTo}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildGeneralLedgerXlsx(input, company),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildGeneralLedgerPdf(input, company),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
+    };
+  }
+
+  async exportPartnerLedger(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    dto: PartnerLedgerDto,
+    q: { journalIds?: string } & PartnerLedgerExportOptions,
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const [company, ctx] = await Promise.all([
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      this.reportContext(actor, day(dto.dateTo, today()), q.journalIds),
+    ]);
+    const exportOpts: PartnerLedgerExportOptions = { ...q, journalLabel: ctx.journalLabel };
+    const baseName = `partner-ledger-${dto.dateFrom ?? 'epoch'}_${dto.dateTo}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildPartnerLedgerXlsx(dto, company, exportOpts),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildPartnerLedgerPdf(dto, company, exportOpts),
       filename: `${baseName}.pdf`,
       contentType: 'application/pdf',
     };

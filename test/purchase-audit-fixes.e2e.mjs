@@ -215,7 +215,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     ctx.pos.push(po.id);
     assert.strictEqual(po.paymentTermId, ctx.termId);
 
-    // Confirm: returned DTO must IMMEDIATELY carry fresh receiptStatus='PENDING' and invoiceStatus='TO_INVOICE' (P0-1)
+    // Confirm: returned DTO must IMMEDIATELY carry fresh receiptStatus='PENDING' and invoiceStatus='TO_INVOICE'
     const confRes = await api('POST', `/purchase/orders/${po.id}/confirm`, A());
     ok(confRes, 'confirm PO');
     assert.strictEqual(confRes.data.status, 'CONFIRMED');
@@ -228,7 +228,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     assert.ok(pricesRes.data.length >= 1, 'confirming PO must auto-add vendor to product pricelist');
     assert.strictEqual(Number(pricesRes.data[0].unitPrice), 12500);
 
-    // Generate Vendor Bill: must inherit paymentTermId -> computed dueDate (P1-2)
+    // Generate Vendor Bill: must inherit paymentTermId -> computed dueDate
     const billRes = await api('POST', `/invoicing/integrations/purchase-orders/${po.id}/bill`, {
       ...A(),
       body: { basis: 'ORDERED', requestKey: randomUUID() },
@@ -284,7 +284,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     const po = createRes.data;
     ctx.pos.push(po.id);
 
-    // P0-5: pagination metadata + P1-9 startDate/endDate
+    // Pagination metadata + P1-9 startDate/endDate
     const today = new Date().toISOString().slice(0, 10);
     const listRes = await api('GET', `/purchase/orders?page=1&limit=10&startDate=${today}&endDate=${today}&search=${encodeURIComponent(po.documentNumber)}`, A());
     ok(listRes, 'list with pagination & dates');
@@ -293,11 +293,11 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     assert.strictEqual(typeof listRes.data.totalPages, 'number');
     assert.ok(listRes.data.items.some((x) => x.id === po.id));
 
-    // P1-9: empty lines rejected on draft update
+    // Empty lines rejected on draft update
     const emptyLines = await api('PUT', `/purchase/orders/${po.id}`, { ...A(), body: { version: po.version, lines: [] } });
     assert.strictEqual(emptyLines.status, 400, 'lines: [] on draft update must be rejected with 400');
 
-    // P1-3: clearing optional fields via null & changing currencyCode
+    // Clearing optional fields via null & changing currencyCode
     const cleared = await api('PUT', `/purchase/orders/${po.id}`, {
       ...A(),
       body: { version: po.version, vendorReference: null, notes: null, expectedArrivalDate: null, currencyCode: 'IDR' },
@@ -307,7 +307,6 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     assert.strictEqual(cleared.data.notes, null);
     assert.strictEqual(cleared.data.currencyCode, 'IDR');
 
-    // P1-1: Duplicate
     const dupRes = await api('POST', `/purchase/orders/${po.id}/duplicate`, A());
     ok(dupRes, 'duplicate RFQ');
     const dup = dupRes.data;
@@ -316,12 +315,10 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     assert.strictEqual(dup.status, 'DRAFT');
     assert.strictEqual(dup.lines.length, 1);
 
-    // P0-4: Delete draft duplicate succeeds
     const delDraft = await api('DELETE', `/purchase/orders/${dup.id}`, A());
     ok(delDraft, 'delete draft RFQ');
     assert.strictEqual(delDraft.data.success, true);
 
-    // Confirm + auto-lock test
     await api('PUT', '/purchase/settings', { ...A(), body: { doubleValidation: false, doubleValidationAmount: 20000000, lockConfirmedOrders: true } });
     const confLocked = await api('POST', `/purchase/orders/${po.id}/confirm`, A());
     ok(confLocked, 'confirm with lockConfirmedOrders=true');
@@ -360,7 +357,6 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     const beforeKpi = (await api('GET', '/purchase/kpis', A())).data;
     assert.strictEqual(typeof beforeKpi.toApproveCount, 'number');
 
-    // Create PO with price-included PPN 11% AND PPh 23 2%
     const poRes = await api('POST', '/purchase/orders', {
       ...A(),
       body: {
@@ -416,7 +412,6 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     const rfq2 = rfq2Res.data;
     ctx.pos.push(rfq2.id);
 
-    // Update rfq2 to higher unit price
     ok(
       await api('PUT', `/purchase/orders/${rfq2.id}`, {
         ...A(),
@@ -441,7 +436,6 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
   });
 
   await t.test('6. P1-7 & P1-5: Reordering rule replenishment applies VendorProductPrice & purchaseTaxCodeId; manifest exposes /purchase/rfqs', async () => {
-    // Add vendor pricelist entry for prodReord (price 7777, leadTime 5 days)
     const vpRes = await api('POST', '/purchase/pricelists', {
       ...A(),
       body: { vendorId: ctx.vendor1, productId: ctx.prodReord, uomId: ctx.pcsId, minQuantity: 1, unitPrice: 7777, leadTimeDays: 5 },
@@ -481,7 +475,7 @@ test('Purchase Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
     assert.strictEqual(genPo.lines[0].taxCodeId, ctx.taxInclId, 'replenishment RFQ must apply product purchaseTaxCodeId');
     assert.ok(genPo.expectedArrivalDate, 'replenishment RFQ must compute expectedArrivalDate from lead time');
 
-    // P1-5: Manifest navigation path canonical /purchase/rfqs
+    // Manifest navigation path canonical /purchase/rfqs
     const navRes = await api('GET', '/modules/navigation', A());
     ok(navRes, 'modules navigation');
     const ordersGroup = navRes.data.find((g) => g.id === 'purchase-orders-group');

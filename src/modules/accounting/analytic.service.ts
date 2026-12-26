@@ -16,10 +16,6 @@ export class AnalyticService {
     private readonly audit: AuditService,
   ) {}
 
-  // ---------------------------------------------------------------
-  // PLANS
-  // ---------------------------------------------------------------
-
   async listPlans(actor: AccountingActor, includeArchived = false): Promise<AnalyticPlanDto[]> {
     const plans = await this.prisma.analyticPlan.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId, ...(includeArchived ? {} : { isActive: true }) },
@@ -50,10 +46,6 @@ export class AnalyticService {
     await this.log(actor, 'accounting.analytic-plan.updated', id, { ...dto });
     return (await this.listPlans(actor, true)).find((p) => p.id === id)!;
   }
-
-  // ---------------------------------------------------------------
-  // ACCOUNTS
-  // ---------------------------------------------------------------
 
   async listAccounts(actor: AccountingActor, q: QueryAnalyticAccountsDto = {}): Promise<AnalyticAccountDto[]> {
     const accounts = await this.prisma.analyticAccount.findMany({
@@ -129,9 +121,7 @@ export class AnalyticService {
     return (await this.listAccounts(actor, { includeArchived: true })).find((a) => a.id === id)!;
   }
 
-  // ---------------------------------------------------------------
   // REPORT: profit and loss per analytic account
-  // ---------------------------------------------------------------
 
   async report(actor: AccountingActor, q: QueryAnalyticReportDto = {}): Promise<AnalyticReportDto> {
     const date: Prisma.DateTimeFilter = {};
@@ -165,8 +155,6 @@ export class AnalyticService {
     const totals = rows.reduce((t, r) => ({ income: t.income + r.income, expense: t.expense + r.expense, balance: t.balance + r.balance }), { income: 0, expense: 0, balance: 0 });
     return { startDate: q.dateFrom ?? null, endDate: q.dateTo ?? null, planId: q.planId ?? null, rows, totals };
   }
-
-  // ---------------------------------------------------------------
 
   private async findPlan(actor: AccountingActor, id: string) {
     const plan = await this.prisma.analyticPlan.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });

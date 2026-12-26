@@ -104,7 +104,6 @@ export async function runFullSeed(prisma) {
     const apiBase = `${url.replace(/\/$/, '')}/${prefix}`;
     const client = new SeedClient(apiBase);
 
-    // 1. Authenticate admin (HQ), admin (JKT01), and staff (JKT01)
     const adminLogin = await client.must('POST', '/auth/login', undefined, {
       email: 'admin@nusa.erp',
       password: 'Admin123!',
@@ -129,7 +128,6 @@ export async function runFullSeed(prisma) {
     const adminJktToken = adminJktLogin.token;
     await client.must('POST', '/auth/switch-company', adminJktToken, { companyId: jktId }, 'switch to JKT01');
 
-    // 2. Ensure all Community modules are installed
     for (const moduleId of ALL_COMMUNITY_MODULES) {
       await prisma.moduleInstallation.upsert({
         where: { tenantId_moduleId: { tenantId, moduleId } },
@@ -139,7 +137,7 @@ export async function runFullSeed(prisma) {
     }
     logger.log(`Ensured ${ALL_COMMUNITY_MODULES.length} community modules installed.`);
 
-    // 2b. Configure HQ Company profile & PKP status so PPN / e-Faktur / Withholding Tax work out of the box
+    // Configure HQ Company profile & PKP status so PPN / e-Faktur / Withholding Tax work out of the box
     const hqCompany = await client.must('GET', `/companies/${hqId}`, adminToken, undefined, 'get HQ company');
     if (!hqCompany.isPkp) {
       await client.must('PATCH', `/companies/${hqId}`, adminToken, {
@@ -160,7 +158,6 @@ export async function runFullSeed(prisma) {
       }, 'update HQ company PKP profile');
     }
 
-    // 3. Additional Demo Users (HQ)
     const existingUsers = rowsOf(await client.must('GET', '/users', adminToken));
     const userDefs = [
       { email: 'rina.sales@nusa.erp', fullName: 'Rina Wijaya (Sales Lead)', roleCodes: ['employee'] },
@@ -184,7 +181,6 @@ export async function runFullSeed(prisma) {
     const agusId = usersByEmail.get('agus.gudang@nusa.erp').id;
     const dewiId = usersByEmail.get('dewi.finance@nusa.erp').id;
 
-    // 4. Core Foundations: Taxes, Withholding Taxes, Payment Terms, Sales Teams, Tags, UTM, Lost Reasons, Activity Types
     const existingTaxes = rowsOf(await client.must('GET', '/taxes?includeInactive=true', adminToken));
     const ensureTax = async (def) => {
       const found = existingTaxes.find((t) => t.code === def.code && t.scope === def.scope);
@@ -344,7 +340,6 @@ export async function runFullSeed(prisma) {
     const actMeet = await ensureActType('Meeting', 'Pertemuan presentasi');
     const actSite = await ensureActType('Site Visit', 'Kunjungan lokasi pelanggan');
 
-    // 5. Contacts (HQ + JKT01)
     const hqContacts = await client.listAll('/contacts', adminToken);
     const ensureContact = async (token, pool, def) => {
       const found = pool.find((c) => c.name === def.name);
@@ -422,7 +417,6 @@ export async function runFullSeed(prisma) {
       address: { label: 'Kantor Cabang', street: 'Jl. Puri Indah Raya Blok A-7', city: 'Jakarta Barat', province: 'DKI Jakarta', postalCode: '11610' },
     });
 
-    // 6. Products, Categories, UoMs, Packagings & Product Variants
     const uoms = rowsOf(await client.must('GET', '/uom', adminToken));
     const uomBySymbol = (sym) => uoms.find((u) => u.symbol === sym);
     const pcsUom = uomBySymbol('pcs');
@@ -639,7 +633,7 @@ export async function runFullSeed(prisma) {
     const poloLH = getPoloVariant('L', 'Hitam');
     const poloMB = getPoloVariant('M', 'Biru');
 
-    // 7. Accounting Starter Chart & Analytic Plans (must exist before Inventory/Invoicing/POS postings!)
+    // Accounting Starter Chart & Analytic Plans (must exist before Inventory/Invoicing/POS postings!)
     await client.must('POST', '/accounting/accounts/starter-chart', adminToken, {}, 'install starter chart HQ');
     await client.must('POST', '/accounting/accounts/starter-chart', adminJktToken, {}, 'install starter chart JKT01');
 
@@ -687,7 +681,6 @@ export async function runFullSeed(prisma) {
       }, 'create accounting period');
     }
 
-    // 8. Inventory: Warehouses, Storage Categories, Putaway Rules, Reordering Rules, Receipts, Transfers, Scrap
     const warehouses = rowsOf(await client.must('GET', '/inventory/warehouses', adminToken));
     const ensureWarehouse = async (token, pool, code, name, address) => {
       const found = pool.find((w) => w.code === code);
@@ -805,7 +798,6 @@ export async function runFullSeed(prisma) {
         { productId: coffeeBeanProd.id, uomId: kgUom.id, qty: 30, lotNumber: 'LOT-GAYO-2601', expirationDate: isoOffset(150) },
       ]);
 
-      // Internal Transfer sample
       const transfer = await client.must('POST', '/inventory/operations', adminToken, {
         type: 'INTERNAL_TRANSFER',
         warehouseId: whMain.id,
@@ -819,7 +811,6 @@ export async function runFullSeed(prisma) {
         lines: [{ lineId: transfer.lines[0].id, doneQuantity: 5 }],
       }, 'validate internal transfer');
 
-      // Scrap order sample
       await client.must('POST', '/inventory/scraps', adminToken, {
         productId: hdmiProd.id,
         sourceLocationId: whMain.stockLocationId,
@@ -831,7 +822,6 @@ export async function runFullSeed(prisma) {
       }, 'create and validate scrap');
     }
 
-    // 9. Purchase: Vendor Prices + RFQs + Confirmed PO
     const existingVendorPrices = rowsOf(await client.must('GET', '/purchase/pricelists', adminToken));
     if (!existingVendorPrices.some((vp) => vp.vendorId === sinarAbadi.id && vp.productId === chairProd.id)) {
       await client.must('POST', '/purchase/pricelists', adminToken, {
@@ -865,7 +855,6 @@ export async function runFullSeed(prisma) {
       }, 'create draft RFQ');
     }
 
-    // 10. CRM Plans, Opportunities, Leads & Activities
     const existingRecurring = rowsOf(await client.must('GET', '/crm/recurring-plans', adminToken));
     if (!existingRecurring.some((r) => r.name === 'Tahunan (12 Bulan)')) {
       await client.must('POST', '/crm/recurring-plans', adminToken, { name: 'Tahunan (12 Bulan)', numberOfMonths: 12, sequence: 10, isActive: true }, 'create recurring plan');
@@ -936,7 +925,6 @@ export async function runFullSeed(prisma) {
       }, 'create chatter note');
     }
 
-    // 11. Sales: Quotation Templates, Loyalty Programs, Subscriptions
     const subPlans = rowsOf(await client.must('GET', '/sales/subscriptions/plans', adminToken));
     const monthlyPlan = subPlans.find((p) => p.billingPeriodUnit === 'MONTH' && p.billingPeriodValue === 1) ?? subPlans[0];
     const journalsList = rowsOf(await client.must('GET', '/invoicing/journals', adminToken));
@@ -1404,7 +1392,6 @@ export async function runFullSeed(prisma) {
       }
     }
 
-    // 12. Invoicing & Accounting: Customer Invoices, Vendor Bills, Payments, Withholding, Landed Cost, Manual Entry, Bank Statements & Reconcile Model
     let invPaid = await prisma.invoice.findFirst({
       where: { tenantId, companyId: hqId, notes: { contains: 'kursi kantor & kabel jaringan' } },
       select: { id: true, paymentState: true, totalAmount: true },
@@ -1499,7 +1486,6 @@ export async function runFullSeed(prisma) {
       }
     }
 
-    // Manual Journal Entries
     const existingEntries = rowsOf(await client.must('GET', '/accounting/entries', adminToken));
     if (!existingEntries.some((e) => e.reference === 'SEED-MODAL-AWAL') && cashBankAcc && equityAcc && expenseAcc) {
       const capEntry = await client.must('POST', '/accounting/entries', adminToken, {
@@ -1546,7 +1532,6 @@ export async function runFullSeed(prisma) {
       await client.must('POST', '/accounting/bank/auto-match', adminToken, { journalId: bankJournal.id }, 'auto-match bank statements');
     }
 
-    // 13. Retail Price Lists
     const existingPriceLists = rowsOf(await client.must('GET', '/retail/price-lists', adminToken));
     if (!existingPriceLists.some((pl) => pl.name === 'Harga Promo Retail Polo')) {
       await client.must('POST', '/retail/price-lists', adminToken, {
@@ -1560,7 +1545,6 @@ export async function runFullSeed(prisma) {
       }, 'create retail pricelist');
     }
 
-    // 14. POS: Registers, Closed Historical Session, Active Open Session & Orders
     const registers = rowsOf(await client.must('GET', '/pos/registers', adminToken));
     let mainReg = registers.find((r) => r.code === 'POSHQ1');
     if (!mainReg) {
@@ -1602,7 +1586,6 @@ export async function runFullSeed(prisma) {
       openSession = await client.must('POST', '/pos/sessions', adminToken, { registerId: mainReg.id, openingCash: 500000 }, 'open active POS session');
     }
 
-    // 15. Restaurant: Dining Areas, Tables, Paid Order & Open Kitchen Ticket
     const areas = rowsOf(await client.must('GET', '/restaurant/areas', adminToken));
     let indoorArea = areas.find((a) => a.name === 'Indoor Lounge');
     if (!indoorArea) {
@@ -1656,7 +1639,6 @@ export async function runFullSeed(prisma) {
       await client.must('POST', `/restaurant/orders/${rOpen.id}/send`, adminToken, { version: rOpen.version, sendKey: randomUUID() }, 'send resto order 2 to kitchen');
     }
 
-    // 16. Manufacturing: Work Centers, BOM, Manufacturing Orders (1 DONE + 1 CONFIRMED)
     const workCenters = rowsOf(await client.must('GET', '/manufacturing/work-centers', adminToken));
     let wcWood = workCenters.find((w) => w.code === 'WC-KAYU');
     if (!wcWood) {
@@ -1703,7 +1685,6 @@ export async function runFullSeed(prisma) {
       await client.must('POST', `/manufacturing/productions/${moConf.id}/confirm`, adminToken, { version: moConf.version }, 'confirm MO 2');
     }
 
-    // 17. Garment: Model, Matrix Sales Quotation, Work Order
     const garmentModels = rowsOf(await client.must('GET', '/garment/models', adminToken));
     let poloModel = garmentModels.find((m) => m.code === 'GRM-POLO-01');
     if (!poloModel) {
@@ -1748,7 +1729,6 @@ export async function runFullSeed(prisma) {
       }, 'log garment progress');
     }
 
-    // 18. Service Projects (HQ + JKT01): Projects, Milestones, Tasks, Timesheets
     const hqProjects = rowsOf(await client.must('GET', '/projects', adminToken));
     if (hqProjects.length === 0) {
       const soList = rowsOf(await client.must('GET', '/sales/orders', adminToken));

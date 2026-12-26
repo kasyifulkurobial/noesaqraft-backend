@@ -1,7 +1,7 @@
 import { ModuleManifest } from '@nusa-erp/core-manifest';
 
 /**
- * Phase 14 optional UMKM business applications. None is installed by bootstrap: a tenant enables what it
+ * Optional UMKM business applications. None is installed by bootstrap: a tenant enables what it
  * needs from the module registry. Each extends existing modules instead of duplicating their data.
  */
 

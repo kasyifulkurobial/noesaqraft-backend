@@ -15,7 +15,6 @@ export class ModuleManifestService {
   }
 
   private registerCoreManifests() {
-    // Foundation Core Manifest
     this.register({
       id: 'core.system',
       name: 'Sistem & Konfigurasi',

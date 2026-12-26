@@ -22,7 +22,7 @@ export interface PostingLine {
   label: string;
   debit?: Prisma.Decimal;
   credit?: Prisma.Decimal;
-  /** Analytic split of this line (Phase 18.8): { analyticAccountId: percent } */
+  /** Analytic split of this line: { analyticAccountId: percent } */
   analyticDistribution?: Record<string, number> | null;
 }
 
@@ -83,7 +83,7 @@ export class LedgerService {
           );
         }
       } else if (!existing.reportGroup) {
-        // Phase 11 accounts predate classification: fill the new, still-empty fields only
+        // Older accounts predate classification: fill the new, still-empty fields only
         await this.prisma.financialAccount.updateMany({
           where: { companyId, role: a.role, reportGroup: null },
           data: { reportGroup: a.reportGroup, reconcilable: a.reconcilable },

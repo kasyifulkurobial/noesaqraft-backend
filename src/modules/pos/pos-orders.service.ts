@@ -114,11 +114,7 @@ export class PosOrdersService {
     private readonly events: DomainEventsService,
     private readonly fefo: LotFefoService,
     private readonly taxes: TaxesService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // CATALOG
-  // -------------------------------------------------------------
+  ) { }
 
   async catalog(actor: PosActor, registerId: string, q: QueryCatalogDto): Promise<PosCatalogDto> {
     const register = await this.activeRegister(actor, registerId);
@@ -239,10 +235,6 @@ export class PosOrdersService {
     return p.saleTaxCode;
   }
 
-  // -------------------------------------------------------------
-  // QUERIES
-  // -------------------------------------------------------------
-
   async list(actor: PosActor, q: QueryOrdersDto): Promise<PageResult<PosOrderListItemDto>> {
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
@@ -257,11 +249,11 @@ export class PosOrdersService {
       ...(q.productId ? { lines: { some: { productId: q.productId } } } : {}),
       ...(q.dateFrom || q.dateTo
         ? {
-            createdAt: {
-              ...(q.dateFrom ? { gte: localDayStart(q.dateFrom.slice(0, 10)) } : {}),
-              ...(q.dateTo ? { lt: localDayStart(addDays(q.dateTo.slice(0, 10), 1)) } : {}),
-            },
-          }
+          createdAt: {
+            ...(q.dateFrom ? { gte: localDayStart(q.dateFrom.slice(0, 10)) } : {}),
+            ...(q.dateTo ? { lt: localDayStart(addDays(q.dateTo.slice(0, 10), 1)) } : {}),
+          },
+        }
         : {}),
       ...(term ? { OR: [{ orderNumber: { contains: term, mode: 'insensitive' } }, { customer: { name: { contains: term, mode: 'insensitive' } } }] } : {}),
     };
@@ -368,10 +360,6 @@ export class PosOrdersService {
       customerLoyaltyPoints: o.loyaltyBalanceAfter ?? o.customer?.loyaltyPoints ?? null,
     };
   }
-
-  // -------------------------------------------------------------
-  // CHECKOUT
-  // -------------------------------------------------------------
 
   /**
    * Idempotent checkout. Prices, discounts, totals and change are computed here; the client only sends
@@ -623,10 +611,6 @@ export class PosOrdersService {
     });
   }
 
-  // -------------------------------------------------------------
-  // VERIFICATION, CANCELLATION
-  // -------------------------------------------------------------
-
   async verifyPayment(actor: PosActor, orderId: string, paymentId: string, dto: VerifyPaymentDto): Promise<PosOrderDetailDto> {
     const completed = await this.prisma.$transaction(async (tx) => {
       const order = await this.lockOrder(tx, actor, orderId);
@@ -717,7 +701,7 @@ export class PosOrdersService {
       debits.set(accountId, (debits.get(accountId) ?? ZERO).add(p.amount));
     }
     const revenue = await this.ledger.accountByRole(tx, actor.companyId, 'SALES_REVENUE');
-    // Revenue excludes PPN; PPN Keluaran and the cash rounding get their own lines (Phase 17.2)
+    // Revenue excludes PPN; PPN Keluaran and the cash rounding get their own lines
     const untaxed = sum(order.lines.map((l) => lineUntaxed(l)));
     const credits: Array<{ accountId: string; partnerId?: string | null; label: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }> = [
       { accountId: revenue.id, partnerId: order.customerId, label: `Penjualan POS ${orderNumber}`, credit: untaxed },

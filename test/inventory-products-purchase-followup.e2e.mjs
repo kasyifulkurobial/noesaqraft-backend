@@ -161,7 +161,6 @@ test('Inventory / Products / Purchase follow-up audit', async (t) => {
     const rout = await api('POST', '/inventory/operations', { ...A, body: { type: 'DELIVERY', warehouseId: w.data.id, sourceLocationId: w.data.stockLocationId, lines: [{ productId: p.id, uomId: pcs, plannedQuantity: 1 }] } });
     assert.equal(rout.status, 400, `delivery from archived warehouse: ${rout.status} ${msg(rout)}`);
 
-    // Restore brings the locations back and stock moves again
     ok(await api('PUT', `/inventory/warehouses/${w.data.id}`, { ...A, body: { isActive: true } }), 'restore warehouse');
     const back = await prisma.stockLocation.findMany({ where: { warehouseId: w.data.id }, select: { isActive: true } });
     assert.ok(back.every((l) => l.isActive), 'locations restored');

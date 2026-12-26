@@ -25,7 +25,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
   let testConfirmedOrderId = '';
 
   t.after(async () => {
-    // Idempotent test cleanup
     try {
       if (testQuotationId) {
         await prisma.salesOrderLine.deleteMany({ where: { salesOrderId: testQuotationId } });
@@ -64,7 +63,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
   });
 
   await t.test('2. Authenticate admin and staff, resolve master test fixtures', async () => {
-    // Admin login
     const adminRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -81,7 +79,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
       'Content-Type': 'application/json',
     };
 
-    // Staff login
     const staffRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -99,21 +96,18 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
 
     assert.notEqual(hqCompanyId, jktCompanyId, 'Admin (HQ) and Staff (JKT01) must have different companies');
 
-    // Ensure Sales module is active for the test suite
     await prisma.moduleInstallation.upsert({
       where: { tenantId_moduleId: { tenantId, moduleId: 'sales' } },
       update: { status: 'INSTALLED' },
       create: { tenantId, moduleId: 'sales', installedVersion: '1.0.0', status: 'INSTALLED' },
     });
 
-    // Resolve test customer contact
     const contact = await prisma.contact.findFirst({
       where: { tenantId, companyId: hqCompanyId, isCustomer: true, isActive: true },
     });
     assert.ok(contact, 'HQ customer contact must exist in database');
     customerContactId = contact.id;
 
-    // Resolve sellable product
     const prod = await prisma.product.findFirst({
       where: { tenantId, companyId: hqCompanyId, canBeSold: true, isActive: true },
       include: { baseUom: true },
@@ -122,7 +116,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     sellableProductId = prod.id;
     baseUomId = prod.baseUomId;
 
-    // Resolve an incompatible UoM (different category than product's base UoM)
     const otherUom = await prisma.uom.findFirst({
       where: { tenantId, categoryId: { not: prod.baseUom.categoryId }, isActive: true },
     });
@@ -130,7 +123,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
       incompatibleUomId = otherUom.id;
     }
 
-    // Create a non-sellable product fixture
     const nonSellable = await prisma.product.create({
       data: {
         tenantId,
@@ -144,7 +136,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     nonSellableProductId = nonSellable.id;
 
-    // Resolve an opportunity
     const opp = await prisma.crmRecord.findFirst({
       where: { tenantId, companyId: hqCompanyId, recordType: 'OPPORTUNITY' },
     });
@@ -154,7 +145,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
   });
 
   await t.test('3. Rejection of invalid payload and non-sellable products', async () => {
-    // Empty lines
     const emptyLinesRes = await fetch(`${BASE_URL}/sales/orders`, {
       method: 'POST',
       headers: adminHeaders,
@@ -165,7 +155,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     assert.equal(emptyLinesRes.status, 400);
 
-    // Non-sellable product
     const nonSellableRes = await fetch(`${BASE_URL}/sales/orders`, {
       method: 'POST',
       headers: adminHeaders,
@@ -185,7 +174,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     const nonSellableData = await nonSellableRes.json();
     assert.match(nonSellableData.message, /canBeSold/i);
 
-    // Incompatible UoM
     if (incompatibleUomId) {
       const incompRes = await fetch(`${BASE_URL}/sales/orders`, {
         method: 'POST',
@@ -359,7 +347,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
   });
 
   await t.test('11. Cancel confirmed Sales Order with mandatory reason', async () => {
-    // Missing reason
     const badRes = await fetch(`${BASE_URL}/sales/orders/${testConfirmedOrderId}/cancel`, {
       method: 'POST',
       headers: adminHeaders,
@@ -367,7 +354,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     assert.equal(badRes.status, 400);
 
-    // Valid cancellation
     const cancelRes = await fetch(`${BASE_URL}/sales/orders/${testConfirmedOrderId}/cancel`, {
       method: 'POST',
       headers: adminHeaders,
@@ -410,7 +396,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
   });
 
   await t.test('14. Staff operational role RBAC enforcement', async () => {
-    // Create a new draft in HQ using admin
     const createRes = await fetch(`${BASE_URL}/sales/orders`, {
       method: 'POST',
       headers: adminHeaders,
@@ -443,7 +428,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     assert.equal(staffCancelRes.status, 403, 'Staff lacking sales.cancel must be rejected with 403');
 
-    // Clean up
     await prisma.salesOrderLine.deleteMany({ where: { salesOrderId: newDoc.id } });
     await prisma.salesOrder.deleteMany({ where: { id: newDoc.id } });
   });
@@ -462,7 +446,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     const data = await res.json();
     assert.match(data.message, /not installed or is disabled/i);
 
-    // Re-enable Sales module
     await prisma.moduleInstallation.update({
       where: { tenantId_moduleId: { tenantId, moduleId: 'sales' } },
       data: { status: 'INSTALLED' },
@@ -549,7 +532,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
 
   await t.test('19. Online Payments CRUD & M2M parity (Payment Methods & Payment Providers)', async () => {
     const suffix = Date.now();
-    // Create primary payment method
     const createPrimaryRes = await fetch(`${BASE_URL}/sales/payment-methods`, {
       method: 'POST',
       headers: adminHeaders,
@@ -571,7 +553,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.deepEqual(primaryMethod.countryCodes, ['ID']);
     assert.deepEqual(primaryMethod.currencyCodes, ['IDR']);
 
-    // Create child brand method linked to primary
     const createBrandRes = await fetch(`${BASE_URL}/sales/payment-methods`, {
       method: 'POST',
       headers: adminHeaders,
@@ -586,7 +567,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     const brandMethod = await createBrandRes.json();
     assert.equal(brandMethod.primaryMethodId, primaryMethod.id);
 
-    // Reject staff (sales.read only) from mutating payment provider
     const forbiddenRes = await fetch(`${BASE_URL}/sales/payment-providers`, {
       method: 'POST',
       headers: staffHeaders,
@@ -594,7 +574,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     assert.equal(forbiddenRes.status, 403);
 
-    // Create payment provider linked to primaryMethod
     const createProviderRes = await fetch(`${BASE_URL}/sales/payment-providers`, {
       method: 'POST',
       headers: adminHeaders,
@@ -626,7 +605,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     });
     assert.equal(dupRes.status, 409);
 
-    // Update provider state to ENABLED
     const updateRes = await fetch(`${BASE_URL}/sales/payment-providers/${provider.id}`, {
       method: 'PUT',
       headers: adminHeaders,
@@ -636,7 +614,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     const updatedProvider = await updateRes.json();
     assert.equal(updatedProvider.state, 'ENABLED');
 
-    // Verify GET method shows linked provider & brand
     const getMethodRes = await fetch(`${BASE_URL}/sales/payment-methods/${primaryMethod.id}`, {
       headers: adminHeaders,
     });
@@ -645,7 +622,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.ok(fetchedMethod.providerIds.includes(provider.id));
     assert.ok(fetchedMethod.brandMethods.some((b) => b.id === brandMethod.id));
 
-    // Clean up test records via API DELETE
     const delProvider = await fetch(`${BASE_URL}/sales/payment-providers/${provider.id}`, {
       method: 'DELETE',
       headers: adminHeaders,
@@ -667,7 +643,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
 
   await t.test('20. Sales Config Odoo parity (Mail Templates, Quote Calculator, Avatax Categories, Attributes, Activity Types & Plans)', async () => {
     const suffix = Date.now();
-    // 1. Reusable Mail Template + Quotation Template Quote Calculator
     const mailRes = await fetch(`${BASE_URL}/sales/mail-templates`, {
       method: 'POST',
       headers: adminHeaders,
@@ -697,7 +672,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.equal(qt.quoteCalculator, 'Shipping & Assembly costs');
     assert.equal(qt.mailTemplateId, mailTpl.id);
 
-    // 2. Avatax Category + Product Category
     const avaRes = await fetch(`${BASE_URL}/product-categories/avatax-categories`, {
       method: 'POST',
       headers: adminHeaders,
@@ -716,7 +690,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.equal(cat.avataxCategoryId, ava.id);
     assert.equal(cat.avataxCategory.code, ava.code);
 
-    // 3. Product Attribute with DisplayType + CreateVariant + isCustom + htmlColor
     const attrCreateRes = await fetch(`${BASE_URL}/product-variants/attributes`, {
       method: 'POST',
       headers: adminHeaders,
@@ -736,7 +709,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.equal(createdAttr.values[0].isCustom, true);
     assert.equal(createdAttr.values[0].htmlColor, '#001F3F');
 
-    // 4. Activity Type + Activity Plan
     const actRes = await fetch(`${BASE_URL}/activities/types`, {
       method: 'POST',
       headers: adminHeaders,
@@ -783,7 +755,6 @@ test('Nusa ERP Core — Sales Module E2E Test Suite (Phase 8)', async (t) => {
     assert.equal(plan.templates[0].responsibleType, 'ON_DEMAND');
     assert.equal(plan.templates[0].delayFrom, 'BEFORE_PLAN_DATE');
 
-    // Cleanup
     await fetch(`${BASE_URL}/crm/activity-plans/${plan.id}`, { method: 'DELETE', headers: adminHeaders });
     await fetch(`${BASE_URL}/activities/types/${actType.id}`, { method: 'DELETE', headers: adminHeaders });
     await fetch(`${BASE_URL}/product-variants/attributes/${createdAttr.id}`, { method: 'DELETE', headers: adminHeaders });

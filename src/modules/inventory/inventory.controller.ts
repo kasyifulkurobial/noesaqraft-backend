@@ -45,11 +45,7 @@ export class InventoryController {
     private readonly reports: InventoryReportsService,
     private readonly revaluation: InventoryRevaluationService,
     private readonly pdf: InventoryPdfService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // OVERVIEW & REPORTS
-  // -------------------------------------------------------------
+  ) { }
 
   @Get('overview')
   @RequirePermissions('inventory.read')
@@ -111,10 +107,6 @@ export class InventoryController {
     return this.reports.productSummary(a.tenantId, a.companyId, id);
   }
 
-  // -------------------------------------------------------------
-  // WAREHOUSES & LOCATIONS
-  // -------------------------------------------------------------
-
   @Get('warehouses')
   @RequirePermissions('inventory.read')
   listWarehouses(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryWarehousesDto) {
@@ -170,10 +162,6 @@ export class InventoryController {
     const a = toActor(user);
     return this.warehouses.updateLocation(a.tenantId, a.companyId, a.userId, id, dto);
   }
-
-  // -------------------------------------------------------------
-  // STOCK OPERATIONS
-  // -------------------------------------------------------------
 
   @Get('operations')
   @RequirePermissions('inventory.read')
@@ -284,11 +272,6 @@ export class InventoryController {
     assertOperationPermission(user, returnType, 'create');
     return this.operations.createReturn(actor, id, dto);
   }
-
-
-  // -------------------------------------------------------------
-  // SALES / PURCHASE INTEGRATION (Smart Buttons)
-  // -------------------------------------------------------------
 
   @Get('integrations/sales-orders/:id')
   @RequirePermissions('inventory.read')

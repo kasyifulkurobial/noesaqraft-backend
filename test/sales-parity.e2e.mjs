@@ -1,4 +1,4 @@
-// Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite
+// Sales Order Enhancements & "Other Info" Parity E2E Suite
 // Run via: node --test test/sales-parity.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,7 +82,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
   });
 
   await t.test('2. Resolve master data fixtures (Customer, Products, Warehouse)', async () => {
-    // Ensure all required modules are active
     for (const mod of ['sales', 'invoicing', 'inventory', 'retail', 'contacts', 'products']) {
       await prisma.moduleInstallation.upsert({
         where: { tenantId_moduleId: { tenantId, moduleId: mod } },
@@ -91,18 +90,15 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
       });
     }
 
-    // Clean up any stale test price lists
     await prisma.priceListItem.deleteMany({ where: { priceList: { name: { startsWith: 'Custom Corporate List' } } } });
     await prisma.priceList.deleteMany({ where: { name: { startsWith: 'Custom Corporate List' } } });
 
-    // 1. Customer
     const contact = await prisma.contact.findFirst({
       where: { tenantId, companyId, isCustomer: true, isActive: true },
     });
     assert.ok(contact, 'Customer contact must exist');
     customerContactId = contact.id;
 
-    // 2. Products
     const products = await prisma.product.findMany({
       where: { tenantId, companyId, canBeSold: true, isActive: true },
       take: 2,
@@ -111,7 +107,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     product1 = products[0];
     product2 = products[1];
 
-    // 3. Warehouse
     const wh = await prisma.warehouse.findFirst({
       where: { tenantId, companyId, isActive: true },
     });
@@ -120,7 +115,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
   });
 
   await t.test('3. Setup commercial metadata fixtures (Team, Tag, UTM, Payment Term, Pricelist)', async () => {
-    // 1. Sales Team
     const teamRes = await fetch(`${BASE_URL}/sales-teams`, {
       method: 'POST',
       headers: adminHeaders,
@@ -133,7 +127,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     const teamData = await teamRes.json();
     teamId = teamData.id;
 
-    // 2. Tag
     const tagRes = await fetch(`${BASE_URL}/tags`, {
       method: 'POST',
       headers: adminHeaders,
@@ -146,7 +139,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     const tagData = await tagRes.json();
     tagId = tagData.id;
 
-    // 3. UTM Campaign, Medium, Source
     const campRes = await fetch(`${BASE_URL}/utm/campaigns`, {
       method: 'POST',
       headers: adminHeaders,
@@ -171,7 +163,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     assert.equal(srcRes.status, 201);
     sourceId = (await srcRes.json()).id;
 
-    // 4. Payment Term (e.g. Net 30)
     const termsRes = await fetch(`${BASE_URL}/payment-terms`, {
       headers: adminHeaders,
     });
@@ -181,7 +172,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     assert.ok(net30, 'A payment term must exist');
     paymentTermId = net30.id;
 
-    // 5. Pricelist with fixed price override for product1
     const plRes = await fetch(`${BASE_URL}/retail/price-lists`, {
       method: 'POST',
       headers: adminHeaders,
@@ -275,7 +265,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     quotationId = order.id;
     createdQuotationIds.push(quotationId);
 
-    // Validate Other Info fields
     assert.equal(order.customerReference, `PO/CLI/${runId}/001`);
     assert.equal(order.teamId, teamId);
     assert.equal(order.paymentTermId, paymentTermId);
@@ -290,7 +279,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     assert.equal(order.tags.length, 1);
     assert.equal(order.tags[0].id, tagId);
 
-    // Validate Lines & Parity Computations
     assert.equal(order.lines.length, 4);
 
     const sectionLine = order.lines.find((l) => l.lineType === 'SECTION');
@@ -380,14 +368,12 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
   });
 
   await t.test('7. Confirmation & Invoicing Bridge — inherit paymentTermId and compute dueDate', async () => {
-    // 1. Mark as sent
     const sentRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/mark-sent`, {
       method: 'POST',
       headers: adminHeaders,
     });
     assert.ok(sentRes.status === 200 || sentRes.status === 201, `mark-sent returned ${sentRes.status}`);
 
-    // 2. Confirm order
     const confirmRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/confirm`, {
       method: 'POST',
       headers: adminHeaders,
@@ -396,7 +382,6 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     const confirmedOrder = await confirmRes.json();
     assert.equal(confirmedOrder.status, 'CONFIRMED');
 
-    // 3. Generate Invoice from confirmed Sales Order
     const invRes = await fetch(
       `${BASE_URL}/invoicing/integrations/sales-orders/${quotationId}/invoice`,
       {
@@ -416,21 +401,18 @@ test('Phase 18.1c — Sales Order Enhancements & "Other Info" Parity E2E Suite',
     const invoice = invResult.invoice;
     createdInvoiceIds.push(invoice.id);
 
-    // 4. Fetch full invoice detail
     const detailRes = await fetch(`${BASE_URL}/invoicing/invoices/${invoice.id}`, {
       headers: adminHeaders,
     });
     assert.equal(detailRes.status, 200, 'Invoice detail fetch should return 200');
     const invoiceDetail = await detailRes.json();
 
-    // Verify invoice inherits paymentTermId from Sales Order
     assert.equal(
       invoiceDetail.paymentTermId,
       paymentTermId,
       'Invoice must inherit paymentTermId from Sales Order',
     );
 
-    // Verify invoice has computed dueDate
     assert.ok(invoiceDetail.dueDate, 'Invoice must have a computed dueDate');
     assert.ok(
       invoiceDetail.dueDate.slice(0, 10) >= invoiceDetail.invoiceDate.slice(0, 10),

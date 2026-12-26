@@ -354,7 +354,6 @@ test('Inventory Odoo 19 Audit Fixes (P0 & P1)', async (t) => {
       assert.equal(defaultWh2Receipts.toProcessCount, 0, 'default WH2 receipt card does not double-count custom operation');
     }
 
-    // Batched Reordering Rules check
     const rule = await api('POST', '/inventory/reordering-rules', {
       ...A(),
       body: { productId: ctx.pFifo, locationId: ctx.wh2.stockLocationId, vendorId: ctx.vendor, minQuantity: 10, maxQuantity: 25, multipleQuantity: 5 },

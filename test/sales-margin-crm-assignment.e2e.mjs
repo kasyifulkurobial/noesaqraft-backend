@@ -22,7 +22,6 @@ test('Opsi 1 Parity: Sales Gross Margin & CRM Rule-Based Lead Assignment', async
   });
 
   await t.test('2. Setup test customer and product with cost basis', async () => {
-    // 2a. Fetch customer from contacts
     const custRes = await fetch(`${BASE_URL}/contacts`, { headers: { cookie } });
     const contactsData = await custRes.json();
     const contacts = contactsData.data || [];
@@ -30,7 +29,6 @@ test('Opsi 1 Parity: Sales Gross Margin & CRM Rule-Based Lead Assignment', async
     customerId = contacts[0].id;
     assert.ok(customerId, 'Customer ID must exist');
 
-    // 2b. Fetch existing product to reuse category & uom
     const prodListRes = await fetch(`${BASE_URL}/products`, { headers: { cookie } });
     const prodListData = await prodListRes.json();
     const existingProds = prodListData.data || [];
@@ -92,7 +90,6 @@ test('Opsi 1 Parity: Sales Gross Margin & CRM Rule-Based Lead Assignment', async
     assert.equal(Number(line.margin), 6000000, 'Line margin must equal 6,000,000');
     assert.equal(Number(line.marginPercent), 30, 'Line margin % must equal 30%');
 
-    // Order aggregate margin
     assert.equal(Number(order.margin), 6000000, 'Order margin aggregate must equal 6,000,000');
     assert.equal(Number(order.marginPercent), 30, 'Order margin % aggregate must equal 30%');
   });
@@ -128,13 +125,11 @@ test('Opsi 1 Parity: Sales Gross Margin & CRM Rule-Based Lead Assignment', async
   });
 
   await t.test('5. Configure Sales Team auto-assignment parameters', async () => {
-    // 5a. Get company users to assign as team member
     const usersRes = await fetch(`${BASE_URL}/sales-teams/users`, { headers: { cookie } });
     const users = await usersRes.json();
     assert.ok(Array.isArray(users) && users.length > 0, 'At least 1 company user must exist');
     memberUserId = users[0].id;
 
-    // 5b. Create Sales Team with auto-assignment enabled
     const teamRes = await fetch(`${BASE_URL}/sales-teams`, {
       method: 'POST',
       headers: { cookie, 'Content-Type': 'application/json' },
@@ -192,7 +187,6 @@ test('Opsi 1 Parity: Sales Gross Margin & CRM Rule-Based Lead Assignment', async
     assert.ok(result.totalProcessed >= 1, 'Should have processed at least 1 lead');
     assert.ok(result.totalAssigned >= 1, 'Should have assigned at least 1 lead');
 
-    // Verify lead status
     const leadCheck = await fetch(`${BASE_URL}/crm/leads/${testLeadId}`, {
       headers: { cookie },
     });

@@ -23,7 +23,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   let createdContactId = '';
 
   t.after(async () => {
-    // Idempotent test cleanup
     try {
       if (testActivityId) {
         await prisma.crmActivity.deleteMany({ where: { id: testActivityId } });
@@ -42,7 +41,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
       if (createdContactId) {
         await prisma.contact.deleteMany({ where: { id: createdContactId } });
       }
-      // Ensure CRM module is active
       if (tenantId) {
         await prisma.moduleInstallation.upsert({
           where: { tenantId_moduleId: { tenantId, moduleId: 'crm' } },
@@ -71,7 +69,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('2. Authenticate admin and staff, verify company context', async () => {
-    // Admin login
     const adminRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -87,7 +84,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
       'Content-Type': 'application/json',
     };
 
-    // Staff login
     const staffRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -104,7 +100,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
 
     assert.notEqual(hqCompanyId, jktCompanyId, 'Admin (HQ) and Staff (JKT01) must have different companies');
 
-    // Ensure CRM module is active for the test suite
     await prisma.moduleInstallation.upsert({
       where: { tenantId_moduleId: { tenantId, moduleId: 'crm' } },
       update: { status: 'INSTALLED' },
@@ -173,7 +168,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('6. Update Lead with optimistic concurrency protection', async () => {
-    // Successful update
     const updateRes = await fetch(`${BASE_URL}/crm/leads/${testLeadId}`, {
       method: 'PATCH',
       headers: adminHeaders,
@@ -231,7 +225,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     convertedOpportunityId = opp.id;
     createdContactId = opp.contactId;
 
-    // Verify master contact exists in contacts module
     const contactRes = await fetch(`${BASE_URL}/contacts/${opp.contactId}`, { headers: adminHeaders });
     assert.equal(contactRes.status, 200, 'Linked contact must exist in Contacts module');
     const contact = await contactRes.json();
@@ -265,7 +258,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     const updated = await moveRes.json();
     assert.equal(updated.stageId, negStage.id);
 
-    // Verify audit log entry
     const auditCount = await prisma.auditLog.count({
       where: {
         entity: 'CrmRecord',
@@ -277,7 +269,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('10. Mark Opportunity Won, then prevent stage transition', async () => {
-    // Mark won
     const wonRes = await fetch(`${BASE_URL}/crm/opportunities/${convertedOpportunityId}/won`, {
       method: 'POST',
       headers: adminHeaders,
@@ -307,7 +298,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     const reopenWon = await fetch(`${BASE_URL}/crm/opportunities/${convertedOpportunityId}/reopen`, { method: 'POST', headers: adminHeaders });
     assert.equal(reopenWon.status, 201);
 
-    // Mark lost
     const lostRes = await fetch(`${BASE_URL}/crm/opportunities/${convertedOpportunityId}/lost`, {
       method: 'POST',
       headers: adminHeaders,
@@ -318,7 +308,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     assert.equal(lostOpp.status, 'LOST');
     assert.equal(lostOpp.lostReason, 'Klien memilih vendor lokal dengan harga lebih rendah');
 
-    // Reopen
     const reopenRes = await fetch(`${BASE_URL}/crm/opportunities/${convertedOpportunityId}/reopen`, {
       method: 'POST',
       headers: adminHeaders,
@@ -330,7 +319,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('12. Activities: create, list, and mark complete', async () => {
-    // Create activity
     const actRes = await fetch(`${BASE_URL}/crm/activities`, {
       method: 'POST',
       headers: adminHeaders,
@@ -348,7 +336,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     assert.equal(activity.status, 'PENDING');
     testActivityId = activity.id;
 
-    // List activities for record
     const listRes = await fetch(`${BASE_URL}/crm/activities?crmRecordId=${convertedOpportunityId}`, {
       headers: adminHeaders,
     });
@@ -356,7 +343,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     const list = await listRes.json();
     assert.ok(list.data.some((a) => a.id === testActivityId));
 
-    // Mark complete
     const completeRes = await fetch(`${BASE_URL}/crm/activities/${testActivityId}`, {
       method: 'PATCH',
       headers: adminHeaders,
@@ -418,7 +404,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('17. Pipeline Stages: create and delete custom stage safely', async () => {
-    // Create new stage
     const createRes = await fetch(`${BASE_URL}/crm/stages`, {
       method: 'POST',
       headers: adminHeaders,
@@ -431,7 +416,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     const newStage = await createRes.json();
     testStageId = newStage.id;
 
-    // Delete custom stage
     const delRes = await fetch(`${BASE_URL}/crm/stages/${testStageId}`, {
       method: 'DELETE',
       headers: adminHeaders,
@@ -441,7 +425,6 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
   });
 
   await t.test('18. Module Activation Guard: disabling CRM blocks access, enabling restores access', async () => {
-    // Disable CRM module
     const disableRes = await fetch(`${BASE_URL}/modules/crm/disable`, {
       method: 'POST',
       headers: adminHeaders,
@@ -452,14 +435,12 @@ test('Nusa ERP Core — CRM Module E2E Test Suite (Phase 7)', async (t) => {
     const blockedRes = await fetch(`${BASE_URL}/crm/leads`, { headers: adminHeaders });
     assert.equal(blockedRes.status, 403, 'Disabled module access must return 403 Forbidden');
 
-    // Re-enable CRM module
     const enableRes = await fetch(`${BASE_URL}/modules/crm/enable`, {
       method: 'POST',
       headers: adminHeaders,
     });
     assert.equal(enableRes.status, 200);
 
-    // Access restored
     const restoredRes = await fetch(`${BASE_URL}/crm/leads`, { headers: adminHeaders });
     assert.equal(restoredRes.status, 200, 'Re-enabled module access must return 200');
   });

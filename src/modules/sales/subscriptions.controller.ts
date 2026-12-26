@@ -43,10 +43,6 @@ export class SubscriptionsController {
     return companyId;
   }
 
-  // ---------------------------------------------------------------------------
-  // 1. SUBSCRIPTION PLANS
-  // ---------------------------------------------------------------------------
-
   @Get('plans')
   @RequirePermissions('sales.read')
   async getPlans(@CurrentUser() user: TenantContext) {
@@ -84,10 +80,6 @@ export class SubscriptionsController {
     const companyId = this.getActiveCompanyId(user);
     return this.subscriptionsService.deletePlan(user.tenantId, companyId, id);
   }
-
-  // ---------------------------------------------------------------------------
-  // 2. SUBSCRIPTION CLOSE REASONS
-  // ---------------------------------------------------------------------------
 
   @Get('close-reasons')
   @RequirePermissions('sales.read')
@@ -127,10 +119,6 @@ export class SubscriptionsController {
     return this.subscriptionsService.deleteCloseReason(user.tenantId, companyId, id);
   }
 
-  // ---------------------------------------------------------------------------
-  // 3. SUBSCRIPTIONS QUERY & KPIS
-  // ---------------------------------------------------------------------------
-
   @Get('kpis')
   @RequirePermissions('sales.read')
   async getKpis(@CurrentUser() user: TenantContext) {
@@ -147,10 +135,6 @@ export class SubscriptionsController {
     const companyId = this.getActiveCompanyId(user);
     return this.subscriptionsService.findSubscriptions(user.tenantId, companyId, query);
   }
-
-  // ---------------------------------------------------------------------------
-  // 4. SUBSCRIPTION LIFECYCLE ACTIONS
-  // ---------------------------------------------------------------------------
 
   @Post(':id/pause')
   @RequirePermissions('sales.manage')

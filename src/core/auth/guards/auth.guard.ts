@@ -30,7 +30,6 @@ export class AuthGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest();
 
-    // 1. Extract token from HttpOnly cookie or Authorization Bearer header
     let token: string | undefined = request.cookies?.[SESSION_COOKIE_NAME];
     if (!token && request.headers.authorization) {
       const parts = request.headers.authorization.split(' ');
@@ -43,10 +42,9 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Session not found or expired');
     }
 
-    // 2. Hash token for constant-time lookup
+    // Hash token for constant-time lookup
     const tokenHash = createHash('sha256').update(token).digest('hex');
 
-    // 3. Find active session
     const session = await this.prisma.session.findUnique({
       where: { tokenHash },
       include: {
@@ -82,7 +80,6 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid session');
     }
 
-    // Check expiration
     if (session.expiresAt <= new Date()) {
       try {
         await this.prisma.session.delete({ where: { id: session.id } });
@@ -92,7 +89,6 @@ export class AuthGuard implements CanActivate {
 
     const user = session.user;
 
-    // Determine active company
     let activeCompanyId = session.activeCompanyId;
     let activeMembership = user.memberships.find((m) => m.companyId === activeCompanyId);
 
@@ -100,14 +96,12 @@ export class AuthGuard implements CanActivate {
       activeMembership = user.memberships.find((m) => m.isDefault) || user.memberships[0]!;
       activeCompanyId = activeMembership.companyId;
 
-      // Update session with valid active company
       await this.prisma.session.update({
         where: { id: session.id },
         data: { activeCompanyId },
       });
     }
 
-    // Extract roles and permissions for active company
     const roleCodes = new Set<string>();
     const permissionCodes = new Set<string>();
 
@@ -123,7 +117,6 @@ export class AuthGuard implements CanActivate {
     // Roles are those of the ACTIVE company only. `system-admin` bypasses every permission check, so holding it in one
     // company must not carry into another company where the user is an ordinary employee.
 
-    // Attach to request
     request.user = {
       id: user.id,
       // Controllers consume the TenantContext contract, which names the actor `userId`

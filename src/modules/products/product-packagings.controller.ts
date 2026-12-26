@@ -55,9 +55,6 @@ export class ProductPackagingsController {
     return this.packagingService.lookupBarcode(user.tenantId, companyId, barcode);
   }
 
-  /**
-   * List packagings for a specific product
-   */
   @Get(':productId/packagings')
   @RequirePermissions('products.read')
   async findByProductId(
@@ -68,9 +65,6 @@ export class ProductPackagingsController {
     return this.packagingService.findByProductId(user.tenantId, companyId, productId);
   }
 
-  /**
-   * Create new packaging for a product
-   */
   @Post(':productId/packagings')
   @RequirePermissions('products.update')
   async create(
@@ -82,9 +76,6 @@ export class ProductPackagingsController {
     return this.packagingService.create(user.tenantId, companyId, user.userId, productId, dto);
   }
 
-  /**
-   * Get single packaging by ID
-   */
   @Get('packagings/:id')
   @RequirePermissions('products.read')
   async findById(
@@ -95,9 +86,6 @@ export class ProductPackagingsController {
     return this.packagingService.findById(user.tenantId, companyId, id);
   }
 
-  /**
-   * Update packaging
-   */
   @Patch('packagings/:id')
   @RequirePermissions('products.update')
   async update(
@@ -109,9 +97,6 @@ export class ProductPackagingsController {
     return this.packagingService.update(user.tenantId, companyId, user.userId, id, dto);
   }
 
-  /**
-   * Delete packaging
-   */
   @Delete('packagings/:id')
   @RequirePermissions('products.update')
   async delete(

@@ -154,6 +154,7 @@ Akun ini hanya untuk development. Jangan dipakai di produksi.
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` | — | Produksi: administrator pertama (password minimal 12 karakter) |
 | `BOOTSTRAP_SEED_DEMO` | `false` | Produksi: izinkan data contoh pada database kosong |
 | `CRM_ASSIGNMENT_INTERVAL_MINUTES` | `360` | Jadwal penugasan lead (0 = mati) |
+| `INVOICE_AUTO_POST_INTERVAL_MINUTES` | `60` | Jadwal posting otomatis bill dan refund vendor (0 = mati) |
 | `INVENTORY_RESERVATION_INTERVAL_MINUTES` | `60` | Jadwal reservasi stok berdasarkan tanggal (0 = mati) |
 | `LOGIN_RATE_LIMIT` | `30` | Batas login per menit (naikkan untuk uji otomatis) |
 | `SMTP_HOST` / `SMTP_PORT` | — | Server SMTP untuk email dokumen (Quotation, Invoice, follow-up). Tanpa keduanya, pengiriman gagal dengan 503 (dicatat `FAILED`) |

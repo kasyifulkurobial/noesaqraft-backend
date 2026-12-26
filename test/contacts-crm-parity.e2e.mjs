@@ -110,7 +110,6 @@ test('Contacts and CRM parity fixes', async (t) => {
     ctx.contacts.push(fine.data.id);
   });
 
-  // ---- CRM ------------------------------------------------------------------------------------------------------------
   const opportunity = async (title, extra = {}) => {
     const r = await api('POST', '/crm/opportunities', { ...A(), body: { title: `${title} ${TAG}`, expectedRevenue: 1000000, probability: 50, ...extra } });
     ok(r, `opportunity ${title}`);
@@ -183,7 +182,7 @@ test('Contacts and CRM parity fixes', async (t) => {
     ok(await api('DELETE', `/crm/stages/${made.data.id}`, A()), 'an empty stage can be deleted');
   });
 
-  // ---- Group 4: contact tags and typed addresses -------------------------------------------------------------------------
+  // Group 4: contact tags and typed addresses
   await t.test('8. Tags can be put on contacts, filtered on, and are checked against the company', async () => {
     const tag = await api('POST', '/tags', { ...A(), body: { name: `VIP ${TAG}`, colorHex: '#8FAF9D' } });
     ok(tag, 'tag');
@@ -256,7 +255,7 @@ test('Contacts and CRM parity fixes', async (t) => {
     assert.match(invoice.data.partnerAddressSnapshot, /Jl\. Tagihan 2/, 'the invoice is addressed to the invoice address');
   });
 
-  // ---- Group 5: sale_crm and lead conversion --------------------------------------------------------------------------
+  // Group 5: sale_crm and lead conversion
   await t.test('10. Confirming a quotation raises the expected revenue of its opportunity', async () => {
     const opp = await opportunity('Dari penawaran', { expectedRevenue: 500 });
     const customer = ctx.contacts.at(-3) ?? ctx.person;
@@ -291,7 +290,6 @@ test('Contacts and CRM parity fixes', async (t) => {
     assert.equal(await prisma.contact.count({ where: { companyId: ctx.hq, email: { equals: email, mode: 'insensitive' } } }), before, 'no second contact was created');
   });
 
-  // ---- Duplicates and merge ---------------------------------------------------------------------------------------------
   await t.test('12. The duplicate check finds contacts by email, tax number or name', async () => {
     const email = `dup${TAG.toLowerCase()}@contoh.test`;
     const original = await api('POST', '/contacts', { ...A(), body: { type: 'COMPANY', name: `PT Kembar ${TAG}`, isCustomer: true, email, taxIdType: 'NPWP', taxIdNumber: '0123456789012345' } });
@@ -375,7 +373,6 @@ test('Contacts and CRM parity fixes', async (t) => {
     assert.equal((await prisma.contact.findUniqueOrThrow({ where: { id: source.id } })).notes, old.notes, 'the note is not rewritten');
   });
 
-  // ---- Leads lost, assignment -------------------------------------------------------------------------------------------
   await t.test('14. A lead can be marked lost and reopened', async () => {
     const lead = await api('POST', '/crm/leads', { ...A(), body: { title: `Lead kalah ${TAG}` } });
     ok(lead, 'lead');
@@ -427,7 +424,6 @@ test('Contacts and CRM parity fixes', async (t) => {
     }
   });
 
-  // ---- Remaining bugs ---------------------------------------------------------------------------------------------------
   await t.test('16. Converting a lead straight into a won stage wins it; an opportunity keeps a stage and only changes it while open', async () => {
     const won = await api('POST', '/crm/stages', { ...A(), body: { name: `Menang Uji ${TAG}`, sequence: 97, isWonStage: true } });
     ok(won, 'won stage');

@@ -1,4 +1,4 @@
-// Regression checks for Sales & core-module audit remediation (Phase 0–3).
+// Regression checks for Sales & core-module audit remediation.
 //   node --test test/sales-audit-remediation.unit.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -145,10 +145,6 @@ export class LicensingService implements OnModuleInit {
     this.logger.log(`Deployment ${snap.deploymentId}: edisi ${ev.edition}, status lisensi ${ev.state}.`);
   }
 
-  // -------------------------------------------------------------------------------------------------------------------
-  // Snapshot & evaluation
-  // -------------------------------------------------------------------------------------------------------------------
-
   /** Drops the cached snapshot so the next read re-verifies the stored artifact (after activation/renewal). */
   invalidate() {
     this.snapshot = null;
@@ -278,10 +274,6 @@ export class LicensingService implements OnModuleInit {
   async evaluation(): Promise<LicenseEvaluation> {
     return this.evaluate(await this.current());
   }
-
-  // -------------------------------------------------------------------------------------------------------------------
-  // Read models
-  // -------------------------------------------------------------------------------------------------------------------
 
   async entitlements(): Promise<LicenseEntitlementsDto> {
     const ev = await this.evaluation();
@@ -435,10 +427,6 @@ export class LicensingService implements OnModuleInit {
       pageSize,
     };
   }
-
-  // -------------------------------------------------------------------------------------------------------------------
-  // Verification, activation, renewal
-  // -------------------------------------------------------------------------------------------------------------------
 
   /** A verified artifact may be installed only on this deployment and only while it is valid now. */
   private assertInstallable(payload: LicensePayload, deploymentId: string, now: number): void {

@@ -1,4 +1,4 @@
-// Phase 14 — UMKM business applications E2E suite: product variants, retail price lists (+ POS), restaurant
+// UMKM business applications E2E suite: product variants, retail price lists (+ POS), restaurant
 // (tables, kitchen tickets, payment via POS), garment (size matrix → Sales, production), service projects.
 //
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/umkm.e2e.mjs

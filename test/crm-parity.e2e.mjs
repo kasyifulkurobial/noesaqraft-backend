@@ -1,4 +1,4 @@
-// Phase 18.1b — CRM Record Enhancements & Stage Options E2E Suite
+// CRM Record Enhancements & Stage Options E2E Suite
 // Run via: node --test test/crm-parity.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -64,7 +64,6 @@ test('Phase 18.1b — CRM Record Enhancements & Stage Parity E2E Suite', async (
   let lostReasonId = '';
 
   await t.test('3. Setup prerequisites: Sales Team, Tag, Lost Reason', async () => {
-    // 1. Sales Team
     const teamRes = await fetch(`${BASE_URL}/sales-teams`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -77,7 +76,6 @@ test('Phase 18.1b — CRM Record Enhancements & Stage Parity E2E Suite', async (
     const team = await teamRes.json();
     teamId = team.id;
 
-    // 2. Tag
     const tagRes = await fetch(`${BASE_URL}/tags`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -90,7 +88,6 @@ test('Phase 18.1b — CRM Record Enhancements & Stage Parity E2E Suite', async (
     const tag = await tagRes.json();
     tagId = tag.id;
 
-    // 3. Lost Reason
     const lrRes = await fetch(`${BASE_URL}/crm-lost-reasons`, {
       headers: { Cookie: adminCookie },
     });

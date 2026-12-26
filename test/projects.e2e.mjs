@@ -138,7 +138,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
       ok(await api('POST', `/modules/${modId}/install`, A()), `install ${modId}`);
     }
 
-    // Ensure permissions seeded cleanly in test DB
     ctx.reader = await makeUser('reader', ['projects.read']);
     ctx.noProj = await makeUser('noproj', ['contacts.read']);
     ctx.worker1 = await makeUser('worker1', ['projects.read', 'projects.tasks.update', 'projects.time.log']);
@@ -203,7 +202,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     const jakartaYear = jakartaToday().slice(0, 4);
     assert.match(pDraftRes.data.number, new RegExp(`^PRJ\\/${jakartaYear}\\/\\d{5}$`));
 
-    // Delete draft project works
     const delDraft = await api('DELETE', `/projects/${pDraftRes.data.id}`, A());
     ok(delDraft, 'delete draft project');
     assert.equal(delDraft.data.deleted, true);
@@ -218,7 +216,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     assert.equal(project.billableMinutes, 0);
     assert.equal(project.nonBillableMinutes, 0);
 
-    // Optimistic locking conflict
     assert.equal((await api('PUT', `/projects/${project.id}`, { ...A(), body: { customerId: ctx.customer, title: 'Stale', version: project.version + 99 } })).status, 409);
 
     project = (await api('PUT', `/projects/${project.id}`, { ...A(), body: { customerId: ctx.customer, title: project.title, status: 'ACTIVE', ownerId: ctx.adminId, salesOrderId: ctx.salesOrder, version: project.version } })).data;
@@ -228,7 +225,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     // Active project cannot be deleted
     assert.equal((await api('DELETE', `/projects/${ctx.projectId}`, A())).status, 400, 'active project delete blocked');
 
-    // salesOrderId filter & smart buttons
     const filtered = await api('GET', `/projects?salesOrderId=${ctx.salesOrder}`, A());
     ok(filtered, 'filter by salesOrderId');
     assert.equal(filtered.data.items.length, 1);
@@ -252,17 +248,14 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     const tempMs = p.milestones.find((m) => m.name === 'Temp MS');
     assert.ok(tempMs);
 
-    // Update milestone
     p = (await api('PUT', `/projects/milestones/${ctx.milestoneId}`, { ...A(), body: { name: 'Kickoff & Survey', dueDate: '2026-10-20', completed: true } })).data;
     const updated = p.milestones.find((m) => m.id === ctx.milestoneId);
     assert.equal(updated.name, 'Kickoff & Survey');
     assert.ok(updated.completedAt);
 
-    // Cross-company rejected
     assert.equal((await api('PUT', `/projects/milestones/${tempMs.id}`, { token: ctx.adminJkt, body: { name: 'Hack' } })).status, 404);
     assert.equal((await api('DELETE', `/projects/milestones/${tempMs.id}`, { token: ctx.adminJkt })).status, 404);
 
-    // Delete temporary milestone
     p = (await api('DELETE', `/projects/milestones/${tempMs.id}`, A())).data;
     assert.equal(p.milestones.length, 1);
   });
@@ -281,12 +274,10 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     ctx.task2 = t2;
     ctx.task3 = t3;
 
-    // My Tasks filter
     const mine = await api('GET', '/projects/tasks?assignee=me', { token: ctx.worker1.token });
     ok(mine, 'worker1 my tasks');
     assert.deepEqual(mine.data.map((x) => x.id).sort(), [t1.id, t3.id, t4.id].sort());
 
-    // Search + priority + milestoneId filters
     const filtered = await api('GET', `/projects/tasks?priority=HIGH&milestoneId=${ctx.milestoneId}&search=Setup`, A());
     ok(filtered, 'filtered all tasks');
     assert.equal(filtered.data.length, 1);
@@ -326,18 +317,15 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
 
     // Update cached task1 version after move
     ctx.task1 = col.data.find((t) => t.id === ctx.task1.id);
-    // Stale move rejected
     assert.equal((await api('POST', `/projects/tasks/${ctx.task1.id}/move`, { ...A(), body: { version: ctx.task1.version - 1, status: 'DONE', sortOrder: 0 } })).status, 409);
   });
 
   await t.test('08. Timesheets: DRAFT lifecycle, idempotency, 24h cap concurrency, self-approval block, reason, aggregation', async () => {
-    // Future date blocked
     assert.equal((await api('POST', `/projects/${ctx.projectId}/time-entries`, {
       token: ctx.worker1.token,
       body: { idempotencyKey: randomUUID(), taskId: ctx.task1.id, date: futureDay(), minutes: 60, description: 'Future entry', billable: true },
     })).status, 400, 'future date blocked');
 
-    // Create DRAFT entry
     const draftKey = randomUUID();
     const dRes = await api('POST', `/projects/${ctx.projectId}/time-entries`, {
       token: ctx.worker1.token,
@@ -361,7 +349,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
       body: { idempotencyKey: draftKey, date: DAY1, minutes: 30, description: 'Reuse key hack', billable: false },
     })).status, 409, 'cross-user idempotency key blocked');
 
-    // Edit draft entry
     const editDraft = await api('PUT', `/projects/time-entries/${draft.id}`, {
       token: ctx.worker1.token,
       body: { taskId: ctx.task1.id, date: DAY1, minutes: 120, description: 'Draft sudah direvisi', billable: true, status: 'DRAFT', version: draft.version },
@@ -376,7 +363,6 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
       body: { date: DAY1, minutes: 30, description: 'Unauthorized edit', billable: true, version: draft.version },
     })).status, 403);
 
-    // Submit draft
     const subDraft = await api('POST', `/projects/time-entries/${draft.id}/submit`, { token: ctx.worker1.token });
     ok(subDraft, 'submit draft');
     draft = subDraft.data;
@@ -420,20 +406,17 @@ test('Service Projects Gelombang 1 — E2E & Security Suite', async (t) => {
     ok(app, 'approve worker1 entry');
     assert.equal((await api('DELETE', `/projects/tasks/${ctx.task1.id}`, A())).status, 400, 'task with approved time cannot be deleted');
 
-    // Log a non-billable entry for worker1 on DAY1 (60 min)
     ok(await api('POST', `/projects/${ctx.projectId}/time-entries`, {
       token: ctx.worker1.token,
       body: { idempotencyKey: randomUUID(), taskId: ctx.task1.id, date: DAY1, minutes: 60, description: 'Rapat internal', billable: false, status: 'SUBMITTED' },
     }), 'non-billable entry');
 
-    // Verify ProjectDetailDto SQL aggregations (billable=120, nonBillable=60, logged=180, approved=120)
     const pDetail = (await api('GET', `/projects/${ctx.projectId}`, A())).data;
     assert.equal(pDetail.billableMinutes, 120);
     assert.equal(pDetail.nonBillableMinutes, 60);
     assert.equal(pDetail.loggedMinutes, 180);
     assert.equal(pDetail.approvedMinutes, 120);
 
-    // Verify task loggedMinutes aggregation
     const tDetail = (await api('GET', `/projects/tasks/${ctx.task1.id}`, A())).data;
     assert.equal(tDetail.loggedMinutes, 180);
 

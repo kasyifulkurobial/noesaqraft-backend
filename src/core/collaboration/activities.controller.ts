@@ -25,11 +25,7 @@ const actorOf = (u: AuthenticatedRequestUser): CollaborationActor => ({
 @Controller('activities')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class ActivitiesController {
-  constructor(private readonly service: ActivitiesService) {}
-
-  // -------------------------------------------------------------
-  // ACTIVITY TYPES MASTER
-  // -------------------------------------------------------------
+  constructor(private readonly service: ActivitiesService) { }
 
   @Authenticated()
   @Get('types')
@@ -65,10 +61,6 @@ export class ActivitiesController {
   deleteType(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.service.deleteActivityType(actorOf(user), id);
   }
-
-  // -------------------------------------------------------------
-  // RECORD ACTIVITIES
-  // -------------------------------------------------------------
 
   @Authenticated()
   @Get('summary')

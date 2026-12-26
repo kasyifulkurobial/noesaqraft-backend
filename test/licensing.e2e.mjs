@@ -1,4 +1,4 @@
-// Phase 15 — Enterprise licensing end to end.
+// Enterprise licensing end to end.
 // Starts its own API process (dist/main.js) on the isolated test database with per-run Ed25519 dev keys and a preload
 // that refuses every outbound connection, then restarts it to check persistence, key rotation and clock handling.
 //

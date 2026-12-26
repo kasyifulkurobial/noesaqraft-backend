@@ -235,7 +235,7 @@ export class InventoryReportsService {
       if (isIn) totalInQty += qty;
       if (isOut) totalOutQty += qty;
 
-      // 1. Monthly (boundary flows only so internal transfers do not inflate In/Out)
+      // Monthly (boundary flows only so internal transfers do not inflate In/Out)
       const period = new Date(m.effectiveAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 7); // YYYY-MM of the Jakarta day
       const mon = monthlyMap.get(period) ?? { inQty: 0, outQty: 0, netQty: 0 };
       if (isIn) mon.inQty += qty;
@@ -243,7 +243,6 @@ export class InventoryReportsService {
       mon.netQty = mon.inQty - mon.outQty;
       monthlyMap.set(period, mon);
 
-      // 2. Category
       const catId = m.product.category?.id || 'uncategorized';
       const catName = m.product.category?.name || 'Uncategorized';
       const cat = categoryMap.get(catId) ?? { categoryId: catId, categoryName: catName, totalMovements: 0, inQty: 0, outQty: 0, totalQty: 0 };
@@ -253,7 +252,6 @@ export class InventoryReportsService {
       cat.totalQty += qty;
       categoryMap.set(catId, cat);
 
-      // 3. Product
       const prod = productMap.get(m.productId) ?? {
         productId: m.productId,
         productName: m.product.name,
@@ -267,7 +265,7 @@ export class InventoryReportsService {
       prod.netQty = prod.inQty - prod.outQty;
       productMap.set(m.productId, prod);
 
-      // 4. Warehouse (for inter-warehouse transfers, credit destination inQty and source outQty)
+      // Warehouse (for inter-warehouse transfers, credit destination inQty and source outQty)
       const srcWh = m.sourceLocation.warehouse;
       const dstWh = m.destinationLocation.warehouse;
       const touchWh = (wh: { id: string; name: string; code: string }, dir: 'in' | 'out' | 'internal') => {

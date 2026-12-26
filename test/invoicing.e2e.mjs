@@ -1,4 +1,4 @@
-// Phase 11 — Invoicing, Vendor Bills & Payments E2E suite.
+// Invoicing, Vendor Bills & Payments E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database (see Run.md §9):
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js

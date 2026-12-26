@@ -1,4 +1,4 @@
-// Phase 18.4d — Purchase Billing Control (Received/Billed Quantities & Policy),
+// Purchase Billing Control (Received/Billed Quantities & Policy),
 // Partner Bank Accounts & Customer Credit Limit E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
@@ -247,7 +247,6 @@ test('Nusa ERP — Purchase Billing Control, Partner Bank Accounts & Customer Cr
     ctx.prodReceivedId = prodReceived.data.id;
     assert.equal(prodReceived.data.purchasePolicy, 'RECEIVED');
 
-    // Create PO for 10 units of prodReceived
     const po = await api('POST', '/purchase/orders', {
       ...A(),
       body: {
@@ -296,7 +295,6 @@ test('Nusa ERP — Purchase Billing Control, Partner Bank Accounts & Customer Cr
       `Expected 400 when billing unreceived RECEIVED-policy product, got ${billBeforeReceipt.status}`,
     );
 
-    // Receive 6 units via Inventory Receipt
     const recLink = await api(
       'POST',
       `/inventory/integrations/purchase-orders/${ctx.poId}/receipt`,

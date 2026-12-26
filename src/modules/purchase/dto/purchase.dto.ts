@@ -81,17 +81,17 @@ export class CreatePurchaseOrderLineDto {
   @Type(() => Number)
   leadTimeDays?: number = 1;
 
-  /** PPN code of the line (Phase 17.2); null or absent = no tax */
+  /** PPN code of the line; null or absent = no tax */
   @IsOptional()
   @IsUUID('all', { message: 'Invalid tax code' })
   taxCodeId?: string | null;
 
-  /** PPh Withholding code of the line (Phase 18.4a); null or absent = no withholding */
+  /** PPh Withholding code of the line; null or absent = no withholding */
   @IsOptional()
   @IsUUID('all', { message: 'Invalid withholding tax code' })
   withholdingTaxCodeId?: string | null;
 
-  /** Analytic distribution { analyticAccountId: percent } (Phase 18.8) */
+  /** Analytic distribution { analyticAccountId: percent } */
   @IsOptional()
   @IsObject({ message: 'Invalid analytic distribution' })
   analyticDistribution?: Record<string, number> | null;

@@ -15,6 +15,7 @@ const READ_PERMISSION_BY_DOCUMENT_TYPE: Record<string, string> = {
   FOLLOW_UP: 'accounting.read',
   POS_RECEIPT: 'pos.read',
   PAYMENT_RECEIPT: 'invoicing.payments.read',
+  BATCH_PAYMENT: 'invoicing.payments.read',
   PROJECT: 'projects.read',
   PROJECT_TASK: 'projects.read',
 };

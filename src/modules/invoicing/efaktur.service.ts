@@ -81,7 +81,7 @@ function discountShares(lines: InvoiceLine[]): Map<string, DiscountShare> | null
 const localDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(d);
 
 /**
- * e-Faktur Coretax (Phase 17.3): checks posted customer invoices with PPN against the import rules, builds the
+ * e-Faktur Coretax: checks posted customer invoices with PPN against the import rules, builds the
  * TaxInvoiceBulk XML the user uploads to Coretax, and records the NSFP Coretax assigns. Nothing is sent to DJP.
  */
 @Injectable()
@@ -89,7 +89,7 @@ export class EfakturService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-  ) {}
+  ) { }
 
   async list(actor: InvoicingActor, from?: string, to?: string): Promise<EfakturListDto> {
     const range = this.range(from, to);
@@ -187,8 +187,6 @@ export class EfakturService {
     const fresh = await this.prisma.invoice.findUniqueOrThrow({ where: { id: inv.id }, include: invoiceInclude });
     return this.row(fresh, await this.seller(actor));
   }
-
-  // -------------------------------------------------------------
 
   /** Posted customer invoices carrying PPN, in the session's company. */
   private scope(actor: InvoicingActor): Prisma.InvoiceWhereInput {

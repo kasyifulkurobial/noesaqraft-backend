@@ -62,11 +62,7 @@ export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // PROJECTS
-  // -------------------------------------------------------------
+  ) { }
 
   private readonly listInclude = {
     customer: { select: { name: true } },
@@ -155,10 +151,10 @@ export class ProjectsService {
       }),
       p.milestones.length > 0
         ? this.prisma.projectTask.groupBy({
-            by: ['milestoneId', 'status'],
-            where: { tenantId: actor.tenantId, companyId: actor.companyId, projectId: id, milestoneId: { not: null } },
-            _count: { _all: true },
-          })
+          by: ['milestoneId', 'status'],
+          where: { tenantId: actor.tenantId, companyId: actor.companyId, projectId: id, milestoneId: { not: null } },
+          _count: { _all: true },
+        })
         : Promise.resolve([]),
       this.prisma.projectTimeEntry.groupBy({
         by: ['status', 'billable'],
@@ -288,10 +284,6 @@ export class ProjectsService {
     return { id, deleted: true };
   }
 
-  // -------------------------------------------------------------
-  // MILESTONES
-  // -------------------------------------------------------------
-
   async addMilestone(actor: ModuleActor, projectId: string, dto: MilestoneDto): Promise<ProjectDetailDto> {
     await this.project(actor, projectId);
     const count = await this.prisma.projectMilestone.count({ where: { projectId } });
@@ -317,10 +309,6 @@ export class ProjectsService {
     await this.log(actor, 'project.milestone.deleted', milestoneId, { projectId: m.projectId, name: m.name }, 'ProjectMilestone');
     return this.get(actor, m.projectId);
   }
-
-  // -------------------------------------------------------------
-  // TASKS
-  // -------------------------------------------------------------
 
   private async loggedMinutesByTask(actor: ModuleActor, taskIds: string[]): Promise<Map<string, number>> {
     const map = new Map<string, number>();
@@ -455,10 +443,6 @@ export class ProjectsService {
     if (t.status !== dto.status) await this.log(actor, 'project.task.moved', id, { from: t.status, to: dto.status }, 'ProjectTask');
     return this.task(actor, id);
   }
-
-  // -------------------------------------------------------------
-  // TIME ENTRIES
-  // -------------------------------------------------------------
 
   private readonly entryInclude = { user: { select: { fullName: true } }, approvedBy: { select: { fullName: true } }, task: { select: { title: true } } } satisfies Prisma.ProjectTimeEntryInclude;
 

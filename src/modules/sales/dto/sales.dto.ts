@@ -114,12 +114,12 @@ export class CreateSalesOrderLineDto {
   @IsPercent('Discount')
   discountPercent?: number;
 
-  /** PPN code of the line (Phase 17.2); null or absent = no tax */
+  /** PPN code of the line; null or absent = no tax */
   @IsOptional()
   @IsUUID('all', { message: 'Invalid tax code' })
   taxCodeId?: string | null;
 
-  /** Analytic distribution { analyticAccountId: percent } (Phase 18.8) */
+  /** Analytic distribution { analyticAccountId: percent } */
   @IsOptional()
   @IsObject({ message: 'Invalid analytic distribution' })
   analyticDistribution?: Record<string, number> | null;
@@ -688,8 +688,6 @@ export class SendOrderEmailDto {
   attachPdf?: boolean = true;
 }
 
-
-
 /** Query of the Sales customers list: the search is bounded like every other search box */
 export class QuerySalesCustomersDto {
   @IsOptional()
@@ -863,10 +861,6 @@ export class UpdateQuotationDocumentDto {
   @ArrayMaxSize(100)
   quotationTemplateIds?: string[];
 }
-
-// =============================================================
-// SALES COMMISSIONS DTOs
-// =============================================================
 
 export class CommissionPlanLevelDtoInput {
   @IsOptional()

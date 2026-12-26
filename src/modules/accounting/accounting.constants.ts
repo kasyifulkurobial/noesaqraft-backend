@@ -35,7 +35,7 @@ export const GROUP_LABELS: Record<string, string> = {
 
 /**
  * Minimal Indonesian-oriented starter chart for UMKM. Added only on explicit request and only for
- * missing codes; the Phase 11 operational accounts (1010, 1020, 1100, 1300, 2100, 2200, 4100, 5100)
+ * missing codes; the operational accounts (1010, 1020, 1100, 1300, 2100, 2200, 4100, 5100)
  * are created by LedgerService. No claim of compliance with PSAK / SAK EMKM is made.
  */
 export const STARTER_CHART: Array<{ code: string; name: string; type: FinancialAccountType; group: string; reconcilable?: boolean }> = [
@@ -61,5 +61,5 @@ export const STARTER_CHART: Array<{ code: string; name: string; type: FinancialA
 /** Natural side: positive balance (debit − credit) for these types, negative for the others. */
 export const DEBIT_NATURE: FinancialAccountType[] = ['ASSET', 'EXPENSE'];
 
-// Shared with other modules since Phase 15
+// Shared with other modules
 export { utcTimestamp } from '../../common/sql/utc-timestamp';

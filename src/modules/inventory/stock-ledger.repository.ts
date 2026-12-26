@@ -38,11 +38,9 @@ export interface StockReportRow {
  */
 @Injectable()
 export class StockLedgerRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
-  // -------------------------------------------------------------
   // CONCURRENCY PRIMITIVES (must run inside a transaction)
-  // -------------------------------------------------------------
 
   /** Serialize stock-changing work per (company, product). Keys are locked in sorted order to avoid deadlocks. */
   async lockProducts(tx: Prisma.TransactionClient, companyId: string, productIds: string[]): Promise<void> {
@@ -72,10 +70,6 @@ export class StockLedgerRepository {
       FOR UPDATE`;
     return rows[0] ?? null;
   }
-
-  // -------------------------------------------------------------
-  // BALANCES
-  // -------------------------------------------------------------
 
   /**
    * The location and the internal locations under it, the location first (Odoo: stock at a location includes its children, a
@@ -356,10 +350,6 @@ export class StockLedgerRepository {
       ) s`;
     return Number(row?.n ?? 0);
   }
-
-  // -------------------------------------------------------------
-  // REPORT
-  // -------------------------------------------------------------
 
   async stockReport(companyId: string, groupBy: StockReportGroupBy, f: StockReportFilters): Promise<{ rows: StockReportRow[]; total: number }> {
     const locationFilter = Prisma.sql`

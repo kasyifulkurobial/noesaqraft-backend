@@ -28,7 +28,6 @@ export class UtmService {
     }
   }
 
-  // Campaigns
   async listCampaigns(actor: CommercialActor, includeInactive = false): Promise<UtmCampaignDto[]> {
     const rows = await this.prisma.utmCampaign.findMany({
       where: {
@@ -53,7 +52,6 @@ export class UtmService {
     return { ...created, createdAt: created.createdAt.toISOString(), updatedAt: created.updatedAt.toISOString() };
   }
 
-  // Mediums
   async listMediums(actor: CommercialActor, includeInactive = false): Promise<UtmMediumDto[]> {
     await this.ensureDefaults(actor.tenantId, actor.companyId);
     const rows = await this.prisma.utmMedium.findMany({
@@ -79,7 +77,6 @@ export class UtmService {
     return { ...created, createdAt: created.createdAt.toISOString(), updatedAt: created.updatedAt.toISOString() };
   }
 
-  // Sources
   async listSources(actor: CommercialActor, includeInactive = false): Promise<UtmSourceDto[]> {
     await this.ensureDefaults(actor.tenantId, actor.companyId);
     const rows = await this.prisma.utmSource.findMany({

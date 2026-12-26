@@ -142,7 +142,6 @@ test('Nusa ERP Core — Module Registry & Installation Engine E2E Suite', async 
     assert.equal(data.success, true);
     assert.match(data.message, /was disabled/i);
 
-    // Verify status in catalog
     const catRes = await fetch(`${BASE_URL}/modules`, {
       headers: { Cookie: adminCookie },
     });
@@ -162,7 +161,6 @@ test('Nusa ERP Core — Module Registry & Installation Engine E2E Suite', async 
     assert.equal(data.success, true);
     assert.match(data.message, /was enabled again/i);
 
-    // Verify status in catalog
     const catRes = await fetch(`${BASE_URL}/modules`, {
       headers: { Cookie: adminCookie },
     });

@@ -9,6 +9,7 @@ import {
   Get,
   Injectable,
   Param,
+  ParseEnumPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -18,6 +19,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import type { BulkPaymentResult } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -28,6 +30,8 @@ import { INVOICING_MODULE_ID } from './invoicing.constants';
 import { InvoicesService, InvoicingActor } from './invoices.service';
 import { CashRoundingsService } from './cash-roundings.service';
 import { PaymentsService } from './payments.service';
+import { BatchPaymentsService } from './batch-payments.service';
+import { InvoicingRepository } from './invoicing.repository';
 import { OrderInvoicingService } from './order-invoicing.service';
 import { InvoicingReportsService } from './invoicing-reports.service';
 import { InvoicingPdfService } from './invoicing-pdf.service';
@@ -35,6 +39,16 @@ import { EfakturService } from './efaktur.service';
 import { WithholdingService } from './withholding.service';
 import {
   ApplyCreditDto,
+  BulkPaymentDto,
+  CancelPaymentDto,
+  CreateBatchPaymentDto,
+  MarkSentDto,
+  PaymentBlockDto,
+  QueryBatchPaymentsDto,
+  QueryVendorsDto,
+  ReviewDto,
+  UpdateBatchPaymentDto,
+  UpdateDraftPaymentDto,
   CancelDto,
   CreateFromPurchaseOrderDto,
   CreateFromSalesOrderDto,
@@ -77,7 +91,8 @@ export class InvoicingActiveGuard implements CanActivate {
 
 function actor(user: AuthenticatedRequestUser): InvoicingActor {
   if (!user?.activeCompanyId) throw new BadRequestException('No active company was found in your session.');
-  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null };
+  const can = (code: string) => Boolean(user.roles?.includes('system-admin') || user.permissions?.includes(code));
+  return { tenantId: user.tenantId, companyId: user.activeCompanyId, userId: user.id ?? null, canPost: can('invoicing.post'), canReview: can('invoicing.manage') };
 }
 
 function sendPdf(res: Response, file: { buffer: Buffer; filename: string }) {
@@ -88,6 +103,7 @@ function sendPdf(res: Response, file: { buffer: Buffer; filename: string }) {
 }
 
 const uuid = new ParseUUIDPipe();
+const VENDOR_TYPES = { VENDOR_BILL: 'VENDOR_BILL', VENDOR_CREDIT_NOTE: 'VENDOR_CREDIT_NOTE' } as const;
 
 @Controller('invoicing')
 @UseGuards(AuthGuard, PermissionsGuard, InvoicingActiveGuard)
@@ -95,6 +111,8 @@ export class InvoicingController {
   constructor(
     private readonly invoices: InvoicesService,
     private readonly payments: PaymentsService,
+    private readonly batches: BatchPaymentsService,
+    private readonly repo: InvoicingRepository,
     private readonly orders: OrderInvoicingService,
     private readonly reports: InvoicingReportsService,
     private readonly pdf: InvoicingPdfService,
@@ -102,11 +120,6 @@ export class InvoicingController {
     private readonly withholding: WithholdingService,
     private readonly roundings: CashRoundingsService,
   ) {}
-
-  // -------------------------------------------------------------
-  // OVERVIEW & REPORTS
-  // -------------------------------------------------------------
-
   @Get('overview')
   @RequirePermissions('invoicing.read')
   overview(@CurrentUser() user: AuthenticatedRequestUser) {
@@ -131,19 +144,31 @@ export class InvoicingController {
     return this.reports.partnerLedger(actor(user), {
       side: q.side ?? 'ALL',
       partnerId: q.partnerId,
+      partnerIds: q.partnerIds,
+      journalIds: q.journalIds,
+      unreconciled: q.unreconciled,
+      search: q.search,
       dateFrom: q.dateFrom,
       dateTo: q.dateTo,
     });
   }
-
-  // -------------------------------------------------------------
-  // DOCUMENTS (invoices, bills, credit notes)
-  // -------------------------------------------------------------
-
   @Get('invoices')
   @RequirePermissions('invoicing.read')
   list(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryInvoicesDto) {
     return this.invoices.list(actor(user), q);
+  }
+
+  @Get('vendor-summary')
+  @RequirePermissions('invoicing.read')
+  vendorSummary(@CurrentUser() user: AuthenticatedRequestUser, @Query('type', new ParseEnumPipe(VENDOR_TYPES, { optional: true })) type?: 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE') {
+    return this.invoices.vendorSummary(actor(user), type ?? 'VENDOR_BILL');
+  }
+
+  @Get('vendors')
+  @RequirePermissions('invoicing.read', 'contacts.read')
+  vendors(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryVendorsDto) {
+    const a = actor(user);
+    return this.repo.vendors(a.tenantId, a.companyId, q);
   }
 
   @Get('invoices/:id')
@@ -200,16 +225,30 @@ export class InvoicingController {
     return this.invoices.resetToDraft(actor(user), id, dto?.version);
   }
 
+  @Post('invoices/:id/switch-type')
+  @RequirePermissions('invoicing.update')
+  switchType(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.invoices.switchType(actor(user), id, dto.version);
+  }
+
+  @Post('invoices/:id/review')
+  @RequirePermissions('invoicing.manage')
+  review(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: ReviewDto) {
+    return this.invoices.setReviewed(actor(user), id, dto.reviewed);
+  }
+
+  @Post('invoices/:id/payment-block')
+  @RequirePermissions('invoicing.post')
+  paymentBlock(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: PaymentBlockDto) {
+    return this.invoices.setPaymentBlocked(actor(user), id, dto.blocked);
+  }
+
   @Get('invoices/:id/pdf')
   @RequirePermissions('invoicing.read')
   async invoicePdf(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Res() res: Response) {
     sendPdf(res, await this.pdf.invoicePdf(actor(user), id));
   }
-
-  // -------------------------------------------------------------
-  // e-FAKTUR CORETAX (Phase 17.3): XML for manual upload, NSFP recorded back
-  // -------------------------------------------------------------
-
+  // e-FAKTUR CORETAX: XML for manual upload, NSFP recorded back
   @Get('efaktur')
   @RequirePermissions('invoicing.read')
   efakturList(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryEfakturDto) {
@@ -227,11 +266,6 @@ export class InvoicingController {
   efakturUpdate(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateEfakturDto) {
     return this.efaktur.update(actor(user), id, dto);
   }
-
-  // -------------------------------------------------------------
-  // PPh WITHHOLDING & REGISTER BUKTI POTONG (Phase 18.4a)
-  // -------------------------------------------------------------
-
   @Get('withholding-certificates')
   @RequirePermissions('invoicing.read')
   withholdingList(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryWithholdingCertificatesDto) {
@@ -271,11 +305,6 @@ export class InvoicingController {
   removeCredit(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Param('allocationId', uuid) allocationId: string) {
     return this.invoices.removeCredit(actor(user), id, allocationId);
   }
-
-  // -------------------------------------------------------------
-  // PAYMENTS
-  // -------------------------------------------------------------
-
   @Get('payments')
   @RequirePermissions('invoicing.payments.read')
   listPayments(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPaymentsDto) {
@@ -294,6 +323,38 @@ export class InvoicingController {
     return this.payments.register(actor(user), dto);
   }
 
+  /** Several documents at once; with `createBatch` the bank payments made go into one batch */
+  @Post('payments/bulk')
+  @RequirePermissions('invoicing.payments.register')
+  async registerPayments(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: BulkPaymentDto): Promise<BulkPaymentResult> {
+    const result = await this.payments.registerMany(actor(user), dto);
+    return { ...result, batch: dto.createBatch ? await this.batches.createFor(actor(user), result.payments.map((p) => p.id)) : null };
+  }
+
+  @Put('payments/:id')
+  @RequirePermissions('invoicing.payments.register')
+  updateDraftPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateDraftPaymentDto) {
+    return this.payments.updateDraft(actor(user), id, dto);
+  }
+
+  @Post('payments/:id/confirm')
+  @RequirePermissions('invoicing.payments.register')
+  confirmPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.payments.confirm(actor(user), id, dto.version);
+  }
+
+  @Delete('payments/:id')
+  @RequirePermissions('invoicing.payments.register')
+  deleteDraftPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.payments.deleteDraft(actor(user), id);
+  }
+
+  @Post('payments/:id/sent')
+  @RequirePermissions('invoicing.payments.register')
+  markPaymentSent(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: MarkSentDto) {
+    return this.payments.setSent(actor(user), id, dto.sent);
+  }
+
   @Post('payments/:id/refund')
   @RequirePermissions('invoicing.payments.register')
   refundPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: RefundPaymentDto) {
@@ -302,7 +363,7 @@ export class InvoicingController {
 
   @Post('payments/:id/cancel')
   @RequirePermissions('invoicing.cancel', 'invoicing.payments.register')
-  cancelPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CancelDto) {
+  cancelPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CancelPaymentDto) {
     return this.payments.cancel(actor(user), id, dto);
   }
 
@@ -311,11 +372,54 @@ export class InvoicingController {
   async paymentPdf(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Res() res: Response) {
     sendPdf(res, await this.pdf.paymentPdf(actor(user), id));
   }
+  @Get('batch-payments')
+  @RequirePermissions('invoicing.payments.read')
+  listBatches(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryBatchPaymentsDto) {
+    return this.batches.list(actor(user), q);
+  }
 
-  // -------------------------------------------------------------
-  // SALES / PURCHASE / CONTACT INTEGRATION
-  // -------------------------------------------------------------
+  @Get('batch-payments/:id')
+  @RequirePermissions('invoicing.payments.read')
+  getBatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.batches.get(actor(user), id);
+  }
 
+  @Post('batch-payments')
+  @RequirePermissions('invoicing.payments.register')
+  createBatch(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateBatchPaymentDto) {
+    return this.batches.create(actor(user), dto);
+  }
+
+  @Put('batch-payments/:id')
+  @RequirePermissions('invoicing.payments.register')
+  updateBatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateBatchPaymentDto) {
+    return this.batches.update(actor(user), id, dto);
+  }
+
+  @Post('batch-payments/:id/validate')
+  @RequirePermissions('invoicing.payments.register')
+  validateBatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.batches.setSent(actor(user), id, dto.version, true);
+  }
+
+  @Post('batch-payments/:id/take-back')
+  @RequirePermissions('invoicing.payments.register')
+  takeBackBatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.batches.setSent(actor(user), id, dto.version, false);
+  }
+
+  @Delete('batch-payments/:id')
+  @RequirePermissions('invoicing.payments.register')
+  deleteBatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.batches.remove(actor(user), id);
+  }
+
+  // It prints whole account numbers, which are for contacts.financial
+  @Get('batch-payments/:id/pdf')
+  @RequirePermissions('invoicing.payments.read', 'contacts.financial')
+  async batchPdf(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Res() res: Response) {
+    sendPdf(res, await this.pdf.batchPdf(actor(user), id));
+  }
   @Get('integrations/sales-orders/:id')
   @RequirePermissions('invoicing.read')
   salesOrderSummary(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
@@ -349,11 +453,6 @@ export class InvoicingController {
     if (canSeeContactFinancials(user)) return summary;
     return { ...summary, creditLimit: '0.00', availableCredit: '0.00' };
   }
-
-  // -------------------------------------------------------------
-  // CONFIGURATION
-  // -------------------------------------------------------------
-
   @Get('accounts')
   @RequirePermissions('invoicing.read')
   accounts(@CurrentUser() user: AuthenticatedRequestUser) {

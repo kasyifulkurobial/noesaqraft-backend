@@ -105,9 +105,6 @@ export class ContactsService {
     }
   }
 
-  /**
-   * List contacts with filtering, search, sorting, and pagination
-   */
   async findAll(
     tenantId: string,
     companyId: string,
@@ -217,9 +214,6 @@ export class ContactsService {
     };
   }
 
-  /**
-   * Get single contact detail with addresses, parent company, and sub-contacts
-   */
   async findOne(tenantId: string, companyId: string, id: string, financial: boolean) {
     await this.assertModuleActive(tenantId);
 
@@ -252,6 +246,10 @@ export class ContactsService {
       nitku: contact.nitku,
       isPkp: contact.isPkp,
       fiscalPositionId: contact.fiscalPositionId,
+      internalReference: contact.internalReference,
+      vendorPaymentTermId: contact.vendorPaymentTermId,
+      vendorPaymentTermName: contact.vendorPaymentTerm?.name ?? null,
+      vendorPaymentMethod: contact.vendorPaymentMethod,
       // Bank accounts and the credit limit are left out of the reply for a user without contacts.financial
       ...(financial
         ? {
@@ -277,9 +275,6 @@ export class ContactsService {
     }
   }
 
-  /**
-   * Create a new contact within active company scope
-   */
   async create(
     tenantId: string,
     companyId: string,
@@ -293,7 +288,7 @@ export class ContactsService {
     if (dto.parentContactId) {
       await this.validateParentContact(tenantId, companyId, dto.parentContactId);
     }
-    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds });
+    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds, paymentTerm: [dto.vendorPaymentTermId] });
     await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
     const tax = this.checkTaxIdentity(dto);
 
@@ -318,9 +313,6 @@ export class ContactsService {
     return this.findOne(tenantId, companyId, contact.id, financial);
   }
 
-  /**
-   * Update existing contact within company scope
-   */
   async update(
     tenantId: string,
     companyId: string,
@@ -340,7 +332,7 @@ export class ContactsService {
     // The parent (archived, cycle) is checked inside the write transaction, under a per-company lock, so two concurrent changes cannot form a cycle
     const parentChanged = dto.parentContactId !== undefined && dto.parentContactId !== null && dto.parentContactId !== existing.parentContactId;
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds });
+    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds, paymentTerm: [dto.vendorPaymentTermId] });
     await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
 
     // Tax identity is validated as a whole; stored values fill in the fields the request leaves out
@@ -389,9 +381,6 @@ export class ContactsService {
     return this.findOne(tenantId, companyId, id, financial);
   }
 
-  /**
-   * Archive contact safely (soft-delete)
-   */
   async archive(tenantId: string, companyId: string, userId: string, id: string) {
     await this.assertModuleActive(tenantId);
 
@@ -419,9 +408,6 @@ export class ContactsService {
     };
   }
 
-  /**
-   * Restore archived contact
-   */
   async restore(tenantId: string, companyId: string, userId: string, id: string) {
     await this.assertModuleActive(tenantId);
 

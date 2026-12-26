@@ -22,7 +22,7 @@ export function moduleActor(user: AuthenticatedRequestUser): ModuleActor {
 /**
  * Guard class that rejects requests while `moduleId` is not installed for the tenant, or (enterprise modules) while
  * the verified license does not entitle it (runs after AuthGuard). An installed module that loses its entitlement
- * keeps its data; only access stops. One factory instead of a copy per module; Phase 10–13 modules keep their own
+ * keeps its data; only access stops. One factory instead of a copy per module; older modules keep their own
  * equivalent installation guards (all community edition).
  */
 export function ModuleActiveGuard(moduleId: string, label: string): Type<CanActivate> {

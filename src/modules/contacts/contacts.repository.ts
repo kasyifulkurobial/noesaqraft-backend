@@ -83,6 +83,7 @@ export class ContactsRepository {
         bankAccounts: {
           orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
         },
+        vendorPaymentTerm: { select: { name: true } },
         parentContact: {
           select: { id: true, name: true, type: true, email: true, phone: true },
         },
@@ -148,6 +149,9 @@ export class ContactsRepository {
           isVendor: dto.isVendor ?? false,
           notes: dto.notes?.trim() || null,
           fiscalPositionId: dto.fiscalPositionId || null,
+          internalReference: dto.internalReference?.trim() || null,
+          vendorPaymentTermId: dto.vendorPaymentTermId || null,
+          vendorPaymentMethod: dto.vendorPaymentMethod?.trim() || null,
           // A credit limit belongs to a customer
           creditLimit: new Prisma.Decimal(dto.isCustomer ? (dto.creditLimit ?? 0) : 0),
           ...tax,
@@ -250,6 +254,9 @@ export class ContactsRepository {
       if (dto.isVendor !== undefined) updateData.isVendor = dto.isVendor;
       if (dto.notes !== undefined) updateData.notes = dto.notes ? dto.notes.trim() : null;
       if (dto.creditLimit !== undefined) updateData.creditLimit = new Prisma.Decimal(dto.creditLimit);
+      if (dto.internalReference !== undefined) updateData.internalReference = dto.internalReference?.trim() || null;
+      if (dto.vendorPaymentMethod !== undefined) updateData.vendorPaymentMethod = dto.vendorPaymentMethod?.trim() || null;
+      if (dto.vendorPaymentTermId !== undefined) updateData.vendorPaymentTerm = dto.vendorPaymentTermId ? { connect: { id: dto.vendorPaymentTermId } } : { disconnect: true };
       if (dto.fiscalPositionId !== undefined) updateData.fiscalPosition = dto.fiscalPositionId ? { connect: { id: dto.fiscalPositionId } } : { disconnect: true };
       if (tax) Object.assign(updateData, tax);
 

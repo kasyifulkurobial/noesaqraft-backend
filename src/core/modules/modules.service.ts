@@ -39,10 +39,8 @@ export class ModulesService implements OnModuleInit {
   private registerBundledManifests() {
     this.logger.log('Memulai inisialisasi katalog modul terbundel...');
 
-    // 1. Check duplicate IDs
     DependencyResolver.checkDuplicateIds(BUNDLED_MANIFESTS);
 
-    // 2. Validate each manifest structure
     for (const manifest of BUNDLED_MANIFESTS) {
       DependencyResolver.validateManifest(manifest);
       this.catalog.set(manifest.id, manifest);
@@ -59,28 +57,18 @@ export class ModulesService implements OnModuleInit {
       }
     }
 
-    // 3. Detect circular dependencies across registered manifests
     DependencyResolver.detectCycles(this.catalog);
     this.logger.log(`Validasi integritas graf ketergantungan modul selesai. (${this.catalog.size} modul siap digunakan)`);
   }
 
-  /**
-   * Get all registered manifests in the static catalog
-   */
   getAllManifests(): ModuleManifest[] {
     return Array.from(this.catalog.values()).sort((a, b) => a.sequence - b.sequence);
   }
 
-  /**
-   * Get manifest by ID
-   */
   getManifest(id: string): ModuleManifest | undefined {
     return this.catalog.get(id);
   }
 
-  /**
-   * Get catalog with tenant-specific installation state
-   */
   async getCatalog(tenantId: string): Promise<ModuleCatalogItem[]> {
     const [installations, entitlementOf] = await Promise.all([
       this.prisma.moduleInstallation.findMany({ where: { tenantId } }),
@@ -145,9 +133,6 @@ export class ModulesService implements OnModuleInit {
     return items;
   }
 
-  /**
-   * Get detail for a single module in the catalog
-   */
   async getModule(tenantId: string, moduleId: string): Promise<ModuleCatalogItem> {
     const catalog = await this.getCatalog(tenantId);
     const item = catalog.find((c) => c.id === moduleId);
@@ -157,9 +142,6 @@ export class ModulesService implements OnModuleInit {
     return item;
   }
 
-  /**
-   * Get all active installed modules for tenant
-   */
   async getInstalledModules(tenantId: string): Promise<ModuleCatalogItem[]> {
     const catalog = await this.getCatalog(tenantId);
     return catalog.filter((m) => m.status === 'INSTALLED');
@@ -212,7 +194,6 @@ export class ModulesService implements OnModuleInit {
           throw new BadRequestException(`Module manifest "${id}" was not found.`);
         }
 
-        // Upsert installation record
         await tx.moduleInstallation.upsert({
           where: {
             tenantId_moduleId: {
@@ -234,7 +215,6 @@ export class ModulesService implements OnModuleInit {
           },
         });
 
-        // Record operation log
         await tx.moduleOperationLog.create({
           data: {
             tenantId,
@@ -253,7 +233,6 @@ export class ModulesService implements OnModuleInit {
       }
     });
 
-    // Write audit log
     await this.auditService.log({
       tenantId,
       userId: actorId,
@@ -303,7 +282,6 @@ export class ModulesService implements OnModuleInit {
       throw new BadRequestException(`The "${manifest.name}" module is not active.`);
     }
 
-    // Check reverse dependencies
     const activeInstallations = await this.prisma.moduleInstallation.findMany({
       where: { tenantId, status: 'INSTALLED' },
       select: { moduleId: true },
@@ -354,9 +332,6 @@ export class ModulesService implements OnModuleInit {
     };
   }
 
-  /**
-   * Re-enable a previously disabled module
-   */
   async enableModule(
     tenantId: string,
     moduleId: string,
@@ -382,7 +357,6 @@ export class ModulesService implements OnModuleInit {
       throw new BadRequestException(`The "${manifest.name}" module is not disabled.`);
     }
 
-    // Verify all dependencies are currently active
     const activeInstallations = await this.prisma.moduleInstallation.findMany({
       where: { tenantId, status: 'INSTALLED' },
       select: { moduleId: true },

@@ -1,4 +1,4 @@
-// Phase 18.12 — POS loyalty at the till (server-side rewards) and restaurant split bill / table transfer.
+// POS loyalty at the till (server-side rewards) and restaurant split bill / table transfer.
 //
 // Runs against an API connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/pos-loyalty-restaurant.e2e.mjs

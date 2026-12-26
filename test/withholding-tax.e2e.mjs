@@ -1,4 +1,4 @@
-// Phase 18.4a — PPh Withholding (PPh 23, 4(2), 21, 22) & Register Bukti Potong E2E suite.
+// PPh Withholding (PPh 23, 4(2), 21, 22) & Register Bukti Potong E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -85,7 +85,6 @@ test('Nusa ERP — PPh Withholding & Register Bukti Potong E2E (Phase 18.4a)', a
       assert.ok(ctx.withholdingCodes.some((c) => c.code === expected), `expected default withholding code ${expected}`);
     }
 
-    // Create custom PPh 22 code
     const custom = await api('POST', '/taxes/withholding', {
       ...A(),
       body: {
@@ -101,7 +100,6 @@ test('Nusa ERP — PPh Withholding & Register Bukti Potong E2E (Phase 18.4a)', a
     ctx.whtCodes.push(custom.data.id);
     assert.equal(custom.data.rate, '1.50');
 
-    // Create vendor and customer contacts with NPWP
     const vendor = await prisma.contact.create({
       data: {
         tenantId: ctx.tenantId,
@@ -180,7 +178,6 @@ test('Nusa ERP — PPh Withholding & Register Bukti Potong E2E (Phase 18.4a)', a
     assert.equal(byCode['2320'].credit, '200000.00', 'Utang PPh Pasal 23 credited');
     assert.equal(byCode['2100'].credit, '10900000.00', 'Utang Usaha net of PPh 23');
 
-    // Verify Bukti Potong auto-generated
     assert.equal(posted.withholdingCertificates.length, 1);
     const cert = posted.withholdingCertificates[0];
     ctx.cert23Id = cert.id;

@@ -33,7 +33,6 @@ test('Production bootstrap is create-only', async () => {
 
   const savedEnv = process.env.NODE_ENV;
   try {
-    // administrator edits
     await prisma.company.update({ where: { id: hq.id }, data: { name: `PT Contoh Abadi ${TAG}` } });
     await prisma.uom.update({ where: { id: pcs.id }, data: { roundingPrecision: 0.01 } });
     await prisma.crmStage.update({ where: { id: stage.id }, data: { sequence: 99 } });

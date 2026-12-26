@@ -513,10 +513,6 @@ export class CommissionsService {
     return { deleted: true, id };
   }
 
-  // -----------------------------------------------------------
-  // ADJUSTMENTS (sale.commission.achievement manual entries)
-  // -----------------------------------------------------------
-
   private toAdjustmentDto(row: any): CommissionAdjustmentDto {
     return {
       id: row.id,
@@ -637,10 +633,6 @@ export class CommissionsService {
     await this.prisma.commissionAdjustment.delete({ where: { id } });
     return { deleted: true, id };
   }
-
-  // -----------------------------------------------------------
-  // ACHIEVEMENTS & COMMISSION REPORT COMPUTATION
-  // -----------------------------------------------------------
 
   private async resolveTeamMembersMap(tenantId: string, plans: any[]) {
     const teamIds = Array.from(

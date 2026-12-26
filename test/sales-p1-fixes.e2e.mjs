@@ -106,7 +106,6 @@ test('Sales P1 fixes', async (t) => {
     ctx.customer = (await prisma.contact.create({ data: { tenantId: ctx.tenantId, companyId: ctx.companyId, type: 'COMPANY', name: `Mitra SP1 ${TAG}`, isCustomer: true, email: `sp1-${TAG}@example.com` } })).id;
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U35: a price list that is inactive, expired or not started yet is refused; the dropdown endpoint lists the usable ones', async () => {
     const product = await goods('Harga Daftar');
     const active = await priceList({ name: 'active' }, [{ productId: product, minQuantity: 1, fixedPrice: 700 }]);
@@ -150,7 +149,6 @@ test('Sales P1 fixes', async (t) => {
     assert.equal((await api('GET', '/sales/price-lists?date=abc')).status, 400);
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U17: a line without a product, a section without text and invented defaults are refused', async () => {
     const product = await goods('Baris Valid');
     const noProduct = await mkOrder([line(product, 1), { quantity: 1, uomId: ctx.pcs, productNameSnapshot: 'Sales item' }]);
@@ -182,7 +180,6 @@ test('Sales P1 fixes', async (t) => {
     assert.equal(fine.data.lines[0].deliveredQuantity, undefined, 'a section has no quantities');
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U9: margin is the untaxed amount after the discount minus the cost', async () => {
     const product = await goods('Margin Diskon', { salePrice: 1000, purchasePrice: 400, averageCost: 0 });
     const r = await mkOrder([line(product, 10, { unitPrice: 1000, discountPercent: 20 })]);
@@ -199,7 +196,6 @@ test('Sales P1 fixes', async (t) => {
     }
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U14: duplicate and delete', async () => {
     const product = await goods('Salin');
     const source = await mkOrder(
@@ -271,7 +267,6 @@ test('Sales P1 fixes', async (t) => {
     }
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U15: an email sent from the document is written to its history', async () => {
     const product = await goods('Surel');
     const q = await mkOrder([line(product, 1)]);
@@ -293,7 +288,6 @@ test('Sales P1 fixes', async (t) => {
     assert.equal(after.filter((m) => /sent by email/i.test(m.body)).length, 1, 'the failed mail was not recorded');
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U23 + U24: delivered, invoiced and returned quantities; a credit note for what was invoiced beyond what stays delivered', async () => {
     const product = await goods('Kirim Retur', { salesInvoicePolicy: 'DELIVERED' });
     const so = await mkOrder([line(product, 10, { unitPrice: 1000 })]);
@@ -384,7 +378,6 @@ test('Sales P1 fixes', async (t) => {
     assert.equal(done.lines[0].deliveredQuantity, '5.0000');
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U28 + U29: the first period is invoiced first; a repeated or concurrent Invoice Now is refused; state changes are guarded', async () => {
     const plan = await api('POST', '/sales/subscriptions/plans', { name: `SP1 plan ${TAG}`, billingPeriodValue: 1, billingPeriodUnit: 'MONTH', sequence: 97 });
     ok(plan, 'plan');
@@ -441,7 +434,6 @@ test('Sales P1 fixes', async (t) => {
     }
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U32: Customers list: total sales without PPN, last order ignores cancelled documents', async () => {
     const customer = (await prisma.contact.create({ data: { tenantId: ctx.tenantId, companyId: ctx.companyId, type: 'COMPANY', name: `Mitra Total ${TAG}`, isCustomer: true } })).id;
     const product = await goods('Total');
@@ -465,7 +457,6 @@ test('Sales P1 fixes', async (t) => {
     assert.equal(row.lastOrderDate.slice(0, 10), day(-10).toISOString().slice(0, 10), 'the cancelled order is not the last order');
   });
 
-  // ---------------------------------------------------------------------------------------------
   await t.test('U11: the PDF wraps long names and prints sections, notes and the payment terms', async () => {
     const product = await goods('X'.repeat(40) + ' nama produk yang sangat panjang sekali untuk menguji pembungkusan baris pada kolom deskripsi dokumen');
     const term = await prisma.paymentTerm.findFirst({ where: { tenantId: ctx.tenantId, companyId: ctx.companyId } });

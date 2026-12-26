@@ -1,4 +1,4 @@
-// Phase 17.2 + 18.4a — shared tax calculator (core-manifest/src/tax-calc.ts).
+// Shared tax calculator (core-manifest/src/tax-calc.ts).
 //   node --test test/tax-calc.unit.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

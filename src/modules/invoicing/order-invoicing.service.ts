@@ -23,11 +23,9 @@ export class OrderInvoicingService {
     private readonly ledger: LedgerService,
     private readonly invoices: InvoicesService,
     private readonly quantities: OrderQuantitiesService,
-  ) {}
+  ) { }
 
-  // -------------------------------------------------------------
   // GENERATION (drafts only — never posted automatically)
-  // -------------------------------------------------------------
 
   async fromSalesOrder(actor: InvoicingActor, salesOrderId: string, dto: CreateFromSalesOrderDto): Promise<GeneratedInvoiceResult> {
     const replay = await this.byRequestKey(actor, dto.requestKey, { salesOrderId, isDownPayment: dto.kind !== 'REGULAR' });
@@ -215,10 +213,6 @@ export class OrderInvoicingService {
     }
   }
 
-  // -------------------------------------------------------------
-  // SUMMARIES (Smart Buttons)
-  // -------------------------------------------------------------
-
   async orderSummary(actor: InvoicingActor, kind: OrderKind, orderId: string): Promise<OrderInvoicingSummaryDto> {
     const link = kind === 'sales' ? { salesOrderId: orderId } : { purchaseOrderId: orderId };
     const order = kind === 'sales'
@@ -299,10 +293,6 @@ export class OrderInvoicingService {
       creditExceeded,
     };
   }
-
-  // -------------------------------------------------------------
-  // HELPERS
-  // -------------------------------------------------------------
 
   /** The quantity of every order line still to bill: positive to invoice, negative (invoiced more than delivered) to credit */
   private async lineDeltas(tx: Prisma.TransactionClient, actor: InvoicingActor, kind: OrderKind, orderId: string, basis: string) {

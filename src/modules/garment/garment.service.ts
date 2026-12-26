@@ -48,11 +48,7 @@ export class GarmentService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly sales: SalesService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // MODELS & MATRIX
-  // -------------------------------------------------------------
+  ) { }
 
   async models(actor: ModuleActor): Promise<GarmentModelListItemDto[]> {
     const rows = await this.prisma.garmentModel.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId }, include: modelInclude, orderBy: { code: 'asc' } });
@@ -208,10 +204,6 @@ export class GarmentService {
     const amount = sum(so.lines.map((l) => money(l.unitPrice.mul(l.quantity))));
     return { salesOrderId: so.id, documentNumber: so.documentNumber, totalQuantity: q4(qty), totalAmount: amount.toFixed(2) };
   }
-
-  // -------------------------------------------------------------
-  // WORK ORDERS
-  // -------------------------------------------------------------
 
   private readonly woInclude = {
     model: { select: { name: true } },

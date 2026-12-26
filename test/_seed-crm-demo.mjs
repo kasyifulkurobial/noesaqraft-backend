@@ -68,7 +68,6 @@ async function main() {
   const adminId = login.session.user?.id ?? login.session.userId;
   console.log(`Company ${login.session.activeCompany.code ?? hq}`);
 
-  // ---------------------------------------------------------------- salespeople (HQ has only the admin)
   const demoUsers = [
     { email: 'demo.rina@nusa.erp', fullName: 'Demo - Rina Wijaya' },
     { email: 'demo.agus@nusa.erp', fullName: 'Demo - Agus Prasetyo' },
@@ -86,7 +85,6 @@ async function main() {
   }
   const [adminU, rina, agus, dewi] = sales;
 
-  // ---------------------------------------------------------------- teams
   const teamDefs = [
     { name: 'Demo - Tim Korporat', leader: rina, members: [rina, adminU] },
     { name: 'Demo - Tim UMKM dan Retail', leader: agus, members: [agus, dewi] },
@@ -103,7 +101,6 @@ async function main() {
     teams.push({ id: team.id, name: def.name, members: def.members });
   }
 
-  // ---------------------------------------------------------------- tags, campaigns, sources, lost reasons, stages
   const tagNames = ['Demo', 'Demo - Korporat', 'Demo - UMKM', 'Demo - Pemerintah', 'Demo - Retail', 'Demo - Prioritas', 'Demo - Renewal', 'Demo - Referral'];
   const existingTags = rows(await must('GET', '/tags'));
   const tagColors = ['#8FAF9D', '#5B7C99', '#C98F4B', '#8C6A9E', '#4F8A8B', '#B5524A', '#6B8E4E', '#7A7F85'];
@@ -148,7 +145,6 @@ async function main() {
   const typeByName = (n) => activityTypes.find((t) => t.name.toLowerCase() === n.toLowerCase()) ?? activityTypes[0];
   const tCall = typeByName('Call'); const tMail = typeByName('Email'); const tMeet = typeByName('Meeting'); const tTodo = typeByName('To-Do');
 
-  // ---------------------------------------------------------------- contacts
   const demoContacts = [
     { type: 'COMPANY', name: 'Demo - PT Karya Logistik Nusantara', email: 'procurement@karyalogistik.example', phone: '0215550101', city: 'Jakarta Utara', street: 'Jl. Pelabuhan Raya 18' },
     { type: 'COMPANY', name: 'Demo - CV Mitra Teknik Mandiri', email: 'admin@mitrateknik.example', phone: '0225550202', city: 'Bandung', street: 'Jl. Soekarno-Hatta 220' },
@@ -171,7 +167,6 @@ async function main() {
   if (contactPool.length < 6) throw new Error('Too few contacts to build demo opportunities');
   console.log(`Contact pool: ${contactPool.length}`);
 
-  // ---------------------------------------------------------------- opportunities
   const projects = [
     'Pengadaan Laptop Karyawan', 'Implementasi ERP Cabang', 'Renovasi Kantor Pusat', 'Paket Seragam Karyawan', 'Langganan Nusa ERP Cloud',
     'Instalasi Jaringan Kantor', 'Pengadaan Furnitur Kantor', 'Kontrak Maintenance Tahunan', 'Digitalisasi Gudang', 'Perangkat Kasir Toko',
@@ -227,7 +222,6 @@ async function main() {
     demoRecords.push({ id: created.id, kind: 'OPPORTUNITY', ownerId: d.owner.id, contactId: d.contact.id, status: d.outcome, stageIdx: d.stageIdx, def: d, created: true });
   }
 
-  // ---------------------------------------------------------------- leads
   const leadTopics = ['Permintaan Penawaran Laptop', 'Tanya Harga Paket ERP', 'Konsultasi Digitalisasi Toko', 'Permintaan Demo Aplikasi', 'Kebutuhan Seragam Karyawan', 'Pengadaan Perangkat Kasir', 'Survei Jaringan Kantor', 'Kontrak Maintenance', 'Permintaan Katalog Furnitur', 'Pelatihan Penggunaan ERP', 'Integrasi dengan Marketplace'];
   const leadPeople = ['Bambang Hartono', 'Sri Wahyuni', 'Eko Prabowo', 'Maya Sari', 'Rudi Hermawan', 'Lina Marlina', 'Doni Saputra', 'Fitri Handayani', 'Yusuf Maulana', 'Ayu Permata', 'Tono Wibowo', 'Nanda Kurniawan', 'Putri Ramadhani', 'Hasan Basri', 'Wulan Sari', 'Irfan Hakim', 'Citra Kirana', 'Joko Susilo', 'Mega Pertiwi', 'Anton Setiawan', 'Rini Oktavia', 'Fajar Nugroho'];
   const cities = ['Jakarta Selatan', 'Bandung', 'Surabaya', 'Medan', 'Semarang', 'Yogyakarta', 'Makassar', 'Denpasar', 'Malang', 'Balikpapan', 'Bekasi'];
@@ -265,7 +259,6 @@ async function main() {
     leadRecords.push({ id: created.id, kind: 'LEAD', ownerId: owner?.id ?? null, status: lost ? 'LOST' : 'ACTIVE', created: true, ageDays });
   }
 
-  // ---------------------------------------------------------------- spread createdAt / dateStageChange / dateClosed (direct database update, new records only)
   for (const r of demoRecords.filter((x) => x.created)) {
     const d = r.def;
     const createdAt = new Date(NOW - d.ageDays * DAY);
@@ -285,7 +278,6 @@ async function main() {
     bump('createdAtSpread');
   }
 
-  // ---------------------------------------------------------------- activities (universal record activities of the CRM records)
   const existingActs = new Set(rows(await must('GET', '/activities?documentType=CRM_RECORD')).map((a) => `${a.documentId}|${a.summary}`));
   const activeRecords = [...demoRecords, ...leadRecords].filter((r) => r.status === 'ACTIVE' || r.status === 'WON');
   const actTexts = [
@@ -312,7 +304,6 @@ async function main() {
     bump('activities');
   }
 
-  // ---------------------------------------------------------------- quotations from opportunities (Sales API)
   const products = rows(await must('GET', '/products?limit=100')).filter((p) => p.isActive !== false && p.canBeSold !== false && Number(p.salePrice) > 0 && !/\d{6,}/.test(p.name));
   const goods = products.filter((p) => p.productType === 'GOODS');
   const quoteTargets = demoRecords.filter((r) => r.kind === 'OPPORTUNITY' && r.status !== 'LOST' && r.stageIdx >= 1).slice(0, 6);
@@ -329,7 +320,6 @@ async function main() {
     bump('quotations');
   }
 
-  // ---------------------------------------------------------------- activity plans and recurring plans
   const planDefs = [
     { name: 'Demo - Prospect Onboarding', templates: [
       { activityTypeId: tCall.id, summary: 'Introduction call', delayCount: 1, delayUnit: 'DAYS' },

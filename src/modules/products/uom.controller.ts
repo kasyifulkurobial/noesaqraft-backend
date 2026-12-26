@@ -27,18 +27,12 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 export class UomController {
   constructor(private readonly uomService: UomService) {}
 
-  /**
-   * List all UoM categories with member units
-   */
   @Get('categories')
   @RequirePermissions('products.read')
   async getCategories(@CurrentUser() user: TenantContext) {
     return this.uomService.getCategories(user.tenantId);
   }
 
-  /**
-   * Create a new UoM category
-   */
   @Post('categories')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions('products.uom.manage')
@@ -49,9 +43,6 @@ export class UomController {
     return this.uomService.createCategory(user.tenantId, user.userId, dto);
   }
 
-  /**
-   * List all units of measure
-   */
   @Get()
   @RequirePermissions('products.read')
   async getUoms(
@@ -65,9 +56,6 @@ export class UomController {
     return this.uomService.getUoms(user.tenantId, categoryId, activeOnly === 'true');
   }
 
-  /**
-   * Create a new unit of measure
-   */
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions('products.uom.manage')
@@ -78,9 +66,6 @@ export class UomController {
     return this.uomService.createUom(user.tenantId, user.userId, dto);
   }
 
-  /**
-   * Update an existing unit of measure
-   */
   @Patch(':id')
   @RequirePermissions('products.uom.manage')
   async updateUom(

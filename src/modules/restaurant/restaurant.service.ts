@@ -55,11 +55,7 @@ export class RestaurantService {
     private readonly audit: AuditService,
     private readonly pricing: PriceResolverService,
     private readonly pos: PosOrdersService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // AREAS & TABLES
-  // -------------------------------------------------------------
+  ) { }
 
   async areas(actor: ModuleActor): Promise<DiningAreaDto[]> {
     const rows = await this.prisma.diningArea.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId }, orderBy: [{ sequence: 'asc' }, { name: 'asc' }] });
@@ -114,10 +110,6 @@ export class RestaurantService {
     await this.log(actor, id ? 'restaurant.table.updated' : 'restaurant.table.created', id, { name: dto.name.trim(), areaId: dto.areaId }, 'RestaurantTable');
     return this.tables(actor);
   }
-
-  // -------------------------------------------------------------
-  // ORDERS
-  // -------------------------------------------------------------
 
   async list(actor: ModuleActor, q: QueryRestaurantOrdersDto): Promise<PageResult<RestaurantOrderListItemDto>> {
     const page = q.page ?? 1;
@@ -317,10 +309,6 @@ export class RestaurantService {
     return this.get(actor, id);
   }
 
-  // -------------------------------------------------------------
-  // KITCHEN
-  // -------------------------------------------------------------
-
   async kitchen(actor: ModuleActor): Promise<KitchenTicketDto[]> {
     const since = new Date(Date.now() - 2 * 3600e3);
     const rows = await this.prisma.kitchenTicket.findMany({
@@ -358,10 +346,6 @@ export class RestaurantService {
     return toTicketDto(fresh);
   }
 
-  // -------------------------------------------------------------
-  // PAYMENT (through POS) AND CLOSING
-  // -------------------------------------------------------------
-
   async pay(actor: ModuleActor, id: string, dto: PayOrderDto): Promise<RestaurantOrderDetailDto> {
     if (!actor.can('pos.sell')) throw new ForbiddenException('Charging an order needs the permission to sell on a POS register');
     const order = await this.prisma.restaurantOrder.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, include: { lines: true } });
@@ -384,13 +368,13 @@ export class RestaurantService {
     let posOrder: Awaited<ReturnType<PosOrdersService['checkout']>>;
     try {
       posOrder = await this.pos.checkout(actor, {
-      idempotencyKey: paymentKey,
-      sessionId: dto.sessionId,
-      customerId: dto.customerId ?? null,
-      couponCode: dto.couponCode ?? null,
-      loyaltyPointsSpent: dto.loyaltyPointsSpent ?? 0,
-      lines: order.lines.sort((a, b) => a.sequence - b.sequence).map((l) => ({ productId: l.productId, quantity: Number(l.quantity) })),
-      payments: dto.payments,
+        idempotencyKey: paymentKey,
+        sessionId: dto.sessionId,
+        customerId: dto.customerId ?? null,
+        couponCode: dto.couponCode ?? null,
+        loyaltyPointsSpent: dto.loyaltyPointsSpent ?? 0,
+        lines: order.lines.sort((a, b) => a.sequence - b.sequence).map((l) => ({ productId: l.productId, quantity: Number(l.quantity) })),
+        payments: dto.payments,
       });
     } catch (err) {
       // The charge failed. If the POS never created an order for this key, nothing was charged: the claim is given back so the order

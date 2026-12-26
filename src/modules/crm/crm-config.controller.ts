@@ -27,7 +27,6 @@ export class CrmConfigController {
     return companyId;
   }
 
-  // Recurring plans
   @Get('recurring-plans')
   @RequirePermissions('crm.read')
   listRecurring(@CurrentUser() user: TenantContext, @Query() q: QueryCrmPlansDto) {
@@ -52,7 +51,6 @@ export class CrmConfigController {
     return this.config.deleteRecurringPlan(user.tenantId, this.companyOf(user), user.userId, id);
   }
 
-  // Activity plans
   @Get('activity-plans')
   @RequirePermissions('crm.read')
   listPlans(@CurrentUser() user: TenantContext, @Query() q: QueryCrmPlansDto) {
@@ -96,7 +94,6 @@ export class CrmConfigController {
     return this.config.launchPlan(user.tenantId, this.companyOf(user), user.userId, 'OPPORTUNITY', id, dto.planId, dto.date);
   }
 
-  // Settings
   @Get('settings')
   @RequirePermissions('crm.read')
   getSettings(@CurrentUser() user: TenantContext) {

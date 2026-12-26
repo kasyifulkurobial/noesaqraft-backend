@@ -32,10 +32,6 @@ const GROUPS = [
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
 const toBool = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : value === true || value === 'true');
 
-// -------------------------------------------------------------
-// ACCOUNTS & JOURNALS
-// -------------------------------------------------------------
-
 export class CreateAccountDto {
   @Matches(/^[0-9]{3,10}(\.[0-9]{1,4})?$/, { message: 'The account code has 3–10 digits (optional sub-code, e.g. 6100.01)' })
   code: string;
@@ -187,10 +183,6 @@ export class UpdateJournalDto {
   isActive?: boolean;
 }
 
-// -------------------------------------------------------------
-// MANUAL ENTRIES
-// -------------------------------------------------------------
-
 export class ManualEntryLineDto {
   @IsUUID('all', { message: 'Select an account' })
   accountId: string;
@@ -322,10 +314,6 @@ export class QueryEntriesDto {
   limit?: number;
 }
 
-// -------------------------------------------------------------
-// LEDGER & REPORTS
-// -------------------------------------------------------------
-
 export class QueryLedgerDto {
   @IsUUID('all', { message: 'Select an account' })
   accountId: string;
@@ -374,6 +362,71 @@ export class QueryRangeDto {
   @Transform(toBool)
   @IsBoolean()
   compare?: boolean;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  compareFrom?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  compareTo?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  journalIds?: string;
+}
+
+export class QueryReportExportDto extends QueryRangeDto {
+  @IsOptional()
+  @IsIn(['pdf', 'xlsx', 'csv'])
+  format?: 'pdf' | 'xlsx' | 'csv';
+
+  @IsOptional()
+  @IsIn(['us', 'standard'])
+  variant?: 'us' | 'standard';
+
+  @IsOptional()
+  @IsIn(['descending', 'ascending'])
+  periodOrder?: 'descending' | 'ascending';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unfoldAll?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  hideZero?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  splitColumns?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  groupByType?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  unfolded?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  accountId?: string;
 }
 
 export class QueryAsOfDto {
@@ -424,10 +477,6 @@ export class QueryBalanceSheetExportDto extends QueryAsOfDto {
   unfolded?: string;
 }
 
-// -------------------------------------------------------------
-// PERIODS
-// -------------------------------------------------------------
-
 export class CreatePeriodDto {
   @IsString()
   @MinLength(2)
@@ -447,10 +496,6 @@ export class UnlockPeriodDto {
   @MaxLength(500)
   reason: string;
 }
-
-// -------------------------------------------------------------
-// BANK RECONCILIATION
-// -------------------------------------------------------------
 
 export class StatementLineDto {
   @IsDateString({}, { message: 'Invalid transaction date format' })
@@ -554,10 +599,6 @@ export class ImportBankCsvDto {
   @IsBoolean()
   dryRun?: boolean;
 }
-
-// -------------------------------------------------------------
-// BILL MATCHING
-// -------------------------------------------------------------
 
 export class UpdateMatchPolicyDto {
   @ToNumber()

@@ -1,4 +1,4 @@
-// Phase 18.5a — Lots & Serial Numbers with Expiration & Traceability E2E suite.
+// Lots & Serial Numbers with Expiration & Traceability E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -59,7 +59,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -76,7 +75,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // Base UoM
   let baseUom;
   let warehouse;
   let internalLocation;
@@ -108,7 +106,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.ok(internalLocation, 'Found internal stock location');
   });
 
-  // 2. Create Tracked Products
   let productLotTracked;
   let productSerialTracked;
   let productUntracked;
@@ -176,10 +173,8 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(productUntracked.trackingMethod, 'NONE');
   });
 
-  // 3. Manual Lot Creation & Validation
   let manualLot;
   await t.test('Manual Lot Registration (/inventory/lots)', async () => {
-    // Success creation
     const expDate = new Date(Date.now() + 90 * 86400000).toISOString();
     const res = await api('POST', '/inventory/lots', {
       token,
@@ -197,7 +192,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(manualLot.expirationStatus, 'GOOD');
     assert.equal(manualLot.onHandQuantity, '0');
 
-    // Duplicate rejection
     const dupRes = await api('POST', '/inventory/lots', {
       token,
       body: {
@@ -218,7 +212,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(untrackedRes.status, 400, 'Untracked product cannot have lots');
   });
 
-  // 4. Incoming Receipt with Auto-Lot Creation & Expiration Calculation
   let receiptOp;
   const autoLotNumber = `LOT-AUTO-${TAG}`;
   await t.test('Incoming Receipt with Auto-Lot Creation & Expiration Dates', async () => {
@@ -240,7 +233,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     receiptOp = createRes.data;
     ctx.operations.push(receiptOp.id);
 
-    // Validate receipt specifying lotNumber
     const validateRes = await api('POST', `/inventory/operations/${receiptOp.id}/validate`, {
       token,
       body: {
@@ -256,7 +248,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     });
     ok(validateRes, 'Validate receipt with auto-lot creation');
 
-    // Verify auto-created lot in database
     const createdLot = await prisma.lotSerial.findUnique({
       where: {
         companyId_productId_lotNumber: {
@@ -279,7 +270,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     const approxExp = Date.now() + 60 * 86400000;
     assert.ok(Math.abs(expTime - approxExp) < 120000, 'Expiration date matches expirationTimeDays');
 
-    // Verify movements and line have lotId
     const lineAfter = await prisma.stockOperationLine.findUnique({
       where: { id: receiptOp.lines[0].id },
     });
@@ -292,7 +282,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(movement.lotId, createdLot.id);
     assert.equal(movement.lotNumberSnapshot, autoLotNumber);
 
-    // Verify lot details endpoint reports on-hand balance
     const lotRes = await api('GET', `/inventory/lots/${createdLot.id}`, { token });
     ok(lotRes, 'Get lot detail');
     assert.equal(lotRes.data.onHandQuantity, '10');
@@ -301,7 +290,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(lotRes.data.locations[0].quantity, '10');
   });
 
-  // 5. Serial Tracking Enforcement
   await t.test('Serial Tracking Enforcement (doneQuantity === 1 rule)', async () => {
     const serialRes = await api('POST', '/inventory/operations', {
       token,
@@ -379,7 +367,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(await prisma.lotSerial.count({ where: { tenantId: user.tenantId, lotNumber: dup } }), 0, 'nothing was created');
   });
 
-  // 6. Outgoing Moves (Delivery) & Lot Stock Validation
   let deliveryOp;
   await t.test('Outgoing Delivery with Lot Balance Check', async () => {
     const createDelivery = await api('POST', '/inventory/operations', {
@@ -400,7 +387,7 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     deliveryOp = createDelivery.data;
     ctx.operations.push(deliveryOp.id);
 
-    // 1. Deliver non-existent lot -> fails
+    // Deliver non-existent lot -> fails
     const failNonExistent = await api('POST', `/inventory/operations/${deliveryOp.id}/validate`, {
       token,
       body: {
@@ -416,7 +403,7 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     });
     assert.equal(failNonExistent.status, 400, 'Non-existent lot on delivery rejected');
 
-    // 2. Deliver more than on-hand of autoLotNumber (available is 10, try 15) -> fails
+    // Deliver more than on-hand of autoLotNumber (available is 10, try 15) -> fails
     const failOverstock = await api('POST', `/inventory/operations/${deliveryOp.id}/validate`, {
       token,
       body: {
@@ -432,7 +419,7 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     });
     assert.equal(failOverstock.status, 400, 'Delivery exceeding lot on-hand rejected');
 
-    // 3. Deliver 4 units of autoLotNumber -> succeeds
+    // Deliver 4 units of autoLotNumber -> succeeds
     const okDelivery = await api('POST', `/inventory/operations/${deliveryOp.id}/validate`, {
       token,
       body: {
@@ -448,7 +435,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     });
     ok(okDelivery, 'Delivery with valid lot quantity succeeds');
 
-    // Check on-hand balance is now 6
     const lotRecord = await prisma.lotSerial.findFirst({
       where: { companyId: user.activeCompanyId, lotNumber: autoLotNumber },
     });
@@ -457,7 +443,6 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(lotDetail.data.onHandQuantity, '6', 'On hand reduced from 10 to 6');
   });
 
-  // 7. Traceability Ledger Report
   await t.test('Lot Traceability Ledger Report (/inventory/lots/:id/traceability)', async () => {
     const lotRecord = await prisma.lotSerial.findFirst({
       where: { companyId: user.activeCompanyId, lotNumber: autoLotNumber },
@@ -477,9 +462,7 @@ test('Nusa ERP — Lots & Serial Numbers with Expiration & Traceability (Phase 1
     assert.equal(deliveryMove.quantity, '4');
   });
 
-  // 8. Lots List & Expiration Filtering
   await t.test('Lots List & Expiration Filtering (/inventory/lots)', async () => {
-    // Create an expired lot in db
     const expiredLot = await prisma.lotSerial.create({
       data: {
         tenantId: user.tenantId,

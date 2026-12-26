@@ -10,14 +10,11 @@ datasource db {
   extensions = [pg_trgm]
 }
 
-// -------------------------------------------------------------
-// 1. TENANT & MULTI-TENANCY
-// -------------------------------------------------------------
 model Tenant {
   id        String   @id @default(uuid())
   slug      String   @unique
   name      String
-  edition   String   @default("community") // Deprecated (Phase 15): not read; the effective edition comes from the verified license
+  edition   String   @default("community") // Deprecated: not read; the effective edition comes from the verified license
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -76,6 +73,7 @@ model Tenant {
   invoices                Invoice[]
   invoiceLines            InvoiceLine[]
   payments                Payment[]
+  batchPayments BatchPayment[]
   documentAllocations     DocumentAllocation[]
   accountingPeriods       AccountingPeriod[]
   manualEntries           ManualEntry[]
@@ -148,9 +146,6 @@ model Tenant {
   @@map("core_tenants")
 }
 
-// -------------------------------------------------------------
-// 2. COMPANY (Business entity within a tenant)
-// -------------------------------------------------------------
 model Company {
   id        String   @id @default(uuid())
   tenantId  String
@@ -163,7 +158,7 @@ model Company {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Profile and tax identity printed on documents (Phase 17.1); tax numbers are digits only
+  // Profile and tax identity printed on documents; tax numbers are digits only
   legalName     String?   @db.VarChar(200)
   npwp          String?   @db.VarChar(16)
   nitku         String?   @db.VarChar(22)
@@ -229,6 +224,7 @@ model Company {
   invoices                Invoice[]
   invoiceLines            InvoiceLine[]
   payments                Payment[]
+  batchPayments BatchPayment[]
   documentAllocations     DocumentAllocation[]
   accountingPeriods       AccountingPeriod[]
   manualEntries           ManualEntry[]
@@ -313,7 +309,7 @@ model CompanyLogo {
   @@map("core_company_logos")
 }
 
-/// Tax codes (Phase 17.2): PPN per company. Documents keep a snapshot of the amounts, so later edits never change them.
+/// Tax codes: PPN per company. Documents keep a snapshot of the amounts, so later edits never change them.
 enum TaxScope {
   SALE
   PURCHASE
@@ -392,13 +388,14 @@ model FiscalPosition {
 
   taxes    TaxCode[] @relation("FiscalPositionTaxes")
   contacts Contact[]
+  invoices Invoice[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
   @@map("core_fiscal_positions")
 }
 
-/// Withholding taxes / PPh Potong-Pungut (Phase 18.4a): deducted from the gross untaxed amount on bills and invoices.
+/// Withholding taxes / PPh Potong-Pungut: deducted from the gross untaxed amount on bills and invoices.
 enum WithholdingTaxType {
   PPH_23
   PPH_4_2
@@ -435,9 +432,6 @@ model WithholdingTaxCode {
   @@map("core_withholding_tax_codes")
 }
 
-// -------------------------------------------------------------
-// 3. USER (Authenticated human identity in tenant)
-// -------------------------------------------------------------
 model User {
   id           String    @id @default(uuid())
   tenantId     String
@@ -469,6 +463,7 @@ model User {
   stockOperationsValidated StockOperation[]    @relation("StockOperationValidator")
   invoicesCreated          Invoice[]           @relation("InvoiceCreator")
   paymentsCreated          Payment[]           @relation("PaymentCreator")
+  batchPaymentsCreated     BatchPayment[]      @relation("BatchPaymentCreator")
   manualEntriesCreated     ManualEntry[]       @relation("ManualEntryCreator")
   billMatchApprovals       BillMatchApproval[] @relation("BillMatchApprover")
 
@@ -504,9 +499,6 @@ model User {
   @@map("core_users")
 }
 
-// -------------------------------------------------------------
-// 4. MEMBERSHIP (User's access to a specific company)
-// -------------------------------------------------------------
 model Membership {
   id        String   @id @default(uuid())
   tenantId  String
@@ -529,9 +521,6 @@ model Membership {
   @@map("core_memberships")
 }
 
-// -------------------------------------------------------------
-// 5. ROLE (Scoped to tenant)
-// -------------------------------------------------------------
 model Role {
   id          String   @id @default(uuid())
   tenantId    String
@@ -551,9 +540,6 @@ model Role {
   @@map("core_roles")
 }
 
-// -------------------------------------------------------------
-// 6. PERMISSION (System actions scoped to tenant)
-// -------------------------------------------------------------
 model Permission {
   id          String   @id @default(uuid())
   tenantId    String
@@ -572,9 +558,6 @@ model Permission {
   @@map("core_permissions")
 }
 
-// -------------------------------------------------------------
-// 7. ROLE_PERMISSION (Join table)
-// -------------------------------------------------------------
 model RolePermission {
   id           String   @id @default(uuid())
   roleId       String
@@ -590,9 +573,6 @@ model RolePermission {
   @@map("core_role_permissions")
 }
 
-// -------------------------------------------------------------
-// 8. MEMBERSHIP_ROLE (Assign roles to memberships)
-// -------------------------------------------------------------
 model MembershipRole {
   id           String   @id @default(uuid())
   membershipId String
@@ -608,9 +588,6 @@ model MembershipRole {
   @@map("core_membership_roles")
 }
 
-// -------------------------------------------------------------
-// 9. SESSION (Secure server-side session handling)
-// -------------------------------------------------------------
 model Session {
   id              String   @id @default(uuid())
   tenantId        String
@@ -632,9 +609,6 @@ model Session {
   @@map("core_sessions")
 }
 
-// -------------------------------------------------------------
-// 10. AUDIT_LOG
-// -------------------------------------------------------------
 model AuditLog {
   id        String   @id @default(uuid())
   tenantId  String
@@ -658,9 +632,6 @@ model AuditLog {
   @@map("core_audit_logs")
 }
 
-// -------------------------------------------------------------
-// MODULE INSTALLATION ENGINE
-// -------------------------------------------------------------
 model ModuleInstallation {
   id               String   @id @default(uuid())
   tenantId         String
@@ -695,15 +666,12 @@ model ModuleOperationLog {
   @@map("core_module_operation_logs")
 }
 
-// -------------------------------------------------------------
-// MODULE: CONTACTS (Master Business Partner & Directory)
-// -------------------------------------------------------------
 enum ContactType {
   PERSON
   COMPANY
 }
 
-/// Buyer document types used by Coretax (Phase 17.1)
+/// Buyer document types used by Coretax
 enum TaxIdType {
   NPWP
   NIK
@@ -730,7 +698,7 @@ model Contact {
   updatedById     String?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
-  // Tax identity (Phase 17.1); numbers are digits only
+  // Tax identity; numbers are digits only
   taxIdType       TaxIdType?
   taxIdNumber     String?     @db.VarChar(30)
   nitku           String?     @db.VarChar(22)
@@ -738,8 +706,13 @@ model Contact {
   creditLimit     Decimal     @default(0.00) @db.Decimal(15, 2)
   loyaltyPoints   Int         @default(0)
   fiscalPositionId String?
+  /// Our own reference for the contact, and what a new vendor bill starts with
+  internalReference   String?  @db.VarChar(50)
+  vendorPaymentTermId String?
+  vendorPaymentMethod String?  @db.VarChar(60)
 
   fiscalPosition          FiscalPosition?          @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
+  vendorPaymentTerm       PaymentTerm?             @relation("VendorPaymentTerm", fields: [vendorPaymentTermId], references: [id], onDelete: SetNull)
   tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company                 Company                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
   parentContact           Contact?                 @relation("ContactHierarchy", fields: [parentContactId], references: [id], onDelete: SetNull)
@@ -844,6 +817,8 @@ model ContactBankAccount {
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  bills    Invoice[]
+  payments Payment[]
 
   @@index([tenantId, companyId, contactId])
   @@map("mod_contact_bank_accounts")
@@ -865,9 +840,6 @@ enum TrackingMethod {
   SERIAL
 }
 
-// -------------------------------------------------------------
-// MODULE: PRODUCTS, CATEGORIES & UNITS OF MEASURE (Master Data)
-// -------------------------------------------------------------
 enum ProductType {
   GOODS
   SERVICE
@@ -960,7 +932,7 @@ model Uom {
   roundingPrecision Decimal  @default(0.001) @db.Decimal(10, 4)
   isBaseUnit        Boolean  @default(false)
   isActive          Boolean  @default(true)
-  /// DJP unit code for e-Faktur (Phase 17.3), e.g. UM.0021
+  /// DJP unit code for e-Faktur, e.g. UM.0021
   coretaxUnitCode   String?  @db.VarChar(7)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -1004,7 +976,7 @@ model Product {
   description           String?
   productType           ProductType            @default(GOODS)
   categoryId            String?
-  templateId            String? // Phase 14: variant of this template (null = simple product)
+  templateId            String? // Variant of this template (null = simple product)
   variantKey            String?                @db.VarChar(400) // sorted attribute value ids
   baseUomId             String
   purchaseUomId         String?
@@ -1013,7 +985,7 @@ model Product {
   averageCost           Decimal                @default(0.00) @db.Decimal(15, 2)
   purchasePolicy        PurchaseBillingPolicy  @default(ORDERED)
   salesInvoicePolicy    SalesInvoicePolicy     @default(ORDERED)
-  /// Landed cost product (Phase 18.10, Odoo stock_landed_costs): a service whose bill lines can be spread over receipts
+  /// Landed cost product (Odoo stock_landed_costs): a service whose bill lines can be spread over receipts
   landedCostOk          Boolean                @default(false)
   landedCostSplitMethod LandedCostSplitMethod?
   /// Per base unit, used by the By Weight / By Volume split methods
@@ -1033,7 +1005,7 @@ model Product {
   updatedById           String?
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
-  /// Default PPN codes for new document lines (Phase 17.2)
+  /// Default PPN codes for new document lines
   saleTaxCodeId         String?
   purchaseTaxCodeId     String?
   avataxCategoryId      String?
@@ -1119,7 +1091,7 @@ model ProductImage {
   @@map("mod_product_images")
 }
 
-/// Product packaging (Phase 18.5d) — Multi-tier packaging (e.g. Box of 24, Pack of 6) with barcode lookup and quantity multiplication.
+/// Product packaging — Multi-tier packaging (e.g. Box of 24, Pack of 6) with barcode lookup and quantity multiplication.
 model ProductPackaging {
   id                String   @id @default(uuid())
   tenantId          String
@@ -1209,10 +1181,6 @@ model PriceListItem {
   @@index([categoryId])
   @@map("mod_product_price_list_items")
 }
-
-// -------------------------------------------------------------
-// 7. CRM MODULE (Phase 7)
-// -------------------------------------------------------------
 
 enum CrmRecordType {
   LEAD
@@ -1372,9 +1340,6 @@ model CrmActivity {
   @@map("mod_crm_activities")
 }
 
-// -------------------------------------------------------------
-// DOCUMENT NUMBERING SEQUENCE (Safe Atomic Sequence)
-// -------------------------------------------------------------
 model CompanyDocumentSequence {
   id         String   @id @default(uuid())
   tenantId   String
@@ -1393,9 +1358,6 @@ model CompanyDocumentSequence {
   @@map("core_document_sequences")
 }
 
-// -------------------------------------------------------------
-// 8. SALES MODULE (Phase 8)
-// -------------------------------------------------------------
 enum SalesOrderStatus {
   DRAFT
   SENT
@@ -1448,7 +1410,7 @@ model SalesOrder {
   utmSourceId             String?
   subtotal                Decimal                 @default(0.00) @db.Decimal(15, 2)
   discountTotal           Decimal                 @default(0.00) @db.Decimal(15, 2)
-  /// Sum of line taxes (Phase 17.2); totalAmount = untaxed + taxTotal
+  /// Sum of line taxes; totalAmount = untaxed + taxTotal
   taxTotal                Decimal                 @default(0) @db.Decimal(15, 2)
   totalAmount             Decimal                 @default(0.00) @db.Decimal(15, 2)
   notes                   String?
@@ -1488,7 +1450,7 @@ model SalesOrder {
   tags               SalesOrderTag[]
   loyaltyCardHistories LoyaltyCardHistory[]
 
-  // Subscriptions & Recurring Billing (Phase 18.6)
+  // Subscriptions & Recurring Billing
   isSubscription        Boolean            @default(false)
   subscriptionPlanId    String?
   subscriptionState     SubscriptionState?
@@ -1566,9 +1528,9 @@ model SalesOrderLine {
   marginPercent        Decimal            @default(0.00) @db.Decimal(5, 2)
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
-  /// Tax snapshot (Phase 17.2); untaxed = totalAmount Ã¢Ë†â€™ taxAmount when taxPriceIncluded, else totalAmount
+  /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
   taxCodeId            String?
-  /// Analytic distribution (Phase 18.8): { analyticAccountId: percent }
+  /// Analytic distribution: { analyticAccountId: percent }
   analyticDistribution Json?
   taxNameSnapshot      String?            @db.VarChar(100)
   taxRate              Decimal            @default(0) @db.Decimal(5, 2)
@@ -1592,7 +1554,7 @@ model SalesOrderLine {
 
   taxCode TaxCode? @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
 
-  /// Withholding tax snapshot (Phase 18.4a)
+  /// Withholding tax snapshot
   withholdingTaxCodeId       String?
   withholdingTaxNameSnapshot String?             @db.VarChar(120)
   withholdingTaxType         WithholdingTaxType?
@@ -1610,9 +1572,6 @@ model SalesOrderLine {
   @@map("mod_sales_order_lines")
 }
 
-// -------------------------------------------------------------
-// 9. PURCHASE MODULE (Phase 9)
-// -------------------------------------------------------------
 enum PurchaseOrderStatus {
   DRAFT
   RFQ_SENT
@@ -1636,7 +1595,7 @@ enum PurchaseOrderReceiptStatus {
   FULL
 }
 
-/// Purchase configuration per company (Phase 18.7): two-step PO approval like Odoo 19 "Purchase Order Approval"
+/// Purchase configuration per company: two-step PO approval like Odoo 19 "Purchase Order Approval"
 model PurchaseSettings {
   id                     String   @id @default(uuid())
   tenantId               String
@@ -1676,7 +1635,7 @@ model PurchaseOrder {
   confirmedAt           DateTime?
   cancelledAt           DateTime?
   cancelReason          String?
-  /// Two-step approval (Phase 18.7): set when an order above the company threshold is approved
+  /// Two-step approval: set when an order above the company threshold is approved
   approvalRequestedAt   DateTime?
   approvedAt            DateTime?
   approvedById          String?
@@ -1687,8 +1646,8 @@ model PurchaseOrder {
   vendorEmailSnapshot   String?             @db.VarChar(255)
   subtotal              Decimal             @default(0.00) @db.Decimal(15, 2)
   discountTotal         Decimal             @default(0.00) @db.Decimal(15, 2)
-  /// Sum of line taxes (Phase 17.2); totalAmount = untaxed + taxTotal
-  /// Sum of line taxes (Phase 17.2) and withholding taxes (Phase 18.4a); totalAmount = untaxed + taxTotal - withholdingTaxTotal
+  /// Sum of line taxes; totalAmount = untaxed + taxTotal
+  /// Sum of line taxes and withholding taxes; totalAmount = untaxed + taxTotal - withholdingTaxTotal
   taxTotal              Decimal             @default(0) @db.Decimal(15, 2)
   withholdingTaxTotal   Decimal             @default(0) @db.Decimal(15, 2)
   totalAmount           Decimal             @default(0.00) @db.Decimal(15, 2)
@@ -1748,9 +1707,9 @@ model PurchaseOrderLine {
   leadTimeDays         Int?     @default(1)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
-  /// Tax snapshot (Phase 17.2); untaxed = totalAmount Ã¢Ë†â€™ taxAmount when taxPriceIncluded, else totalAmount
+  /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
   taxCodeId            String?
-  /// Analytic distribution (Phase 18.8): { analyticAccountId: percent }, at most 100 per plan
+  /// Analytic distribution: { analyticAccountId: percent }, at most 100 per plan
   analyticDistribution Json?
   taxNameSnapshot      String?  @db.VarChar(100)
   taxRate              Decimal  @default(0) @db.Decimal(5, 2)
@@ -1771,7 +1730,7 @@ model PurchaseOrderLine {
 
   taxCode TaxCode? @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
 
-  /// Withholding tax snapshot (Phase 18.4a)
+  /// Withholding tax snapshot
   withholdingTaxCodeId       String?
   withholdingTaxNameSnapshot String?             @db.VarChar(120)
   withholdingTaxType         WithholdingTaxType?
@@ -1814,10 +1773,8 @@ model VendorProductPrice {
   @@map("mod_vendor_product_prices")
 }
 
-// -------------------------------------------------------------
-// 10. INVENTORY MODULE (Phase 10)
 // Stock On Hand is derived exclusively from posted StockMovement rows.
-// -------------------------------------------------------------
+
 enum StockLocationType {
   INTERNAL
   TRANSIT
@@ -2127,7 +2084,7 @@ model StockReservation {
   @@map("mod_inventory_reservations")
 }
 
-/// Perpetual stock valuation layer (Phase 18.4b Ã¢â‚¬â€ AVCO, FIFO, Standard Cost).
+/// Perpetual stock valuation layer (AVCO, FIFO, Standard Cost).
 model StockValuationLayer {
   id               String   @id @default(uuid())
   tenantId         String
@@ -2238,7 +2195,7 @@ model StockRevaluation {
   @@map("mod_inventory_revaluations")
 }
 
-/// Tracking lots and serial numbers with expiration dates (Phase 18.5a).
+/// Tracking lots and serial numbers with expiration dates.
 model LotSerial {
   id             String    @id @default(uuid())
   tenantId       String
@@ -2267,7 +2224,7 @@ model LotSerial {
   @@map("mod_inventory_lots_serials")
 }
 
-/// Reordering rule (Phase 18.5b) — Automated Min/Max replenishment.
+/// Reordering rule — Automated Min/Max replenishment.
 model ReorderingRule {
   id               String   @id @default(uuid())
   tenantId         String
@@ -2303,7 +2260,7 @@ enum ScrapStatus {
   CANCELLED
 }
 
-/// Scrap order (Phase 18.5c) — Record damaged, expired, or discarded inventory with virtual scrap location write-off.
+/// Scrap order — Record damaged, expired, or discarded inventory with virtual scrap location write-off.
 model ScrapOrder {
   id               String      @id @default(uuid())
   tenantId         String
@@ -2391,11 +2348,9 @@ model OperationTypeConfig {
   @@map("mod_inventory_operation_types")
 }
 
-// -------------------------------------------------------------
-// 11. INVOICING MODULE (Phase 11)
 // Minimal double-entry foundation: posted journal entries are insert-only and
 // every financial status change is backed by a balanced entry.
-// -------------------------------------------------------------
+
 enum FinancialAccountType {
   ASSET
   LIABILITY
@@ -2451,6 +2406,7 @@ enum PaymentDirection {
 }
 
 enum PaymentStatus {
+  DRAFT
   POSTED
   CANCELLED
 }
@@ -2470,7 +2426,7 @@ model FinancialAccount {
   role             String?              @db.VarChar(40)
   parentId         String?
   reportGroup      String?              @db.VarChar(40)
-  /// Explicit cash flow activity; empty = derived from the report group (Phase 18.9)
+  /// Explicit cash flow activity; empty = derived from the report group
   cashFlowActivity CashFlowActivity?
   reconcilable     Boolean              @default(false)
   isActive         Boolean              @default(true)
@@ -2535,6 +2491,7 @@ model FinancialJournal {
   defaultAccount FinancialAccount?   @relation(fields: [defaultAccountId], references: [id], onDelete: Restrict)
   entries        JournalEntry[]
   payments       Payment[]
+  batchPayments  BatchPayment[]
   manualEntries  ManualEntry[]
   statementLines BankStatementLine[]
 
@@ -2631,11 +2588,11 @@ model Invoice {
   partnerId                String
   partnerNameSnapshot      String              @db.VarChar(255)
   partnerAddressSnapshot   String?
-  /// Partner tax identity at posting time (Phase 17.1), frozen afterwards
+  /// Partner tax identity at posting time, frozen afterwards
   partnerTaxIdTypeSnapshot TaxIdType?
   partnerTaxIdSnapshot     String?             @db.VarChar(30)
   partnerNitkuSnapshot     String?             @db.VarChar(22)
-  /// e-Faktur Coretax (Phase 17.3): transaction code (null = default), NSFP recorded after upload, last XML export
+  /// e-Faktur Coretax: transaction code (null = default), NSFP recorded after upload, last XML export
   taxTransactionCode       String?             @db.VarChar(2)
   taxInvoiceNumber         String?             @db.VarChar(17)
   efakturExportedAt        DateTime?
@@ -2647,8 +2604,8 @@ model Invoice {
   currencyCode             String              @default("IDR") @db.VarChar(10)
   subtotal                 Decimal             @default(0) @db.Decimal(15, 2)
   discountTotal            Decimal             @default(0) @db.Decimal(15, 2)
-  /// Sum of line taxes (Phase 17.2); totalAmount = untaxed + taxTotal
-  /// Sum of line taxes (Phase 17.2) and withholding taxes (Phase 18.4a); totalAmount = untaxed + taxTotal - withholdingTaxTotal
+  /// Sum of line taxes; totalAmount = untaxed + taxTotal
+  /// Sum of line taxes and withholding taxes; totalAmount = untaxed + taxTotal - withholdingTaxTotal
   taxTotal                 Decimal             @default(0) @db.Decimal(15, 2)
   withholdingTaxTotal      Decimal             @default(0) @db.Decimal(15, 2)
   totalAmount              Decimal             @default(0) @db.Decimal(15, 2)
@@ -2668,6 +2625,23 @@ model Invoice {
   purchaseOrderId          String?
   paymentTermId            String?
   invoicingBasis           String?             @db.VarChar(20)
+  /// Vendor documents: the day they are booked in the ledger (null = the bill date)
+  accountingDate           DateTime?
+  /// Vendor documents: the vendor's account to pay to, the journal payment method to pay with, and the fiscal position of the taxes
+  partnerBankAccountId     String?
+  preferredMethod          String?             @db.VarChar(60)
+  fiscalPositionId         String?
+  incoterm                 String?             @db.VarChar(3)
+  incotermLocation         String?             @db.VarChar(100)
+  /// no | at_date | monthly | quarterly | yearly: a draft that posts itself on its accounting date, and may repeat
+  autoPost                 String              @default("no") @db.VarChar(10)
+  autoPostUntil            DateTime?
+  /// Why the last automatic posting failed
+  autoPostError            String?             @db.VarChar(500)
+  /// Set at posting: false when someone who may not review (or the timer) posted it, until a reviewer checks it
+  reviewed                 Boolean             @default(true)
+  /// No payment can be registered until it is unblocked
+  paymentBlocked           Boolean             @default(false)
   reversedInvoiceId        String?
   requestKey               String?             @db.VarChar(100)
   notes                    String?
@@ -2689,6 +2663,8 @@ model Invoice {
   reversedInvoice         Invoice?                 @relation("CreditNoteOrigin", fields: [reversedInvoiceId], references: [id], onDelete: Restrict)
   creditNotes             Invoice[]                @relation("CreditNoteOrigin")
   createdBy               User?                    @relation("InvoiceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  partnerBankAccount      ContactBankAccount?      @relation(fields: [partnerBankAccountId], references: [id], onDelete: SetNull)
+  fiscalPosition          FiscalPosition?          @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
   cashRounding            CashRounding?            @relation(fields: [cashRoundingId], references: [id], onDelete: Restrict)
   lines                   InvoiceLine[]
   deductedBy              InvoiceLine[]            @relation("DownPaymentDeduction")
@@ -2708,6 +2684,7 @@ model Invoice {
   @@index([purchaseOrderId])
   @@index([paymentTermId])
   @@index([reversedInvoiceId])
+  @@index([status, autoPost])
   @@map("mod_invoicing_invoices")
 }
 
@@ -2735,7 +2712,7 @@ model InvoiceLine {
   salesOrderLineId     String?
   purchaseOrderLineId  String?
   downPaymentInvoiceId String?
-  /// Tax snapshot (Phase 17.2); untaxed = totalAmount Ã¢Ë†â€™ taxAmount when taxPriceIncluded, else totalAmount
+  /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
   taxCodeId            String?
   taxNameSnapshot      String?         @db.VarChar(100)
   taxRate              Decimal         @default(0) @db.Decimal(5, 2)
@@ -2745,7 +2722,7 @@ model InvoiceLine {
   /// DPP nilai lain, whole Rupiah
   taxBase              Decimal         @default(0) @db.Decimal(15, 2)
   taxAmount            Decimal         @default(0) @db.Decimal(15, 2)
-  /// Analytic distribution (Phase 18.8): { analyticAccountId: percent }, at most 100 per plan
+  /// Analytic distribution: { analyticAccountId: percent }, at most 100 per plan
   analyticDistribution Json?
 
   tenant                     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2758,7 +2735,7 @@ model InvoiceLine {
   purchaseOrderLine          PurchaseOrderLine?  @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict)
   downPaymentInvoice         Invoice?            @relation("DownPaymentDeduction", fields: [downPaymentInvoiceId], references: [id], onDelete: Restrict)
   taxCode                    TaxCode?            @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
-  /// Withholding tax snapshot (Phase 18.4a)
+  /// Withholding tax snapshot
   withholdingTaxCodeId       String?
   withholdingTaxNameSnapshot String?             @db.VarChar(120)
   withholdingTaxType         WithholdingTaxType?
@@ -2780,7 +2757,8 @@ model Payment {
   id             String           @id @default(uuid())
   tenantId       String
   companyId      String
-  paymentNumber  String           @db.VarChar(50)
+  /// Given when the payment is confirmed; a draft has none
+  paymentNumber  String?          @db.VarChar(50)
   direction      PaymentDirection
   partnerType    String           @db.VarChar(20)
   partnerId      String
@@ -2800,6 +2778,15 @@ model Payment {
   refundOfId     String?
   /// What was received above the documents and written off to the difference account instead of kept open as a credit
   writtenOffAmount Decimal         @default(0) @db.Decimal(15, 2)
+  /// What a draft will register when it is confirmed (the validated request)
+  draftRequest   Json?
+  /// Outgoing: the vendor's account the money goes to
+  partnerBankAccountId String?
+  /// Handed to the bank (alone or with its batch)
+  sentAt         DateTime?
+  /// Cancelled because the bank refused it
+  rejected       Boolean          @default(false)
+  batchId        String?
   version        Int              @default(1)
   cancelledAt    DateTime?
   cancelReason   String?
@@ -2814,16 +2801,45 @@ model Payment {
   journal     FinancialJournal     @relation(fields: [journalId], references: [id], onDelete: Restrict)
   createdBy   User?                @relation("PaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
   allocations DocumentAllocation[]
+  partnerBankAccount ContactBankAccount? @relation(fields: [partnerBankAccountId], references: [id], onDelete: SetNull)
+  batch       BatchPayment?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
   entries     JournalEntry[]
   refundOf    Payment?             @relation("PaymentRefund", fields: [refundOfId], references: [id], onDelete: Restrict)
   refunds     Payment[]            @relation("PaymentRefund")
 
   @@index([refundOfId])
+  @@index([batchId])
   @@unique([companyId, paymentNumber])
   @@unique([companyId, idempotencyKey])
   @@index([tenantId, companyId, status])
   @@index([tenantId, companyId, partnerId])
   @@map("mod_invoicing_payments")
+}
+
+/// Payments of one bank journal, direction and method that go to the bank together. Its state follows its payments.
+model BatchPayment {
+  id          String           @id @default(uuid())
+  tenantId    String
+  companyId   String
+  name        String           @db.VarChar(100)
+  direction   PaymentDirection
+  journalId   String
+  methodLine  String           @db.VarChar(60)
+  date        DateTime
+  version     Int              @default(1)
+  createdById String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company   Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  journal   FinancialJournal @relation(fields: [journalId], references: [id], onDelete: Restrict)
+  createdBy User?            @relation("BatchPaymentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  payments  Payment[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, direction, date])
+  @@map("mod_invoicing_batch_payments")
 }
 
 model DocumentAllocation {
@@ -2850,7 +2866,7 @@ model DocumentAllocation {
   @@map("mod_invoicing_allocations")
 }
 
-/// Register Bukti Potong PPh (Phase 18.4a): generated when vendor bills or customer invoices with withholding tax are posted.
+/// Register Bukti Potong PPh: generated when vendor bills or customer invoices with withholding tax are posted.
 enum WithholdingCertificateDirection {
   /// Vendor bill: our company is the withholder (Pemotong Pajak) and issues a Bukti Potong to the vendor
   OUTBOUND_VENDOR
@@ -2920,10 +2936,8 @@ model WithholdingCertificate {
   @@map("mod_invoicing_withholding_certificates")
 }
 
-// -------------------------------------------------------------
-// 12. ACCOUNTING MODULE (Phase 12)
-// Uses the Phase 11 ledger (JournalEntry) as the only source of balances.
-// -------------------------------------------------------------
+// Uses the ledger (JournalEntry) as the only source of balances.
+
 enum AccountingPeriodStatus {
   OPEN
   LOCKED
@@ -3174,11 +3188,8 @@ model BillMatchApproval {
   @@map("mod_acc_bill_match_approvals")
 }
 
-// =============================================================
-// POINT OF SALE MODULE (Phase 13)
 // Stock goes through Inventory operations and money through LedgerService;
 // POS stores only the ids it received (stockOperationId, journalEntryId).
-// =============================================================
 
 enum PosPaymentType {
   CASH
@@ -3220,7 +3231,7 @@ model PosRegister {
   isActive            Boolean  @default(true)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
-  /// Cash rounding (Phase 17.2): 0 = none, else round all-cash totals to this step in Rupiah (100, 500, 1000)
+  /// Cash rounding: 0 = none, else round all-cash totals to this step in Rupiah (100, 500, 1000)
   cashRoundingStep    Int      @default(0)
 
   tenant            Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -3327,7 +3338,7 @@ model PosOrder {
   cancelledAt           DateTime?
   cancelReason          String?        @db.VarChar(500)
   version               Int            @default(1)
-  /// PPN (Phase 17.2): totalAmount = untaxed + taxTotal; the customer pays totalAmount + roundingAmount
+  /// PPN: totalAmount = untaxed + taxTotal; the customer pays totalAmount + roundingAmount
   taxTotal              Decimal        @default(0) @db.Decimal(15, 2)
   /// Cash rounding difference (positive = rounded up), posted to the CASH_ROUNDING account
   roundingAmount        Decimal        @default(0) @db.Decimal(15, 2)
@@ -3389,7 +3400,7 @@ model PosOrderLine {
   stockOperationLineId String?     @unique
   /// The lot or serial the cashier chose for a tracked product (null = the earliest-expiring free lots, picked at the sale)
   lotId                String?
-  /// Tax snapshot (Phase 17.2); untaxed = totalAmount Ã¢Ë†â€™ taxAmount when taxPriceIncluded, else totalAmount
+  /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
   taxCodeId            String?
   taxNameSnapshot      String?     @db.VarChar(100)
   taxRate              Decimal     @default(0) @db.Decimal(5, 2)
@@ -3408,7 +3419,7 @@ model PosOrderLine {
 
   taxCode TaxCode? @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
 
-  /// Withholding tax snapshot (Phase 18.4a)
+  /// Withholding tax snapshot
   withholdingTaxCodeId       String?
   withholdingTaxNameSnapshot String?             @db.VarChar(120)
   withholdingTaxType         WithholdingTaxType?
@@ -3468,7 +3479,7 @@ model PosRefund {
   journalEntryId   String?        @unique
   createdById      String?
   createdAt        DateTime       @default(now())
-  /// PPN part of `amount` (Phase 17.2) and the cash rounding of the payout (payout = amount + roundingAmount)
+  /// PPN part of `amount` and the cash rounding of the payout (payout = amount + roundingAmount)
   taxAmount        Decimal        @default(0) @db.Decimal(15, 2)
   roundingAmount   Decimal        @default(0) @db.Decimal(15, 2)
 
@@ -3497,7 +3508,7 @@ model PosRefundLine {
   amount               Decimal @db.Decimal(15, 2)
   restock              Boolean @default(false)
   stockOperationLineId String? @unique
-  /// PPN part of `amount` (Phase 17.2)
+  /// PPN part of `amount`
   taxAmount            Decimal @default(0) @db.Decimal(15, 2)
 
   refund    PosRefund    @relation(fields: [refundId], references: [id], onDelete: Cascade)
@@ -3507,11 +3518,8 @@ model PosRefundLine {
   @@map("mod_pos_refund_lines")
 }
 
-// =============================================================
-// PRODUCT VARIANTS (Phase 14, shared Products extension)
 // A variant is a regular Product row linked to a template, so Inventory, Sales, Purchase, POS
 // and Invoicing keep working on Product ids. Existing products have templateId = null.
-// =============================================================
 
 model ProductAttribute {
   id            String   @id @default(uuid())
@@ -3637,9 +3645,7 @@ model ProductVariantValue {
   @@map("mod_product_variant_values")
 }
 
-// =============================================================
-// RESTAURANT (Phase 14): tables, orders and kitchen tickets; payment and stock go through POS
-// =============================================================
+// RESTAURANT: tables, orders and kitchen tickets; payment and stock go through POS
 
 enum RestaurantOrderType {
   DINE_IN
@@ -3791,10 +3797,8 @@ model KitchenTicketLine {
   @@map("mod_restaurant_kitchen_ticket_lines")
 }
 
-// =============================================================
-// GARMENT / KONVEKSI (Phase 14): models over product templates, size-matrix quotations,
+// GARMENT / KONVEKSI: models over product templates, size-matrix quotations,
 // production work orders (operational tracking only: no stock posting)
-// =============================================================
 
 enum GarmentWorkOrderStatus {
   DRAFT
@@ -3910,10 +3914,8 @@ model GarmentWorkOrderLog {
   @@map("mod_garment_work_order_logs")
 }
 
-// =============================================================
-// SERVICE PROJECTS (Phase 14): projects, milestones, tasks, timesheets.
+// SERVICE PROJECTS: projects, milestones, tasks, timesheets.
 // Quotations/invoices are read through the linked Sales Order; nothing is invoiced from timesheets.
-// =============================================================
 
 enum ProjectStatus {
   DRAFT
@@ -4056,9 +4058,7 @@ model ProjectTimeEntry {
   @@map("mod_project_time_entries")
 }
 
-// ============================================================================
-// Phase 15 Ã¢â‚¬â€ Self-hosted licensing (deployment-wide, not tenant-scoped)
-// ============================================================================
+// Self-hosted licensing (deployment-wide, not tenant-scoped)
 
 /// Singleton row (id = "primary") identifying this installation. Lives in the database so it survives container
 /// restarts and upgrades and travels with backups.
@@ -4104,10 +4104,6 @@ model LicenseActivation {
   @@index([activatedAt])
   @@map("core_license_activations")
 }
-
-// =============================================================
-// PHASE 18.1a Ã¢â‚¬â€ COMMERCIAL & PAYMENT TERMS FOUNDATIONS
-// =============================================================
 
 model SalesTeam {
   id                String   @id @default(uuid())
@@ -4315,6 +4311,7 @@ model PaymentTerm {
   tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   lines          PaymentTermLine[]
+  vendors        Contact[]         @relation("VendorPaymentTerm")
   salesOrders    SalesOrder[]
   purchaseOrders PurchaseOrder[]
   invoices       Invoice[]
@@ -4341,10 +4338,6 @@ model PaymentTermLine {
   @@index([paymentTermId, sequence])
   @@map("mod_invoicing_payment_term_lines")
 }
-
-// -------------------------------------------------------------
-// 21. QUOTATION TEMPLATES & OUTBOUND MAIL (Phase 18.2)
-// -------------------------------------------------------------
 
 model QuotationTemplate {
   id                       String   @id @default(uuid())
@@ -4725,10 +4718,6 @@ model PaymentProviderMethodLink {
   @@map("mod_core_provider_methods")
 }
 
-// -------------------------------------------------------------
-// PHASE 18.3 Ã¢â‚¬â€ UNIVERSAL COLLABORATION: ACTIVITIES & CHATTER
-// -------------------------------------------------------------
-
 model ActivityType {
   id                   String   @id @default(uuid())
   tenantId             String
@@ -5000,9 +4989,6 @@ model LoyaltyCardHistory {
   @@map("mod_loyalty_card_histories")
 }
 
-// -------------------------------------------------------------
-// SUBSCRIPTIONS & RECURRING BILLING (Phase 18.6)
-// -------------------------------------------------------------
 enum BillingPeriodUnit {
   WEEK
   MONTH
@@ -5060,9 +5046,7 @@ model SubscriptionCloseReason {
   @@map("mod_subscription_close_reasons")
 }
 
-// -------------------------------------------------------------
-// Analytic accounting and dunning (Phase 18.8)
-// -------------------------------------------------------------
+// Analytic accounting and dunning
 
 /// Dimension of analysis (e.g. Project, Department); an analytic account belongs to one plan
 model AnalyticPlan {
@@ -5200,9 +5184,8 @@ model DunningLog {
   @@map("mod_acc_dunning_logs")
 }
 
-// -------------------------------------------------------------
-// Landed costs (Phase 18.10, Odoo 19 stock_landed_costs)
-// -------------------------------------------------------------
+// Landed costs (Odoo 19 stock_landed_costs)
+
 enum LandedCostStatus {
   DRAFT
   POSTED
@@ -5316,9 +5299,7 @@ model LandedCostAdjustment {
   @@map("mod_inventory_landed_cost_adjustments")
 }
 
-// =============================================================
-// MANUFACTURING (Phase 18.13, Odoo 19 mrp): work centers, bills of materials, manufacturing orders
-// =============================================================
+// MANUFACTURING (Odoo 19 mrp): work centers, bills of materials, manufacturing orders
 
 enum MrpProductionStatus {
   DRAFT
@@ -5680,9 +5661,7 @@ model MrpBomSubcontractor {
   @@map("mod_mrp_bom_subcontractors")
 }
 
-// -------------------------------------------------------------
 // CRM CONFIGURATION: recurring plans, activity plans, settings (Odoo 19 crm.recurring.plan / mail.activity.plan)
-// -------------------------------------------------------------
 
 enum CrmPlanResponsibleType {
   ON_DEMAND
@@ -5796,9 +5775,6 @@ model CrmSetting {
   @@map("mod_crm_settings")
 }
 
-// -------------------------------------------------------------
-// SALES COMMISSIONS (Odoo 19 sale_commission)
-// -------------------------------------------------------------
 enum CommissionPlanState {
   DRAFT
   APPROVED

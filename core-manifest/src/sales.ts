@@ -12,7 +12,7 @@ export type SalesOrderInvoiceStatus = 'NOTHING' | 'TO_INVOICE' | 'INVOICED' | 'U
 /** Delivery progress of a confirmed order (Odoo delivery_status): from the completed Inventory operations of its goods lines */
 export type SalesOrderDeliveryStatus = 'NOTHING_TO_DELIVER' | 'TO_DELIVER' | 'PARTIALLY_DELIVERED' | 'FULLY_DELIVERED';
 
-/** Tax fields (Phase 17.2) via TaxedLineFields. */
+/** Tax fields via TaxedLineFields. */
 export interface SalesOrderLineDto extends TaxedLineFields {
   analyticDistribution?: Record<string, number> | null;
   id: string;
@@ -26,17 +26,17 @@ export interface SalesOrderLineDto extends TaxedLineFields {
   productNameSnapshot: string;
   productSkuSnapshot: string | null;
   description: string | null;
-  quantity: string; // e.g. "5.0000"
+  quantity: string; 
   uomId: string | null;
   uomNameSnapshot: string | null;
-  unitPrice: string; // e.g. "250000.00"
-  discountPercent: string; // e.g. "5.00"
-  subtotal: string; // Gross line amount e.g. "1250000.00"
-  discountAmount: string; // Discount value e.g. "62500.00"
-  totalAmount: string; // Net line amount e.g. "1187500.00"
-  costPrice?: string; // Unit cost price e.g. "180000.00"
-  margin?: string; // Line margin e.g. "350000.00"
-  marginPercent?: string; // Line margin % e.g. "29.47"
+  unitPrice: string;
+  discountPercent: string;
+  subtotal: string;
+  discountAmount: string; 
+  totalAmount: string;
+  costPrice?: string;
+  margin?: string;
+  marginPercent?: string;
   /** Net delivered quantity (deliveries minus returns) in the unit of the line; "0.0000" when nothing moved or the line is not stocked */
   deliveredQuantity?: string;
   /** Net invoiced quantity (invoices minus posted credit notes) in the unit of the line */
@@ -82,11 +82,11 @@ export interface SalesOrderListItemDto {
   cancelledAt: string | null;
   cancelReason: string | null;
   currencyCode: string;
-  subtotal: string; // Gross sum before discounts
-  discountTotal: string; // Total discounts applied
-  totalAmount: string; // Net total payable
-  margin?: string; // Order aggregate margin e.g. "2500000.00"
-  marginPercent?: string; // Order margin % e.g. "22.50"
+  subtotal: string;
+  discountTotal: string;
+  totalAmount: string;
+  margin?: string;
+  marginPercent?: string;
   linesCount?: number;
   version: number;
   isSubscription?: boolean;
@@ -238,9 +238,9 @@ export interface CreateSalesOrderLineInput {
   unitPrice?: number | string;
   discountPercent?: number | string;
   costPrice?: number | string;
-  /** PPN code (Phase 17.2); null = no tax */
+  /** PPN code; null = no tax */
   taxCodeId?: string | null;
-  /** Analytic distribution (Phase 18.8) */
+  /** Analytic distribution */
   analyticDistribution?: Record<string, number> | null;
 }
 
@@ -308,10 +308,6 @@ export interface CancelSalesOrderInput {
   reason: string;
 }
 
-// -------------------------------------------------------------
-// Quotation Templates (Phase 18.2)
-// -------------------------------------------------------------
-
 export interface QuotationTemplateLineDto {
   id: string;
   templateId: string;
@@ -366,7 +362,7 @@ export interface CreateMailTemplateInput {
   isActive?: boolean;
 }
 
-export interface UpdateMailTemplateInput extends Partial<CreateMailTemplateInput> {}
+export interface UpdateMailTemplateInput extends Partial<CreateMailTemplateInput> { }
 
 export interface QuotationTemplateDto {
   id: string;
@@ -446,10 +442,7 @@ export interface UpdateQuotationTemplateInput {
   lines?: CreateQuotationTemplateLineInput[];
 }
 
-// -------------------------------------------------------------
-// Outbound Email & WhatsApp Share (Phase 18.2)
-// -------------------------------------------------------------
-
+// Outbound Email & WhatsApp Share
 export interface SendOrderEmailInput {
   recipientEmail: string;
   recipientName?: string;
@@ -491,8 +484,6 @@ export interface MailLogDto {
   createdById: string | null;
 }
 
-
-
 export function calculateLineMargin(
   priceSubtotal: number,
   costPrice: number,
@@ -506,10 +497,6 @@ export function calculateLineMargin(
     marginPercent: Math.round(marginPercent * 100) / 100,
   };
 }
-
-// =============================================================
-// DELIVERY METHODS (Odoo 19 delivery.carrier / delivery.price.rule)
-// =============================================================
 
 export type DeliveryType = 'FIXED' | 'BASE_ON_RULE';
 export type DeliveryRuleVariable = 'WEIGHT' | 'VOLUME' | 'WV' | 'PRICE' | 'QUANTITY';
@@ -596,11 +583,7 @@ export interface CreateDeliveryCarrierInput {
   priceRules?: CreateDeliveryPriceRuleInput[];
 }
 
-export interface UpdateDeliveryCarrierInput extends Partial<CreateDeliveryCarrierInput> {}
-
-// =============================================================
-// PRODUCT TAGS (Odoo 19 product.tag)
-// =============================================================
+export interface UpdateDeliveryCarrierInput extends Partial<CreateDeliveryCarrierInput> { }
 
 export interface ProductTagDto {
   id: string;
@@ -626,11 +609,7 @@ export interface CreateProductTagInput {
   productIds?: string[];
 }
 
-export interface UpdateProductTagInput extends Partial<CreateProductTagInput> {}
-
-// =============================================================
-// COMBO CHOICES (Odoo 19 product.combo & product.combo.item)
-// =============================================================
+export interface UpdateProductTagInput extends Partial<CreateProductTagInput> { }
 
 export interface ProductComboItemDto {
   id: string;
@@ -671,11 +650,7 @@ export interface CreateProductComboInput {
   items: CreateProductComboItemInput[];
 }
 
-export interface UpdateProductComboInput extends Partial<CreateProductComboInput> {}
-
-// =============================================================
-// HEADERS / FOOTERS (Odoo 19 sale_pdf_quote_builder / quotation.document)
-// =============================================================
+export interface UpdateProductComboInput extends Partial<CreateProductComboInput> { }
 
 export type QuotationDocumentType = 'HEADER' | 'FOOTER';
 
@@ -712,11 +687,7 @@ export interface CreateQuotationDocumentInput {
   quotationTemplateIds?: string[];
 }
 
-export interface UpdateQuotationDocumentInput extends Partial<CreateQuotationDocumentInput> {}
-
-// =============================================================
-// ONLINE PAYMENTS (Odoo 19 payment.provider & payment.method)
-// =============================================================
+export interface UpdateQuotationDocumentInput extends Partial<CreateQuotationDocumentInput> { }
 
 export type PaymentProviderState = 'DISABLED' | 'ENABLED' | 'TEST';
 export type PaymentCapabilitySupport = 'NONE' | 'FULL_ONLY' | 'PARTIAL';
@@ -790,7 +761,7 @@ export interface CreatePaymentProviderInput {
   paymentMethodIds?: string[];
 }
 
-export interface UpdatePaymentProviderInput extends Partial<CreatePaymentProviderInput> {}
+export interface UpdatePaymentProviderInput extends Partial<CreatePaymentProviderInput> { }
 
 export interface PaymentMethodDto {
   id: string;
@@ -828,11 +799,7 @@ export interface CreatePaymentMethodInput {
   providerIds?: string[];
 }
 
-export interface UpdatePaymentMethodInput extends Partial<CreatePaymentMethodInput> {}
-
-// =============================================================
-// GIFT CARDS & EWALLET (Odoo 19 sale_loyalty)
-// =============================================================
+export interface UpdatePaymentMethodInput extends Partial<CreatePaymentMethodInput> { }
 
 export type SalesGiftCardProgramType = 'GIFT_CARD' | 'EWALLET';
 
@@ -897,7 +864,7 @@ export interface CreateGiftCardProgramInput {
   endDate?: string | null;
 }
 
-export interface UpdateGiftCardProgramInput extends Partial<CreateGiftCardProgramInput> {}
+export interface UpdateGiftCardProgramInput extends Partial<CreateGiftCardProgramInput> { }
 
 export interface GenerateLoyaltyCardsInput {
   mode?: 'ANONYMOUS' | 'SELECTED';
@@ -916,10 +883,6 @@ export interface AdjustLoyaltyCardInput {
   expirationDate?: string | null;
   isActive?: boolean;
 }
-
-// =============================================================
-// SALES COMMISSIONS (Odoo 19 sale_commission)
-// =============================================================
 
 export type CommissionPlanState = 'DRAFT' | 'APPROVED' | 'DONE' | 'CANCEL';
 export type CommissionPlanType = 'TARGET' | 'ACHIEVE';
@@ -1004,7 +967,7 @@ export interface CreateCommissionPlanInput {
   users?: CommissionPlanUserDto[];
 }
 
-export interface UpdateCommissionPlanInput extends Partial<CreateCommissionPlanInput> {}
+export interface UpdateCommissionPlanInput extends Partial<CreateCommissionPlanInput> { }
 
 export interface CommissionAdjustmentDto {
   id: string;
@@ -1029,7 +992,7 @@ export interface CreateCommissionAdjustmentInput {
   note?: string | null;
 }
 
-export interface UpdateCommissionAdjustmentInput extends Partial<CreateCommissionAdjustmentInput> {}
+export interface UpdateCommissionAdjustmentInput extends Partial<CreateCommissionAdjustmentInput> { }
 
 export interface CommissionAchievementRowDto {
   id: string;

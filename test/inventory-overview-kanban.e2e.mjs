@@ -71,7 +71,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -88,7 +87,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // 2. Lookups
   let baseUom;
   let warehouse;
   let internalLoc;
@@ -127,7 +125,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     });
     assert.ok(customerLoc, 'Customer location found');
 
-    // Create a secondary internal location for transfer destination
     internalLoc2 = await prisma.stockLocation.create({
       data: {
         tenantId: user.tenantId,
@@ -140,7 +137,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     });
     ctx.locations.push(internalLoc2.id);
 
-    // Create a product
     testProduct = await prisma.product.create({
       data: {
         tenantId: user.tenantId,
@@ -156,7 +152,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     ctx.products.push(testProduct.id);
   });
 
-  // 3. Initial Overview Structure Test
   await t.test('GET /inventory/overview returns operationCards array with expected card metadata', async () => {
     // One warehouse's cards: the overview shows 60 cards at most, and the shared test database has far more operation types
     const res = await api('GET', `/inventory/overview?warehouseId=${warehouse.id}`, { token });
@@ -190,7 +185,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     assert.equal(adjCard.actionLabel, 'To Process');
   });
 
-  // 4. Create Open Operations with specific states
   let draftReceiptId;
   let lateReceiptId;
   let readyDeliveryId;
@@ -200,7 +194,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-    // 1. Waiting Receipt (DRAFT, scheduled tomorrow)
     const r1 = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -221,7 +214,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     draftReceiptId = r1.data.id;
     ctx.operations.push(draftReceiptId);
 
-    // 2. Late Receipt (DRAFT, scheduled yesterday)
     const r2 = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -242,7 +234,7 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     lateReceiptId = r2.data.id;
     ctx.operations.push(lateReceiptId);
 
-    // 3. Ready Delivery (READY status via status update)
+    // Ready Delivery (READY status via status update)
     const r3 = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -268,7 +260,7 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
       data: { status: 'READY' },
     });
 
-    // 4. Backorder Transfer (simulate backorder by setting backorderOfId)
+    // Backorder Transfer (simulate backorder by setting backorderOfId)
     const r4 = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -288,14 +280,12 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     backorderTransferId = r4.data.id;
     ctx.operations.push(backorderTransferId);
 
-    // Update backorderOfId via prisma directly to link backorder
     await prisma.stockOperation.update({
       where: { id: backorderTransferId },
       data: { backorderOfId: draftReceiptId },
     });
   });
 
-  // 5. Verify Overview Counts Reflect Operations
   await t.test('GET /inventory/overview metrics accurately aggregate Waiting, Late, Ready, Backorders', async () => {
     // One warehouse's cards: the overview shows 60 cards at most, and the shared test database has far more operation types
     const res = await api('GET', `/inventory/overview?warehouseId=${warehouse.id}`, { token });
@@ -336,7 +326,6 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     assert.ok(transferCard.backordersCount >= 1, `backordersCount >= 1 (actual: ${transferCard.backordersCount})`);
   });
 
-  // 6. Verify Operations List Filtering (warehouseId, late, backorders)
   await t.test('GET /inventory/operations supports query filtering for late, backorders, and warehouseId', async () => {
     // 1. Late filter
     // Every page: earlier runs leave their own late receipts open, so the one made here may not be on page 1
@@ -350,13 +339,11 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
     assert.ok(lateIds.includes(lateReceiptId), 'Late query includes lateReceiptId');
     assert.ok(!lateIds.includes(draftReceiptId), 'Late query does not include future draftReceiptId');
 
-    // 2. Backorders filter
     const boRes = await api('GET', `/inventory/operations?backorders=true&type=INTERNAL_TRANSFER`, { token });
     ok(boRes, 'Fetch backordered transfers');
     const boIds = boRes.data.items.map((o) => o.id);
     assert.ok(boIds.includes(backorderTransferId), 'Backorders query includes backorderTransferId');
 
-    // 3. Warehouse filter
     const whRes = await api('GET', `/inventory/operations?warehouseId=${warehouse.id}`, { token });
     ok(whRes, 'Fetch operations by warehouse');
     assert.ok(whRes.data.items.length >= 3, 'Warehouse query returns operations for this warehouse');

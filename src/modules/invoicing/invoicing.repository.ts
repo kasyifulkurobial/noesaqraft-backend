@@ -1,4 +1,4 @@
-import { jakartaDay } from '../../common/date-range';
+import { endOfLocalDay, jakartaDay, startOfLocalDay } from '../../common/date-range';
 import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { Injectable } from '@nestjs/common';
@@ -7,17 +7,21 @@ import type {
   AllocationDto,
   InvoiceDetailDto,
   InvoiceListItemDto,
+  InvoiceListTotals,
   InvoiceRef,
   JournalEntryDto,
   PaginatedResult,
   PaymentDetailDto,
   PaymentListItemDto,
+  PaymentState,
+  VendorDocumentsSummaryDto,
+  VendorListItemDto,
   WithholdingCertificateDto,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { readDistribution } from '../../core/analytics/analytic-distribution';
 import { taxedDocumentDto, taxedLineDto } from '../../core/taxes/tax-amounts';
-import { QueryInvoicesDto, QueryPaymentsDto } from './dto/invoicing.dto';
+import { QueryInvoicesDto, QueryPaymentsDto, QueryVendorsDto } from './dto/invoicing.dto';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -60,6 +64,8 @@ const detailInclude = {
   creditNotes: { select: invoiceRefSelect, orderBy: { createdAt: 'asc' } },
   createdBy: { select: { fullName: true } },
   cashRounding: { select: { name: true } },
+  partnerBankAccount: { select: { bankName: true, accountNumber: true, accountHolder: true } },
+  fiscalPosition: { select: { name: true } },
   lines: {
     orderBy: { sequence: 'asc' },
     include: { downPaymentInvoice: { select: { documentNumber: true } } },
@@ -70,13 +76,28 @@ const detailInclude = {
   withholdingCertificates: { orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.InvoiceInclude;
 
-const paymentListInclude = {
+export const paymentListInclude = {
   partner: { select: { name: true } },
-  journal: { select: { code: true, name: true } },
+  journal: { select: { code: true, name: true, type: true } },
+  batch: { select: { name: true } },
   allocations: { select: { amount: true, status: true } },
   refunds: { select: { amount: true, status: true } },
   refundOf: { select: { paymentNumber: true } },
 } satisfies Prisma.PaymentInclude;
+
+/** Total without PPN and before PPh is withheld */
+const untaxedOf = (d: { totalAmount: Prisma.Decimal; taxTotal: Prisma.Decimal; withholdingTaxTotal: Prisma.Decimal }) => d.totalAmount.sub(d.taxTotal).add(d.withholdingTaxTotal);
+
+/** Posted documents that are not fully paid, by when they are due */
+function openDocuments(due: 'OPEN' | 'OVERDUE' | 'WEEK' | 'LATER'): Prisma.InvoiceWhereInput {
+  const today = jakartaDay();
+  const nextWeek = new Date(today.getTime() + 7 * 86_400_000);
+  const open: Prisma.InvoiceWhereInput = { status: 'POSTED', paymentState: { not: 'PAID' } };
+  if (due === 'OVERDUE') return { ...open, dueDate: { lt: today } };
+  if (due === 'WEEK') return { ...open, dueDate: { gte: today, lt: nextWeek } };
+  if (due === 'LATER') return { ...open, OR: [{ dueDate: null }, { dueDate: { gte: nextWeek } }] };
+  return open;
+}
 
 @Injectable()
 export class InvoicingRepository {
@@ -111,6 +132,14 @@ export class InvoicingRepository {
   async findDetail(db: Db, tenantId: string, companyId: string, id: string): Promise<InvoiceDetailDto | null> {
     const inv = await db.invoice.findFirst({ where: { id, tenantId, companyId }, include: detailInclude });
     if (!inv) return null;
+    const duplicates =
+      inv.status === 'DRAFT' && inv.documentType.startsWith('VENDOR') && !inv.reversedInvoiceId && inv.totalAmount.gt(0)
+        ? await db.invoice.findMany({
+            where: { tenantId, companyId, partnerId: inv.partnerId, documentType: inv.documentType, status: { not: 'CANCELLED' }, id: { not: id }, totalAmount: inv.totalAmount, invoiceDate: inv.invoiceDate },
+            select: invoiceRefSelect,
+            take: 5,
+          })
+        : [];
     return {
       ...this.toListDto(inv as unknown as Prisma.InvoiceGetPayload<{ include: typeof listInclude }>),
       partnerAddressSnapshot: inv.partnerAddressSnapshot,
@@ -132,6 +161,16 @@ export class InvoicingRepository {
       reversedInvoice: inv.reversedInvoice ? toRef(inv.reversedInvoice) : null,
       creditNotes: inv.creditNotes.map(toRef),
       notes: inv.notes,
+      partnerBankAccountId: inv.partnerBankAccountId,
+      partnerBankAccountLabel: bankAccountLabel(inv.partnerBankAccount),
+      preferredMethod: inv.preferredMethod,
+      fiscalPositionId: inv.fiscalPositionId,
+      fiscalPositionName: inv.fiscalPosition?.name ?? null,
+      incoterm: inv.incoterm,
+      incotermLocation: inv.incotermLocation,
+      autoPostUntil: inv.autoPostUntil?.toISOString() ?? null,
+      autoPostError: inv.autoPostError,
+      possibleDuplicates: duplicates.map(toRef),
       version: inv.version,
       cashRoundingId: inv.cashRoundingId,
       cashRoundingName: inv.cashRounding?.name ?? null,
@@ -176,13 +215,15 @@ export class InvoicingRepository {
     };
   }
 
-  async findMany(tenantId: string, companyId: string, q: QueryInvoicesDto): Promise<PaginatedResult<InvoiceListItemDto>> {
+  async findMany(tenantId: string, companyId: string, q: QueryInvoicesDto): Promise<PaginatedResult<InvoiceListItemDto> & { totals: InvoiceListTotals }> {
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
     const groupTypes = {
       customer: ['CUSTOMER_INVOICE'],
       vendor: ['VENDOR_BILL'],
       credit: ['CUSTOMER_CREDIT_NOTE', 'VENDOR_CREDIT_NOTE'],
+      'customer-credit': ['CUSTOMER_CREDIT_NOTE'],
+      'vendor-credit': ['VENDOR_CREDIT_NOTE'],
     } as const;
     const where: Prisma.InvoiceWhereInput = {
       tenantId,
@@ -195,6 +236,10 @@ export class InvoicingRepository {
       ...(q.salesOrderId ? { salesOrderId: q.salesOrderId } : {}),
       ...(q.purchaseOrderId ? { purchaseOrderId: q.purchaseOrderId } : {}),
       ...(q.originInvoiceId ? { reversedInvoiceId: q.originInvoiceId } : {}),
+      ...(q.reviewed ? { reviewed: q.reviewed === 'true', status: 'POSTED' } : {}),
+      ...(q.blocked ? { paymentBlocked: q.blocked === 'true', status: 'POSTED' } : {}),
+      ...(q.dateFrom || q.dateTo ? { invoiceDate: { ...(q.dateFrom ? { gte: startOfLocalDay(q.dateFrom) } : {}), ...(q.dateTo ? { lte: endOfLocalDay(q.dateTo) } : {}) } } : {}),
+      ...(q.due ? { AND: [openDocuments(q.due)] } : {}),
       ...(q.search
         ? {
             OR: [
@@ -207,8 +252,10 @@ export class InvoicingRepository {
           }
         : {}),
     };
-    const [total, rows] = await Promise.all([
-      this.prisma.invoice.count({ where }),
+    const [all, unpaid, rows] = await Promise.all([
+      this.prisma.invoice.aggregate({ where, _count: true, _sum: { totalAmount: true, taxTotal: true, withholdingTaxTotal: true } }),
+      // Only posted documents are due (a filter on another status leaves none)
+      this.prisma.invoice.aggregate({ where: { AND: [where, { status: 'POSTED' }] }, _sum: { totalAmount: true, amountPaid: true } }),
       this.prisma.invoice.findMany({
         where,
         include: listInclude,
@@ -217,7 +264,30 @@ export class InvoicingRepository {
         take: limit,
       }),
     ]);
-    return { items: rows.map((r) => this.toListDto(r)), total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+    const total = all._count;
+    const zero = new Prisma.Decimal(0);
+    const totals = {
+      untaxedAmount: untaxedOf({ totalAmount: all._sum.totalAmount ?? zero, taxTotal: all._sum.taxTotal ?? zero, withholdingTaxTotal: all._sum.withholdingTaxTotal ?? zero }).toFixed(2),
+      taxAmount: (all._sum.taxTotal ?? zero).sub(all._sum.withholdingTaxTotal ?? zero).toFixed(2),
+      totalAmount: (all._sum.totalAmount ?? zero).toFixed(2),
+      amountDue: (unpaid._sum.totalAmount ?? zero).sub(unpaid._sum.amountPaid ?? zero).toFixed(2),
+    };
+    return { items: rows.map((r) => this.toListDto(r)), total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)), totals };
+  }
+
+  async vendorSummary(tenantId: string, companyId: string, documentType: 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE'): Promise<VendorDocumentsSummaryDto> {
+    const bucket = async (where: Prisma.InvoiceWhereInput) => {
+      const r = await this.prisma.invoice.aggregate({ where: { tenantId, companyId, documentType, AND: [where] }, _count: true, _sum: { totalAmount: true, amountPaid: true } });
+      return { count: r._count, amount: (r._sum.totalAmount ?? new Prisma.Decimal(0)).sub(r._sum.amountPaid ?? 0).toFixed(2) };
+    };
+    const [overdue, dueThisWeek, dueLater, drafts, toReview] = await Promise.all([
+      bucket(openDocuments('OVERDUE')),
+      bucket(openDocuments('WEEK')),
+      bucket(openDocuments('LATER')),
+      bucket({ status: 'DRAFT' }),
+      bucket({ status: 'POSTED', reviewed: false }),
+    ]);
+    return { overdue, dueThisWeek, dueLater, drafts, toReview };
   }
 
   async findPayment(db: Db, tenantId: string, companyId: string, id: string): Promise<PaymentDetailDto | null> {
@@ -226,14 +296,31 @@ export class InvoicingRepository {
       include: {
         ...paymentListInclude,
         createdBy: { select: { fullName: true } },
+        partnerBankAccount: { select: { bankName: true, accountNumber: true, accountHolder: true } },
         allocations: { include: allocationInclude, orderBy: { createdAt: 'asc' } },
         entries: { include: entryInclude, orderBy: { postedAt: 'asc' } },
       },
     });
     if (!p) return null;
+    const paid = await this.paidPaymentIds(db, tenantId, [p.id]);
+    const twins =
+      p.status === 'CANCELLED'
+        ? []
+        : await db.payment.findMany({
+            where: { companyId, partnerId: p.partnerId, direction: p.direction, amount: p.amount, paymentDate: p.paymentDate, status: { not: 'CANCELLED' }, id: { not: id } },
+            select: { id: true, paymentNumber: true },
+            take: 5,
+          });
+    const draft = p.status === 'DRAFT' ? (p.draftRequest as unknown as PaymentDetailDto['draft']) : null;
+    const planned = draft?.allocations ?? [];
+    const plannedDocs = planned.length ? await db.invoice.findMany({ where: { tenantId, companyId, id: { in: planned.map((a) => a.invoiceId) } }, select: { id: true, documentNumber: true } }) : [];
     return {
-      ...toPaymentListDto(p),
-      journalId: p.journalId,
+      ...toPaymentListDto(p, paid),
+      partnerBankAccountId: p.partnerBankAccountId,
+      partnerBankAccountLabel: bankAccountLabel(p.partnerBankAccount),
+      draft,
+      draftDocuments: planned.map((a) => ({ id: a.invoiceId, documentNumber: plannedDocs.find((d) => d.id === a.invoiceId)?.documentNumber ?? null, amount: Number(a.amount).toFixed(2) })),
+      possibleDuplicates: twins.map((t) => ({ id: t.id, paymentNumber: t.paymentNumber ?? DRAFT_NUMBER })),
       journalName: p.journal.name,
       version: p.version,
       cancelledAt: p.cancelledAt?.toISOString() ?? null,
@@ -252,6 +339,14 @@ export class InvoicingRepository {
       companyId,
       ...(q.direction ? { direction: q.direction } : {}),
       ...(q.status ? { status: q.status } : {}),
+      ...(q.partnerType ? { partnerType: q.partnerType } : {}),
+      ...(q.journalId ? { journalId: q.journalId } : {}),
+      ...(q.methodLine ? { methodLine: q.methodLine } : {}),
+      ...(q.batchId ? { batchId: q.batchId } : {}),
+      AND: [
+        ...(q.state ? [paymentStateWhere(q.state, await this.hasAccounting(this.prisma, tenantId))] : []),
+        ...(q.batchable === 'true' ? [{ status: 'POSTED' as const, batchId: null, sentAt: null, journal: { type: 'BANK' as const } }] : []),
+      ],
       ...(q.partnerId ? { partnerId: q.partnerId } : {}),
       ...(q.invoiceId ? { allocations: { some: { invoiceId: q.invoiceId } } } : {}),
       ...(q.unallocated === 'true' ? { status: 'POSTED' as const, id: { in: (await this.unallocatedPayments(this.prisma, tenantId, companyId, {})).map((r) => r.id) } } : {}),
@@ -263,7 +358,8 @@ export class InvoicingRepository {
       this.prisma.payment.count({ where }),
       this.prisma.payment.findMany({ where, include: paymentListInclude, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], skip: (page - 1) * limit, take: limit }),
     ]);
-    return { items: rows.map(toPaymentListDto), total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+    const paid = await this.paidPaymentIds(this.prisma, tenantId, rows.map((r) => r.id));
+    return { items: rows.map((r) => toPaymentListDto(r, paid)), total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
   }
 
   /**
@@ -301,7 +397,86 @@ export class InvoicingRepository {
 
   async recentPayments(tenantId: string, companyId: string, take: number): Promise<PaymentListItemDto[]> {
     const rows = await this.prisma.payment.findMany({ where: { tenantId, companyId }, include: paymentListInclude, orderBy: { createdAt: 'desc' }, take });
-    return rows.map(toPaymentListDto);
+    const paid = await this.paidPaymentIds(this.prisma, tenantId, rows.map((r) => r.id));
+    return rows.map((r) => toPaymentListDto(r, paid));
+  }
+
+  /** Without the Accounting app there is no bank reconciliation to confirm a payment */
+  async hasAccounting(db: Db, tenantId: string): Promise<boolean> {
+    const inst = await db.moduleInstallation.findUnique({ where: { tenantId_moduleId: { tenantId, moduleId: 'accounting' } }, select: { status: true } });
+    return inst?.status === 'INSTALLED';
+  }
+
+  /** Which of these payments the money has left (or reached) the bank for */
+  async paidPaymentIds(db: Db, tenantId: string, ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const rows = await db.payment.findMany({ where: { id: { in: ids }, AND: [paymentStateWhere('PAID', await this.hasAccounting(db, tenantId))] }, select: { id: true } });
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** The vendors of the company with what is still owed to each: open bills minus open refunds */
+  async vendors(tenantId: string, companyId: string, q: QueryVendorsDto): Promise<PaginatedResult<VendorListItemDto> & { totals: { amountDue: string; overdueAmount: string } }> {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 20;
+    const pattern = q.search?.trim() ? `%${q.search.trim().replace(/[\\%_]/g, '\\$&')}%` : null;
+    const today = utcTimestamp(jakartaDay());
+    const order = { name: Prisma.sql`name ASC`, amountDue: Prisma.sql`due DESC, name ASC`, overdueAmount: Prisma.sql`overdue DESC, due DESC, name ASC` }[q.sortBy ?? 'overdueAmount'];
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; openBills: number; due: Prisma.Decimal; overdue: Prisma.Decimal; nextDue: Date | null; total: number; allDue: Prisma.Decimal; allOverdue: Prisma.Decimal }>>`
+      WITH open AS (
+        SELECT "partnerId",
+          COUNT(*) FILTER (WHERE "documentType" = 'VENDOR_BILL')::int AS bills,
+          SUM(CASE WHEN "documentType" = 'VENDOR_BILL' THEN "totalAmount" - "amountPaid" ELSE "amountPaid" - "totalAmount" END) AS due,
+          COALESCE(SUM("totalAmount" - "amountPaid") FILTER (WHERE "documentType" = 'VENDOR_BILL' AND "dueDate" < ${today}), 0) AS overdue,
+          MIN("dueDate") FILTER (WHERE "documentType" = 'VENDOR_BILL') AS next_due
+        FROM mod_invoicing_invoices
+        WHERE "tenantId" = ${tenantId} AND "companyId" = ${companyId} AND status = 'POSTED' AND "paymentState" <> 'PAID' AND "documentType" IN ('VENDOR_BILL', 'VENDOR_CREDIT_NOTE')
+        GROUP BY "partnerId"
+      ), vendors AS (
+        SELECT c.id, c.name, COALESCE(o.bills, 0) AS "openBills", COALESCE(o.due, 0) AS due, COALESCE(o.overdue, 0) AS overdue, o.next_due AS "nextDue"
+        FROM mod_contacts c LEFT JOIN open o ON o."partnerId" = c.id
+        WHERE c."tenantId" = ${tenantId} AND c."companyId" = ${companyId} AND c."isVendor" AND c."isActive" = ${q.archived !== 'true'}
+          ${pattern ? Prisma.sql`AND (c.name ILIKE ${pattern} OR c.email ILIKE ${pattern} OR c.phone ILIKE ${pattern} OR c."internalReference" ILIKE ${pattern} OR c."taxIdNumber" ILIKE ${pattern})` : Prisma.empty}
+      )
+      SELECT *, COUNT(*) OVER ()::int AS total, SUM(due) OVER () AS "allDue", SUM(overdue) OVER () AS "allOverdue"
+      FROM vendors
+      WHERE ${q.balance === 'OVERDUE' ? Prisma.sql`overdue > 0` : q.balance === 'DUE' ? Prisma.sql`due > 0` : Prisma.sql`TRUE`}
+      ORDER BY ${order}, id
+      LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+    const contacts = await this.prisma.contact.findMany({
+      where: { id: { in: rows.map((r) => r.id) } },
+      include: { addresses: { orderBy: { isPrimary: 'desc' }, take: 1 }, tags: { select: { tag: { select: { id: true, name: true, colorHex: true } } } }, vendorPaymentTerm: { select: { name: true } } },
+    });
+    const byId = new Map(contacts.map((c) => [c.id, c]));
+    const total = rows[0]?.total ?? 0;
+    return {
+      items: rows.flatMap((r) => {
+        const c = byId.get(r.id);
+        if (!c) return [];
+        return {
+          id: c.id,
+          name: c.name,
+          type: c.type,
+          isActive: c.isActive,
+          internalReference: c.internalReference,
+          email: c.email,
+          phone: c.phone ?? c.mobile,
+          city: c.addresses[0]?.city || null,
+          taxIdNumber: c.taxIdNumber,
+          isPkp: c.isPkp,
+          paymentTermName: c.vendorPaymentTerm?.name ?? null,
+          tags: c.tags.map((t) => t.tag),
+          openBills: r.openBills,
+          amountDue: new Prisma.Decimal(r.due).toFixed(2),
+          overdueAmount: new Prisma.Decimal(r.overdue).toFixed(2),
+          nextDueDate: r.nextDue?.toISOString() ?? null,
+        };
+      }),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      totals: { amountDue: new Prisma.Decimal(rows[0]?.allDue ?? 0).toFixed(2), overdueAmount: new Prisma.Decimal(rows[0]?.allOverdue ?? 0).toFixed(2) },
+    };
   }
 
   toListDto(inv: Prisma.InvoiceGetPayload<{ include: typeof listInclude }>): InvoiceListItemDto {
@@ -321,13 +496,24 @@ export class InvoicingRepository {
       invoiceDate: inv.invoiceDate.toISOString(),
       dueDate: inv.dueDate?.toISOString() ?? null,
       currencyCode: inv.currencyCode,
+      untaxedAmount: untaxedOf(inv).toFixed(2),
+      taxAmount: inv.taxTotal.sub(inv.withholdingTaxTotal).toFixed(2),
       totalAmount: inv.totalAmount.toFixed(2),
       amountPaid: inv.amountPaid.toFixed(2),
       amountDue: inv.status === 'POSTED' ? inv.totalAmount.sub(inv.amountPaid).toFixed(2) : '0.00',
       originDocumentNumber: inv.salesOrder?.documentNumber ?? inv.purchaseOrder?.documentNumber ?? inv.reversedInvoice?.documentNumber ?? null,
+      accountingDate: inv.accountingDate?.toISOString() ?? null,
+      reviewed: inv.reviewed,
+      paymentBlocked: inv.paymentBlocked,
+      autoPost: inv.autoPost as InvoiceListItemDto['autoPost'],
       createdAt: inv.createdAt.toISOString(),
     };
   }
+}
+
+/** Enough to recognise the account; the whole number is for users with contacts.financial */
+function bankAccountLabel(a: { bankName: string; accountNumber: string; accountHolder: string } | null): string | null {
+  return a ? `${a.bankName} ••••${a.accountNumber.replace(/\s/g, '').slice(-4)} (${a.accountHolder})` : null;
 }
 
 export function toRef(r: Prisma.InvoiceGetPayload<{ select: typeof invoiceRefSelect }>): InvoiceRef {
@@ -371,15 +557,37 @@ export function toEntryDto(e: Prisma.JournalEntryGetPayload<{ include: typeof en
   };
 }
 
-function toPaymentListDto(p: Prisma.PaymentGetPayload<{ include: typeof paymentListInclude }>): PaymentListItemDto {
+const DRAFT_NUMBER = 'Draft';
+
+/**
+ * The state of a payment as a filter, the one definition the lists and the documents share. PAID: cash, or matched with a bank
+ * statement line, or (without the Accounting app) everything it paid is settled. A confirmed payment that is not PAID is IN_PROCESS.
+ */
+export function paymentStateWhere(state: PaymentState, accounting: boolean): Prisma.PaymentWhereInput {
+  if (state === 'DRAFT') return { status: 'DRAFT' };
+  if (state === 'CANCELLED') return { status: 'CANCELLED', rejected: false };
+  if (state === 'REJECTED') return { status: 'CANCELLED', rejected: true };
+  const paid: Prisma.PaymentWhereInput = {
+    OR: [
+      { journal: { type: 'CASH' } },
+      { entries: { some: { lines: { some: { bankMatches: { some: { status: 'ACTIVE' } } } } } } },
+      ...(accounting ? [] : [{ allocations: { some: { status: 'ACTIVE' as const }, every: { OR: [{ status: { not: 'ACTIVE' as const } }, { invoice: { paymentState: 'PAID' as const } }] } } }]),
+    ],
+  };
+  return { status: 'POSTED', ...(state === 'PAID' ? paid : { NOT: paid }) };
+}
+
+export function toPaymentListDto(p: Prisma.PaymentGetPayload<{ include: typeof paymentListInclude }>, paid: Set<string>): PaymentListItemDto {
   return {
     id: p.id,
-    paymentNumber: p.paymentNumber,
+    paymentNumber: p.paymentNumber ?? DRAFT_NUMBER,
     direction: p.direction,
     partnerType: p.partnerType as 'CUSTOMER' | 'VENDOR',
     partnerId: p.partnerId,
     partnerName: p.partner.name,
+    journalId: p.journalId,
     journalCode: p.journal.code,
+    journalType: p.journal.type,
     method: p.method as PaymentListItemDto['method'],
     methodLine: p.methodLine,
     paymentDate: p.paymentDate.toISOString(),
@@ -390,6 +598,10 @@ function toPaymentListDto(p: Prisma.PaymentGetPayload<{ include: typeof paymentL
     refundOfNumber: p.refundOf?.paymentNumber ?? null,
     reference: p.reference,
     status: p.status,
+    state: p.status === 'DRAFT' ? 'DRAFT' : p.status === 'CANCELLED' ? (p.rejected ? 'REJECTED' : 'CANCELLED') : paid.has(p.id) ? 'PAID' : 'IN_PROCESS',
+    sentAt: p.sentAt?.toISOString() ?? null,
+    batchId: p.batchId,
+    batchName: p.batch?.name ?? null,
     createdAt: p.createdAt.toISOString(),
   };
 }

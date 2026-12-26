@@ -1,4 +1,4 @@
-// Phase 18.1a — payment terms schedule calculator unit tests
+// Payment terms schedule calculator unit tests
 //   node --test test/payment-terms.unit.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

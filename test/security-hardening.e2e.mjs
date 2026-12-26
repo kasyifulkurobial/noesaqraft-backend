@@ -204,7 +204,6 @@ test('Security hardening E2E', async (t) => {
     const summary = (await call('GET', '/activities/summary?myOnly=false', { cookie: ctx.staff.cookie })).data;
     assert.equal(Object.keys(summary.byDocumentType).includes('JOURNAL_ENTRY'), false, 'the summary leaves out foreign types');
 
-    // activity types are configuration
     assert.equal((await call('POST', '/activities/types', { cookie: ctx.staff.cookie, body: { name: `Hack ${TAG}` } })).status, 403);
     const ok = await call('POST', '/activities/types', { cookie: admin.cookie, body: { name: `Type ${TAG}` } });
     assert.equal(ok.status, 201, 'a manager creates a type');

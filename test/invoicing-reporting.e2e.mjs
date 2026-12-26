@@ -101,6 +101,37 @@ test('invoicing reports', async (t) => {
       assert.equal(xlsxRes.status, 200);
       const xlsxBytes = Buffer.from(await xlsxRes.arrayBuffer());
       assert.equal(xlsxBytes.readUInt32LE(0), 0x04034b50);
+
+      // Profit & Loss, Cash Flow, Trial Balance, General Ledger & Partner Ledger Odoo 19 parity + PDF/XLSX exports
+      const pl = await get(`/accounting/reports/profit-loss?dateFrom=2026-01-01&dateTo=2030-12-31&compareFrom=2020-01-01&compareTo=2020-12-31&journalIds=${salesJournal.id}`);
+      assert.ok(Array.isArray(pl.accounts) && pl.summary, 'P&L returns accounts and margin summary');
+      assert.equal(pl.compareFrom, '2020-01-01');
+
+      const tb = await get(`/accounting/reports/trial-balance?dateFrom=2026-01-01&dateTo=2030-12-31&compareFrom=2020-01-01&compareTo=2020-12-31&journalIds=${salesJournal.id}`);
+      assert.equal(tb.isBalanced, true);
+      assert.ok(tb.rows.every((r) => typeof r.initialBalance === 'string' && typeof r.endBalance === 'string'));
+
+      const plg = await get(`/accounting/reports/partner-ledger?dateFrom=2026-01-01&dateTo=2030-12-31&partnerIds=${customer.id}&unreconciled=true`);
+      assert.ok(Array.isArray(plg.partners));
+
+      for (const ep of [
+        '/accounting/reports/profit-loss/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&variant=us',
+        '/accounting/reports/profit-loss/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31&variant=standard',
+        '/accounting/reports/cash-flow/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/cash-flow/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/trial-balance/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/trial-balance/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/general-ledger/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&unfoldAll=true',
+        '/accounting/reports/general-ledger/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/partner-ledger/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&unfoldAll=true',
+        '/accounting/reports/partner-ledger/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
+      ]) {
+        const expRes = await fetch(`${API}${ep}`, { headers: { Authorization: `Bearer ${admin}` } });
+        assert.equal(expRes.status, 200, ep);
+        const bytes = Buffer.from(await expRes.arrayBuffer());
+        if (ep.includes('format=pdf')) assert.equal(bytes.subarray(0, 7).toString('ascii'), '%PDF-1.', ep);
+        else assert.equal(bytes.readUInt32LE(0), 0x04034b50, ep);
+      }
     } finally {
       await A('DELETE', `/invoicing/invoices/${draft.id}`);
     }

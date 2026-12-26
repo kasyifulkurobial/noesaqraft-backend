@@ -237,7 +237,6 @@ test('Nusa ERP — Inventory audit: input limits, landed cost race, return lot',
       fx.warehouses.push(w.data.id);
       extra.push(w.data);
     }
-    // warehouses
     const all = await api('GET', '/inventory/warehouses', A);
     assert.ok(Array.isArray(all.data), 'without page or limit: the plain array');
     const p1 = await api('GET', `/inventory/warehouses?search=${encodeURIComponent(`IL pg`)}&page=1&limit=2`, A);
@@ -256,7 +255,6 @@ test('Nusa ERP — Inventory audit: input limits, landed cost race, return lot',
     const virt = await api('GET', '/inventory/locations?system=true&page=1&limit=50', A);
     assert.ok(virt.data.items.length >= 1 && virt.data.items.every((l) => l.isSystem));
     assert.ok(Array.isArray((await api('GET', `/inventory/locations?warehouseId=${extra[0].id}`, A)).data), 'plain locations call is an array');
-    // operation types
     const types = await api('GET', `/inventory/operation-types?warehouseId=${extra[0].id}&page=1&limit=2`, A);
     ok(types, 'operation types page');
     assert.ok(types.data.total >= 3 && types.data.items.length === 2);

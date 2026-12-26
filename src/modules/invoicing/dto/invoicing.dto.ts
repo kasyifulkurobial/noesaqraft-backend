@@ -2,6 +2,7 @@ import {
   IsObject,
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -20,6 +21,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { INCOTERMS, type AutoPostMode, type PaymentState } from '@nusa-erp/core-manifest';
 import { ToNumber } from '../../../common/to-number';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
@@ -61,12 +63,12 @@ export class InvoiceLineDto {
   @Max(100, { message: 'Discount can be at most 100%' })
   discountPercent?: number;
 
-  /** PPN code of the line (Phase 17.2); null or absent = no tax */
+  /** PPN code of the line; null or absent = no tax */
   @IsOptional()
   @IsUUID('all', { message: 'Invalid tax code' })
   taxCodeId?: string | null;
 
-  /** PPh Withholding code of the line (Phase 18.4a); null or absent = no withholding */
+  /** PPh Withholding code of the line; null or absent = no withholding */
   @IsOptional()
   @IsUUID('all', { message: 'Invalid withholding tax code' })
   withholdingTaxCodeId?: string | null;
@@ -76,15 +78,57 @@ export class InvoiceLineDto {
   @IsBoolean({ message: 'reverseDownPayment must be true or false' })
   reverseDownPayment?: boolean;
 
-  /** Analytic distribution { analyticAccountId: percent } (Phase 18.8); null clears it */
+  /** Analytic distribution { analyticAccountId: percent }; null clears it */
   @IsOptional()
   @IsObject({ message: 'Invalid analytic distribution' })
   analyticDistribution?: Record<string, number> | null;
 }
 
-export class CreateInvoiceDto {
-  @IsIn(['CUSTOMER_INVOICE', 'VENDOR_BILL'], { message: 'Invalid document type' })
-  documentType: 'CUSTOMER_INVOICE' | 'VENDOR_BILL';
+/** Fields of bills and vendor refunds; ignored on customer documents */
+export class VendorDocumentDto {
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid accounting date format' })
+  accountingDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  paymentReference?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid bank account' })
+  partnerBankAccountId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  preferredMethod?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid fiscal position' })
+  fiscalPositionId?: string | null;
+
+  @IsOptional()
+  @IsIn(INCOTERMS.map((i) => i.code), { message: 'Invalid incoterm' })
+  incoterm?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  incotermLocation?: string | null;
+
+  @IsOptional()
+  @IsIn(['no', 'at_date', 'monthly', 'quarterly', 'yearly'], { message: 'Invalid auto-post choice' })
+  autoPost?: AutoPostMode;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid auto-post end date format' })
+  autoPostUntil?: string | null;
+}
+
+export class CreateInvoiceDto extends VendorDocumentDto {
+  @IsIn(['CUSTOMER_INVOICE', 'VENDOR_BILL', 'VENDOR_CREDIT_NOTE'], { message: 'Invalid document type' })
+  documentType: 'CUSTOMER_INVOICE' | 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE';
 
   @IsUUID('all', { message: 'A partner is required' })
   partnerId: string;
@@ -123,7 +167,7 @@ export class CreateInvoiceDto {
   lines: InvoiceLineDto[];
 }
 
-export class UpdateInvoiceDto {
+export class UpdateInvoiceDto extends VendorDocumentDto {
   @ToNumber()
   @IsInt({ message: 'The document version is required' })
   version: number;
@@ -184,6 +228,9 @@ export class QueryAgedBalancesDto {
   asOf?: string;
 }
 
+const toBool = ({ value }: { value: unknown }) =>
+  value === undefined || value === '' ? undefined : value === true || value === 'true' ? true : value === false || value === 'false' ? false : value;
+
 export class QueryPartnerLedgerDto {
   @IsOptional()
   @IsIn(['CUSTOMER', 'VENDOR', 'ALL'], { message: 'side must be CUSTOMER, VENDOR or ALL' })
@@ -194,12 +241,67 @@ export class QueryPartnerLedgerDto {
   partnerId?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  partnerIds?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  journalIds?: string;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unreconciled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+
+  @IsOptional()
   @IsDateString({ strict: true }, { message: 'dateFrom must be a valid ISO date (YYYY-MM-DD)' })
   dateFrom?: string;
 
   @IsOptional()
   @IsDateString({ strict: true }, { message: 'dateTo must be a valid ISO date (YYYY-MM-DD)' })
   dateTo?: string;
+}
+
+export class QueryPartnerLedgerExportDto extends QueryPartnerLedgerDto {
+  @IsOptional()
+  @IsIn(['pdf', 'xlsx'])
+  format?: 'pdf' | 'xlsx';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unfoldAll?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  hideZero?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  unfolded?: string;
+}
+
+export class ReviewDto {
+  @IsBoolean({ message: 'reviewed must be true or false' })
+  reviewed: boolean;
+}
+
+export class PaymentBlockDto {
+  @IsBoolean({ message: 'blocked must be true or false' })
+  blocked: boolean;
 }
 
 /** Version check that clients may omit (the action is guarded by the document status anyway) */
@@ -336,6 +438,136 @@ export class RegisterPaymentDto {
   @Type(() => PaymentAllocationDto)
   @ArrayMaxSize(200)
   allocations?: PaymentAllocationDto[];
+
+  /** Outgoing bank payments: the partner's account the money goes to */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid bank account' })
+  partnerBankAccountId?: string;
+
+  /** Keep it as a draft; nothing is booked until it is confirmed */
+  @IsOptional()
+  @IsBoolean({ message: 'draft must be true or false' })
+  draft?: boolean;
+}
+
+export class UpdateDraftPaymentDto extends RegisterPaymentDto {
+  @ToNumber()
+  @IsInt({ message: 'The payment version is required' })
+  version: number;
+}
+
+export class MarkSentDto {
+  @IsBoolean({ message: 'sent must be true or false' })
+  sent: boolean;
+}
+
+export class CancelPaymentDto extends CancelDto {
+  /** The bank refused the payment */
+  @IsOptional()
+  @IsBoolean({ message: 'rejected must be true or false' })
+  rejected?: boolean;
+}
+
+export class BulkPaymentDto {
+  // Shorter than a payment key: the server adds the vendor or document to it
+  @IsString()
+  @Matches(/^[A-Za-z0-9-]{8,50}$/, { message: 'Invalid idempotency key' })
+  idempotencyKey: string;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Select at least one document to pay' })
+  @ArrayMaxSize(200, { message: 'At most 200 documents can be paid at once' })
+  @ArrayUnique()
+  @IsUUID('all', { each: true, message: 'Invalid document ID' })
+  invoiceIds: string[];
+
+  @IsUUID('all', { message: 'A payment journal is required' })
+  journalId: string;
+
+  @IsIn(['CASH', 'BANK_TRANSFER', 'OTHER'], { message: 'Invalid payment method' })
+  method: 'CASH' | 'BANK_TRANSFER' | 'OTHER';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  methodLine?: string;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid payment date format' })
+  paymentDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  reference?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  groupByPartner?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  createBatch?: boolean;
+}
+
+export class UpdateBatchPaymentDto {
+  @ToNumber()
+  @IsInt({ message: 'The batch version is required' })
+  version: number;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'A bank journal is required' })
+  journalId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  methodLine?: string;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid batch date format' })
+  date?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  name?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500, { message: 'A batch holds at most 500 payments' })
+  @ArrayUnique()
+  @IsUUID('all', { each: true, message: 'Invalid payment ID' })
+  paymentIds?: string[];
+}
+
+export class CreateBatchPaymentDto {
+  @IsIn(['INBOUND', 'OUTBOUND'], { message: 'Invalid batch type' })
+  direction: 'INBOUND' | 'OUTBOUND';
+
+  @IsUUID('all', { message: 'A bank journal is required' })
+  journalId: string;
+
+  @IsString()
+  @MinLength(1, { message: 'A payment method is required' })
+  @MaxLength(60)
+  methodLine: string;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid batch date format' })
+  date?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  name?: string;
+
+  @IsArray()
+  @ArrayMaxSize(500, { message: 'A batch holds at most 500 payments' })
+  @ArrayUnique()
+  @IsUUID('all', { each: true, message: 'Invalid payment ID' })
+  paymentIds: string[];
 }
 
 /** Give back the open credit of a payment: an outgoing payment to the customer, or an incoming one from the vendor */
@@ -423,8 +655,30 @@ export class QueryInvoicesDto {
   documentType?: (typeof DOCUMENT_TYPES)[number];
 
   @IsOptional()
-  @IsIn(['customer', 'vendor', 'credit'])
-  group?: 'customer' | 'vendor' | 'credit';
+  @IsIn(['customer', 'vendor', 'credit', 'customer-credit', 'vendor-credit'])
+  group?: 'customer' | 'vendor' | 'credit' | 'customer-credit' | 'vendor-credit';
+
+  /** Posted and not fully paid; OVERDUE / WEEK / LATER by due date (today to six days ahead is WEEK, no due date is LATER) */
+  @IsOptional()
+  @IsIn(['OPEN', 'OVERDUE', 'WEEK', 'LATER'])
+  due?: 'OPEN' | 'OVERDUE' | 'WEEK' | 'LATER';
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  reviewed?: 'true' | 'false';
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  blocked?: 'true' | 'false';
+
+  /** Invoice date, both days included */
+  @IsOptional()
+  @IsDateString({ strict: true }, { message: 'Invalid start date' })
+  dateFrom?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true }, { message: 'Invalid end date' })
+  dateTo?: string;
 
   @IsOptional()
   @IsIn(['DRAFT', 'POSTED', 'CANCELLED'])
@@ -480,8 +734,34 @@ export class QueryPaymentsDto {
   direction?: 'INBOUND' | 'OUTBOUND';
 
   @IsOptional()
-  @IsIn(['POSTED', 'CANCELLED'])
-  status?: 'POSTED' | 'CANCELLED';
+  @IsIn(['DRAFT', 'POSTED', 'CANCELLED'])
+  status?: 'DRAFT' | 'POSTED' | 'CANCELLED';
+
+  @IsOptional()
+  @IsIn(['DRAFT', 'IN_PROCESS', 'PAID', 'CANCELLED', 'REJECTED'])
+  state?: PaymentState;
+
+  @IsOptional()
+  @IsIn(['CUSTOMER', 'VENDOR'])
+  partnerType?: 'CUSTOMER' | 'VENDOR';
+
+  @IsOptional()
+  @IsUUID('all')
+  journalId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  methodLine?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  batchId?: string;
+
+  /** 'true': confirmed bank payments that are not sent yet and in no batch */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  batchable?: 'true' | 'false';
 
   @IsOptional()
   @IsUUID('all')
@@ -515,9 +795,67 @@ export class QueryPaymentsDto {
   limit?: number;
 }
 
-// -------------------------------------------------------------
-// e-FAKTUR CORETAX (Phase 17.3)
-// -------------------------------------------------------------
+export class QueryBatchPaymentsDto {
+  @IsOptional()
+  @IsIn(['INBOUND', 'OUTBOUND'])
+  direction?: 'INBOUND' | 'OUTBOUND';
+
+  /** OPEN: not reconciled yet */
+  @IsOptional()
+  @IsIn(['OPEN', 'NEW', 'SENT', 'RECONCILED'])
+  state?: 'OPEN' | 'NEW' | 'SENT' | 'RECONCILED';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
+
+export class QueryVendorsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  /** DUE: we owe them something; OVERDUE: part of it is late */
+  @IsOptional()
+  @IsIn(['DUE', 'OVERDUE'])
+  balance?: 'DUE' | 'OVERDUE';
+
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  archived?: 'true' | 'false';
+
+  @IsOptional()
+  @IsIn(['name', 'amountDue', 'overdueAmount'])
+  sortBy?: 'name' | 'amountDue' | 'overdueAmount';
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
 
 export class QueryEfakturDto {
   @IsOptional()
@@ -549,10 +887,6 @@ export class UpdateEfakturDto {
   @MaxLength(30)
   taxInvoiceNumber?: string | null;
 }
-
-// -------------------------------------------------------------
-// PPh WITHHOLDING & REGISTER BUKTI POTONG (Phase 18.4a)
-// -------------------------------------------------------------
 
 export class QueryWithholdingCertificatesDto {
   @IsOptional()

@@ -77,11 +77,7 @@ export class ProductVariantsService {
     private readonly audit: AuditService,
     private readonly products: ProductsService,
     private readonly hooks: PostingHooksService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // ATTRIBUTES
-  // -------------------------------------------------------------
+  ) { }
 
   async attributes(actor: ModuleActor): Promise<ProductAttributeDto[]> {
     await this.products.assertModuleActive(actor.tenantId);
@@ -339,10 +335,6 @@ export class ProductVariantsService {
     if (names.size !== values.length || codes.size !== values.length) throw new BadRequestException('Attribute value names and codes must be unique');
   }
 
-  // -------------------------------------------------------------
-  // TEMPLATES
-  // -------------------------------------------------------------
-
   async templates(actor: ModuleActor, search?: string): Promise<ProductTemplateListItemDto[]> {
     await this.products.assertModuleActive(actor.tenantId);
     const term = search?.trim();
@@ -356,7 +348,7 @@ export class ProductVariantsService {
       select: { id: true },
     });
     for (const c of candidates) {
-      await this.syncTemplateVariants(actor, c.id).catch(() => {});
+      await this.syncTemplateVariants(actor, c.id).catch(() => { });
     }
     const rows = await this.prisma.productTemplate.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId, ...(term ? { OR: [{ name: { contains: term, mode: 'insensitive' } }, { skuPrefix: { contains: term, mode: 'insensitive' } }] } : {}) },
@@ -772,7 +764,7 @@ export class ProductVariantsService {
       select: { id: true },
     });
     if (needsSync) {
-      await this.syncTemplateVariants(actor, templateId).catch(() => {});
+      await this.syncTemplateVariants(actor, templateId).catch(() => { });
     }
   }
 
@@ -927,7 +919,7 @@ export class ProductVariantsService {
         await tx.product.delete({ where: { id: productId } });
       });
     } catch {
-      await this.prisma.product.update({ where: { id: productId }, data: { isActive: false, updatedById: actor.userId } }).catch(() => {});
+      await this.prisma.product.update({ where: { id: productId }, data: { isActive: false, updatedById: actor.userId } }).catch(() => { });
     }
   }
 

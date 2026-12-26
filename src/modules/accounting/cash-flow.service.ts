@@ -10,9 +10,11 @@ import type {
   CashFlowSectionKey,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { ZERO } from '../invoicing/invoicing.constants';
 import { AccountingActor, addDays } from './accounts.service';
 import { utcTimestamp } from './accounting.constants';
+import { buildCashFlowPdf, buildCashFlowXlsx, type CashFlowExportOptions } from './balance-sheet-export';
 
 type Activity = 'OPERATING' | 'INVESTING' | 'FINANCING';
 
@@ -99,7 +101,33 @@ function lineKeyFor(account: AccountInfo, amount: Prisma.Decimal): CashFlowLineK
  */
 @Injectable()
 export class CashFlowService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly companyProfile: CompanyProfileService,
+  ) {}
+
+  private async reportMeta(actor: AccountingActor, toExclusive: Date, journalIds: string[]) {
+    const [company, draftManual] = await Promise.all([
+      this.prisma.company.findFirst({ where: { id: actor.companyId, tenantId: actor.tenantId }, select: { currency: true } }),
+      this.prisma.manualEntry.count({
+        where: {
+          companyId: actor.companyId,
+          status: 'DRAFT',
+          date: { lt: toExclusive },
+          ...(journalIds.length ? { journalId: { in: journalIds } } : {}),
+        },
+      }),
+    ]);
+    const currencyCode = company?.currency ?? 'IDR';
+    const currRow = await this.prisma.currency.findFirst({ where: { tenantId: actor.tenantId, code: currencyCode }, select: { symbol: true } });
+    const currencySymbol =
+      currRow?.symbol ??
+      new Intl.NumberFormat('en', { style: 'currency', currency: currencyCode, currencyDisplay: 'narrowSymbol' })
+        .formatToParts(1)
+        .find((p) => p.type === 'currency')?.value ??
+      currencyCode;
+    return { currencySymbol, unpostedEntriesCount: draftManual };
+  }
 
   async report(actor: AccountingActor, q: { dateFrom?: string; dateTo?: string; journalIds?: string[] }): Promise<CashFlowReportDto> {
     const now = new Date();
@@ -109,9 +137,12 @@ export class CashFlowService {
     const toExclusive = addDays(to, 1);
     const journalIds = q.journalIds ?? [];
 
-    const liquidity = await this.liquidityAccounts(actor, journalIds);
+    const [liquidity, meta] = await Promise.all([
+      this.liquidityAccounts(actor, journalIds),
+      this.reportMeta(actor, toExclusive, journalIds),
+    ]);
     const liquidityIds = new Set(liquidity.map((a) => a.id));
-    const empty = (): CashFlowReportDto => this.assemble(from, to, journalIds, liquidity, ZERO, new Map(), new Map(), ZERO, ZERO);
+    const empty = (): CashFlowReportDto => this.assemble(from, to, journalIds, liquidity, ZERO, new Map(), new Map(), ZERO, ZERO, meta);
     if (liquidityIds.size === 0) return empty();
 
     const ids = Array.from(liquidityIds);
@@ -218,7 +249,7 @@ export class CashFlowService {
     }
 
     const liabilities = await this.currentLiabilities(actor.companyId, toExclusive);
-    return this.assemble(from, to, journalIds, liquidity, opening, buckets, months, net, liabilities);
+    return this.assemble(from, to, journalIds, liquidity, opening, buckets, months, net, liabilities, meta);
   }
 
   /** Bank/cash accounts: the default account of the selected (or all bank and cash) journals, plus the system cash and bank roles. */
@@ -264,6 +295,7 @@ export class CashFlowService {
     monthly: Map<string, { inflow: Prisma.Decimal; outflow: Prisma.Decimal }>,
     net: Prisma.Decimal,
     currentLiabilities: Prisma.Decimal,
+    meta: { currencySymbol: string; unpostedEntriesCount: number },
   ): CashFlowReportDto {
     const sections: CashFlowSectionDto[] = LAYOUT.map((section) => {
       const lines: CashFlowLineDto[] = section.lines.map((line) => {
@@ -303,6 +335,44 @@ export class CashFlowService {
         currentLiabilities: currentLiabilities.toFixed(2),
         ratio: currentLiabilities.gt(0) ? closing.div(currentLiabilities).toFixed(2) : null,
       },
+      currencySymbol: meta.currencySymbol,
+      unpostedEntriesCount: meta.unpostedEntriesCount,
+    };
+  }
+
+  async exportReport(
+    actor: AccountingActor,
+    format: 'pdf' | 'xlsx',
+    q: { dateFrom?: string; dateTo?: string; journalIds?: string[] } & CashFlowExportOptions,
+  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
+    const jIds = q.journalIds ?? [];
+    const [dto, company, journals] = await Promise.all([
+      this.report(actor, { dateFrom: q.dateFrom, dateTo: q.dateTo, journalIds: jIds }),
+      this.companyProfile.documentHeader(actor.tenantId, actor.companyId),
+      jIds.length
+        ? this.prisma.financialJournal.findMany({
+            where: { companyId: actor.companyId, id: { in: jIds } },
+            select: { code: true },
+            orderBy: { code: 'asc' },
+          })
+        : Promise.resolve([]),
+    ]);
+    const exportOpts: CashFlowExportOptions = {
+      ...q,
+      journalLabel: journals.length ? journals.map((j) => j.code).join(', ') : 'All Bank & Cash Journals',
+    };
+    const baseName = `cash-flow-${dto.dateFrom}-${dto.dateTo}`;
+    if (format === 'xlsx') {
+      return {
+        buffer: buildCashFlowXlsx(dto, company, exportOpts),
+        filename: `${baseName}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      };
+    }
+    return {
+      buffer: await buildCashFlowPdf(dto, company, exportOpts),
+      filename: `${baseName}.pdf`,
+      contentType: 'application/pdf',
     };
   }
 

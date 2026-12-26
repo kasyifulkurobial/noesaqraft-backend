@@ -26,7 +26,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   let testVendorPriceId = '';
 
   t.after(async () => {
-    // Idempotent test cleanup
     try {
       if (testRfqId) {
         await prisma.purchaseOrderLine.deleteMany({ where: { purchaseOrderId: testRfqId } });
@@ -68,7 +67,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('2. Authenticate as Admin and Staff', async () => {
-    // Admin login
     const adminRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -85,7 +83,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
       'Content-Type': 'application/json',
     };
 
-    // Staff login
     const staffRes = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -100,7 +97,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
       'Content-Type': 'application/json',
     };
 
-    // Ensure purchase module is active for the tenant
     await prisma.moduleInstallation.upsert({
       where: { tenantId_moduleId: { tenantId, moduleId: 'purchase' } },
       update: { status: 'INSTALLED' },
@@ -109,7 +105,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('3. Setup test vendor, products, and UoM references', async () => {
-    // Find or create test vendor
     let vendor = await prisma.contact.findFirst({
       where: { tenantId, companyId: hqCompanyId, isVendor: true, isActive: true },
     });
@@ -153,7 +148,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     }
     secondVendorContactId = secondVendor.id;
 
-    // Find purchasable product and UoM
     const prod = await prisma.product.findFirst({
       where: { tenantId, companyId: hqCompanyId, canBePurchased: true, isActive: true },
       include: { baseUom: true },
@@ -162,7 +156,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     purchasableProductId = prod.id;
     baseUomId = prod.baseUomId;
 
-    // Create a non-purchasable product to test validation
     const nonPurchasable = await prisma.product.create({
       data: {
         tenantId,
@@ -175,7 +168,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     });
     nonPurchasableProductId = nonPurchasable.id;
 
-    // Find incompatible UoM (from a different category)
     const otherUom = await prisma.uom.findFirst({
       where: {
         tenantId,
@@ -189,7 +181,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('4. Reject creation with invalid vendor or non-purchasable product', async () => {
-    // 4.1 Non-existent vendor
     const res1 = await fetch(`${BASE_URL}/purchase/orders`, {
       method: 'POST',
       headers: adminHeaders,
@@ -200,7 +191,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     });
     assert.strictEqual(res1.status, 404, 'Expected 404 for non-existent vendor');
 
-    // 4.2 Non-purchasable product
     const res2 = await fetch(`${BASE_URL}/purchase/orders`, {
       method: 'POST',
       headers: adminHeaders,
@@ -211,7 +201,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     });
     assert.strictEqual(res2.status, 400, 'Expected 400 for non-purchasable product');
 
-    // 4.3 Incompatible UoM category
     if (incompatibleUomId) {
       const res3 = await fetch(`${BASE_URL}/purchase/orders`, {
         method: 'POST',
@@ -294,7 +283,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     assert.ok(data.alternativeGroupId, 'Must have shared alternativeGroupId');
     testAltRfqId = data.id;
 
-    // Verify Price Comparison endpoint
     const compRes = await fetch(
       `${BASE_URL}/purchase/comparison/${data.alternativeGroupId}`,
       { headers: adminHeaders },
@@ -319,7 +307,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('9. Cancel Purchase Order with required audit reason', async () => {
-    // 9.1 Reject empty reason
     const res1 = await fetch(`${BASE_URL}/purchase/orders/${testAltRfqId}/cancel`, {
       method: 'POST',
       headers: adminHeaders,
@@ -327,7 +314,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     });
     assert.strictEqual(res1.status, 400, 'Expected 400 for empty cancellation reason');
 
-    // 9.2 Successfully cancel
     const res2 = await fetch(`${BASE_URL}/purchase/orders/${testAltRfqId}/cancel`, {
       method: 'POST',
       headers: adminHeaders,
@@ -341,7 +327,7 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('10. Manage Vendor Product Prices (Pricelists)', async () => {
-    // 10.1 Create vendor price rule (an identical price, left by an earlier run or added when an order was confirmed, would be a 409)
+    // Create vendor price rule (an identical price, left by an earlier run or added when an order was confirmed, would be a 409)
     await prisma.vendorProductPrice.deleteMany({ where: { vendorId: vendorContactId, productId: purchasableProductId, uomId: baseUomId, minQuantity: 10, currencyCode: 'IDR', validFrom: null, validTo: null } });
     const createRes = await fetch(`${BASE_URL}/purchase/pricelists`, {
       method: 'POST',
@@ -360,7 +346,6 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     const createdPrice = await createRes.json();
     testVendorPriceId = createdPrice.id;
 
-    // 10.2 Suggest price query
     const suggestRes = await fetch(
       `${BASE_URL}/purchase/pricelists/suggest?vendorId=${vendorContactId}&productId=${purchasableProductId}&quantity=15`,
       { headers: adminHeaders },

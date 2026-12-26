@@ -124,7 +124,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     leafCatId = leaf.data.id;
     cleanup.categories.push(leafCatId);
 
-    // Clear code with null (PRD-P1-04)
     const cleared = await api('PATCH', `/product-categories/${rootCatId}`, { token, body: { code: null } });
     ok(cleared, 'Clear category code');
     assert.equal(cleared.data.code, null, 'Category code must be cleared to null');
@@ -163,24 +162,24 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     productId = created.data.id;
     cleanup.products.push(productId);
 
-    // PRD-P0-03: null/empty expiry days stay null (NOT 0)
+    // null/empty expiry days stay null (NOT 0)
     assert.equal(created.data.expirationTimeDays, null, 'expirationTimeDays must stay null');
     assert.equal(created.data.useTimeDays, null, 'useTimeDays must stay null');
     assert.equal(created.data.removalTimeDays, null, 'removalTimeDays must stay null');
     assert.equal(created.data.alertTimeDays, null, 'alertTimeDays must stay null');
 
-    // PRD-P0-02: category object populated + 3-level breadcrumb
+    // Category object populated + 3-level breadcrumb
     assert.ok(created.data.category, 'ProductDetailDto.category must be populated');
     assert.equal(created.data.category.id, leafCatId);
     assert.equal(created.data.category.code, `LF${TAG}`);
     assert.equal(created.data.category.costingMethod, 'STANDARD');
     assert.equal(created.data.categoryBreadcrumb, `RootCat ${TAG} / SubCat ${TAG} / LeafCat ${TAG}`);
 
-    // PRD-P0-03: invalid UUID on PATCH returns 400 (not 500)
+    // Invalid UUID on PATCH returns 400 (not 500)
     const badPatch = await api('PATCH', `/products/${productId}`, { token, body: { categoryId: 'not-a-uuid' } });
     assert.equal(badPatch.status, 400, 'Non-UUID categoryId on PATCH must return 400');
 
-    // PRD-P1-01: filtering by rootCatId returns product in leafCatId (child_of)
+    // Filtering by rootCatId returns product in leafCatId (child_of)
     const byRoot = await api('GET', `/products?categoryId=${rootCatId}`, { token });
     ok(byRoot, 'Filter products by root category');
     assert.ok(byRoot.data.data.some((p) => p.id === productId), 'Root category filter must include products in nested child categories');
@@ -200,7 +199,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     });
     assert.equal(badBody.status, 400, 'Body with productId is rejected by ValidationPipe');
 
-    // Clean payload (matches fixed ProductPackagingSection.vue)
     const pkg = await api('POST', `/products/${productId}/packagings`, {
       token,
       body: { name: `Box 12 ${TAG}`, quantity: 12, barcode: pkgBarcode, isDefaultSales: true },
@@ -208,7 +206,7 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     ok(pkg, 'Create packaging without productId in body');
     cleanup.packagings.push(pkg.data.id);
 
-    // PRD-P0-04: audit log has real userId (not null!)
+    // Audit log has real userId (not null!)
     const auditRow = await prisma.auditLog.findFirst({
       where: { entity: 'ProductPackaging', entityId: pkg.data.id, action: 'products.packaging.created' },
     });
@@ -232,7 +230,7 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     ok(rule, 'Create reordering rule');
     cleanup.rules.push(rule.data.id);
 
-    // PRD-P1-03: Delete refused when referenced by reordering rule
+    // Delete refused when referenced by reordering rule
     const delRefused = await api('DELETE', `/products/${productId}`, { token });
     assert.equal(delRefused.status, 400, 'Cannot delete product referenced by reordering rule');
 
@@ -249,7 +247,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     const scanArchivedPkg = await api('GET', `/products/lookup-barcode/${pkgBarcode}`, { token });
     assert.equal(scanArchivedPkg.status, 404, 'Barcode lookup must not return packaging of archived product');
 
-    // Restore product
     const rest = await api('POST', `/products/${productId}/restore`, { token });
     ok(rest, 'Restore product');
   });
@@ -302,13 +299,11 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     ok(activeOnly, 'List activeOnly UoMs');
     assert.ok(!activeOnly.data.some((u) => u.id === derived.data.id), 'activeOnly=true must exclude inactive UoM');
 
-    // Delete unused derived unit
     const delDerived = await api('DELETE', `/uom/${derived.data.id}`, { token });
     ok(delDerived, 'Delete unused derived UoM');
   });
 
   await t.test('7. PRD-P0-05 & PRD-P1-06: Product Variants full CRUD, priceExtra, inherited policies & archive cascade', async () => {
-    // Create attribute with priceExtra
     const attrs = await api('POST', '/product-variants/attributes', {
       token,
       body: {
@@ -324,7 +319,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     assert.ok(sizeAttr, 'Created attribute returned');
     cleanup.attributes.push(sizeAttr.id);
 
-    // Rename attribute
     const renamed = await api('PATCH', `/product-variants/attributes/${sizeAttr.id}`, {
       token,
       body: { name: `Garment Size ${TAG}` },
@@ -332,7 +326,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     ok(renamed, 'Rename attribute');
     assert.ok(renamed.data.some((a) => a.id === sizeAttr.id && a.name === `Garment Size ${TAG}`));
 
-    // Add & update & delete an extra value
     const added = await api('POST', `/product-variants/attributes/${sizeAttr.id}/values`, {
       token,
       body: { name: 'TempVal', code: 'TMP', priceExtra: 5000 },
@@ -348,7 +341,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     const deletedVal = await api('DELETE', `/product-variants/attributes/${sizeAttr.id}/values/${tmpVal.id}`, { token });
     ok(deletedVal, 'Delete unused attribute value');
 
-    // Create template with inherited policies & tracking
     const tpl = await api('POST', '/product-variants/templates', {
       token,
       body: {
@@ -377,7 +369,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     assert.equal(editedTpl.data.name, `Premium Polo ${TAG}`);
     assert.equal(editedTpl.data.salePrice, '110000.00');
 
-    // Generate variants & verify priceExtra + inherited policies
     const mVal = sizeAttr.values.find((v) => v.code === 'M');
     const xlVal = sizeAttr.values.find((v) => v.code === 'XL');
     const gen = await api('POST', `/product-variants/templates/${tpl.data.id}/variants`, {
@@ -397,7 +388,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     assert.equal(xlProduct.data.purchasePolicy, 'RECEIVED', 'Variant must inherit purchasePolicy');
     assert.equal(xlProduct.data.trackingMethod, 'LOT', 'Variant must inherit trackingMethod');
 
-    // Check variantInfo works
     const vInfo = await api('GET', `/product-variants/products/${xlVariant.productId}`, { token });
     ok(vInfo, 'Get variantInfo');
     assert.equal(vInfo.data.templateId, tpl.data.id);
@@ -417,7 +407,6 @@ test('Odoo 19 Audit Fixes — Products Module E2E', async (t) => {
     assert.equal(archivedTpl.data.isActive, false);
     assert.ok(archivedTpl.data.variants.every((v) => v.isActive === false), 'Archiving template must archive its active variants');
 
-    // Create & delete an empty template
     const emptyTpl = await api('POST', '/product-variants/templates', {
       token,
       body: {

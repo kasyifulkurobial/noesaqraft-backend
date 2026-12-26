@@ -1,4 +1,4 @@
-// Phase 18.5d — Product Packaging & Barcode Scanning E2E test suite.
+// Product Packaging & Barcode Scanning E2E test suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -59,7 +59,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -76,7 +75,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // 2. Base UoM and Product Setup
   let baseUom;
   let product;
   const productBarcode = `ITEM-${TAG}`;
@@ -109,7 +107,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.ok(product.id, 'Product created');
   });
 
-  // 3. Validation Tests
   await t.test('Validation: Rejects Zero or Negative Quantity', async () => {
     const res = await api('POST', `/products/${product.id}/packagings`, {
       token,
@@ -121,7 +118,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(res.status, 400, 'Should reject 0 quantity with HTTP 400');
   });
 
-  // 4. Create Product Packaging
   let pack6;
   const pack6Barcode = `PACK6-${TAG}`;
   await t.test('Create Packaging: Pack isi 6', async () => {
@@ -171,7 +167,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(dus24.isDefaultPurchase, true);
   });
 
-  // 5. Uniqueness Tests
   await t.test('Validation: Rejects Duplicate Packaging Name for Same Product', async () => {
     const res = await api('POST', `/products/${product.id}/packagings`, {
       token,
@@ -207,7 +202,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(res.status, 409, 'Should reject barcode already used by product with HTTP 409 Conflict');
   });
 
-  // 6. List Packagings
   await t.test('List Packagings for Product', async () => {
     const res = await api('GET', `/products/${product.id}/packagings`, { token });
     ok(res, 'List packagings');
@@ -217,7 +211,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(res.data[1].id, dus24.id, 'Second is sequence 2 (Dus isi 24)');
   });
 
-  // 7. Get Packaging by ID
   await t.test('Get Packaging by ID', async () => {
     const res = await api('GET', `/products/packagings/${pack6.id}`, { token });
     ok(res, 'Get packaging by ID');
@@ -225,7 +218,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(res.data.name, 'Pack isi 6');
   });
 
-  // 8. Barcode Lookup Endpoint
   await t.test('Barcode Lookup: Packaging Barcode', async () => {
     const res = await api('GET', `/products/lookup-barcode/${dus24Barcode}`, { token });
     ok(res, 'Lookup packaging barcode');
@@ -250,7 +242,6 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(res.status, 404, 'Should return 404 for unknown barcode');
   });
 
-  // 9. Update Packaging
   await t.test('Update Packaging: Change Dus isi 24 to Dus isi 20', async () => {
     const res = await api('PATCH', `/products/packagings/${dus24.id}`, {
       token,
@@ -264,13 +255,11 @@ test('Nusa ERP — Product Packaging & Barcode Lookup (Phase 18.5d)', async (t) 
     assert.equal(parseFloat(res.data.quantity), 20);
   });
 
-  // 10. Delete Packaging
   await t.test('Delete Packaging: Delete Pack isi 6', async () => {
     const res = await api('DELETE', `/products/packagings/${pack6.id}`, { token });
     ok(res, 'Delete pack6');
     assert.equal(res.data.success, true);
 
-    // Verify deleted
     const getRes = await api('GET', `/products/packagings/${pack6.id}`, { token });
     assert.equal(getRes.status, 404, 'Packaging should no longer exist');
 

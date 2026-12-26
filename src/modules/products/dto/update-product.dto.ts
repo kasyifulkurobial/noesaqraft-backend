@@ -171,7 +171,7 @@ export class UpdateProductDto {
   @IsBoolean()
   canBePurchased?: boolean;
 
-  /** Default PPN codes for new document lines (Phase 17.2); null clears */
+  /** Default PPN codes for new document lines; null clears */
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
   @IsUUID('all', { message: 'Invalid sales tax code' })

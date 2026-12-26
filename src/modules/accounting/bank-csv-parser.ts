@@ -265,7 +265,6 @@ export function parseBankStatementCsv(
     }
   }
 
-  // Identify column indices
   const findCol = (predicates: Array<(h: string) => boolean>): number => {
     for (const pred of predicates) {
       const idx = headers.findIndex(pred);

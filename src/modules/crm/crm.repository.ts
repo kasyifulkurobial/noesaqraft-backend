@@ -21,11 +21,7 @@ type CustomerStats = { leads: number; opportunities: number; won: number; openRe
 
 @Injectable()
 export class CrmRepository {
-  constructor(private readonly prisma: PrismaService) {}
-
-  // -------------------------------------------------------------
-  // CRM CUSTOMERS (contacts used by CRM records)
-  // -------------------------------------------------------------
+  constructor(private readonly prisma: PrismaService) { }
 
   /** Per-contact record counts in one grouped query (no N+1) */
   private async customerStats(tenantId: string, companyId: string, contactIds: string[]): Promise<Map<string, CustomerStats>> {
@@ -134,10 +130,6 @@ export class CrmRepository {
     return { data, meta: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }
 
-  // -------------------------------------------------------------
-  // CRM STAGES
-  // -------------------------------------------------------------
-
   async findStages(tenantId: string, companyId: string) {
     return this.prisma.crmStage.findMany({
       where: { tenantId, companyId, isActive: true },
@@ -192,10 +184,6 @@ export class CrmRepository {
   async countStageOpportunities(companyId: string, stageId: string) {
     return this.prisma.crmRecord.count({ where: { companyId, stageId } });
   }
-
-  // -------------------------------------------------------------
-  // CRM RECORDS (Leads & Opportunities)
-  // -------------------------------------------------------------
 
   async countRecords(where: Prisma.CrmRecordWhereInput): Promise<number> {
     return this.prisma.crmRecord.count({ where });
@@ -334,10 +322,6 @@ export class CrmRepository {
     });
   }
 
-  // -------------------------------------------------------------
-  // CRM ACTIVITIES
-  // -------------------------------------------------------------
-
   async countActivities(where: Prisma.CrmActivityWhereInput): Promise<number> {
     return this.prisma.crmActivity.count({ where });
   }
@@ -393,10 +377,6 @@ export class CrmRepository {
       },
     });
   }
-
-  // -------------------------------------------------------------
-  // PIPELINE KANBAN BOARD
-  // -------------------------------------------------------------
 
   async getPipelineBoard(
     tenantId: string,
@@ -577,10 +557,6 @@ export class CrmRepository {
     });
   }
 
-  // -------------------------------------------------------------
-  // CRM DASHBOARD REPORTING
-  // -------------------------------------------------------------
-
   async getDashboardMetrics(tenantId: string, companyId: string) {
     const now = new Date();
 
@@ -661,7 +637,6 @@ export class CrmRepository {
     const finishedOppCount = wonOpportunitiesCount + lostOpportunitiesCount;
     const conversionRate = finishedOppCount > 0 ? (wonOpportunitiesCount / finishedOppCount) * 100 : 0;
 
-    // Opportunities by stage
     const opportunitiesByStage = [];
     for (const stage of stages) {
       const [count, sumAgg] = await Promise.all([

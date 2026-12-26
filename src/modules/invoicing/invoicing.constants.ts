@@ -61,16 +61,16 @@ export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: st
   { role: 'STOCK_PURCHASE_CLEARING', code: '1300', name: 'Pembelian Persediaan (Belum Dinilai)', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'WIP', code: '1250', name: 'Barang Dalam Proses (WIP)', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'LANDED_COST_CLEARING', code: '1310', name: 'Akrual Biaya Masuk (Clearing)', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
-  // PPN (Phase 17.2): input tax is credited against output tax in the monthly settlement (a manual entry)
+  // PPN: input tax is credited against output tax in the monthly settlement (a manual entry)
   { role: 'VAT_INPUT', code: '1410', name: 'PPN Masukan', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
-  // PPh Prepaid / Creditable Withholding (Phase 18.4a): withheld by customers from our sales invoices
+  // PPh Prepaid / Creditable Withholding: withheld by customers from our sales invoices
   { role: 'PREPAID_TAX_23', code: '1420', name: 'PPh 23 Dibayar di Muka', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PREPAID_TAX_4_2', code: '1430', name: 'PPh Final 4(2) Dipotong Pihak Lain', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PREPAID_TAX_22', code: '1440', name: 'PPh 22 Dibayar di Muka', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PAYABLE', code: '2100', name: 'Utang Usaha', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'CUSTOMER_DOWN_PAYMENT', code: '2200', name: 'Uang Muka Pelanggan', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'VAT_OUTPUT', code: '2310', name: 'PPN Keluaran', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
-  // PPh Payable (Phase 18.4a): withheld from vendor bills and settled to DJP via NTPN
+  // PPh Payable: withheld from vendor bills and settled to DJP via NTPN
   { role: 'WITHHOLDING_PAYABLE_23', code: '2320', name: 'Utang PPh Pasal 23', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'WITHHOLDING_PAYABLE_4_2', code: '2330', name: 'Utang PPh Final Pasal 4(2)', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'WITHHOLDING_PAYABLE_21', code: '2340', name: 'Utang PPh Pasal 21', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
@@ -79,7 +79,7 @@ export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: st
   { role: 'CASH_DISCOUNT_GAIN', code: '4920', name: 'Potongan Pembelian (Bayar Lebih Awal)', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },
   { role: 'CASH_DISCOUNT_LOSS', code: '5500', name: 'Potongan Penjualan (Bayar Lebih Awal)', type: 'EXPENSE', reportGroup: 'OTHER_EXPENSE', reconcilable: false },
   { role: 'SALES_REVENUE', code: '4100', name: 'Pendapatan Penjualan', type: 'INCOME', reportGroup: 'OPERATING_REVENUE', reconcilable: false },
-  // POS cash rounding differences (Phase 17.2c): credit when rounded up, debit when rounded down
+  // POS cash rounding differences: credit when rounded up, debit when rounded down
   { role: 'CASH_ROUNDING', code: '4910', name: 'Selisih Pembulatan Kas', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },
   { role: 'COGS', code: '5000', name: 'Harga Pokok Penjualan (HPP)', type: 'EXPENSE', reportGroup: 'COST_OF_SALES', reconcilable: false },
   { role: 'PURCHASE_EXPENSE', code: '5100', name: 'Beban Pembelian', type: 'EXPENSE', reportGroup: 'COST_OF_SALES', reconcilable: false },

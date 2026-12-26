@@ -1,4 +1,4 @@
-// Phase 18.13 — Manufacturing E2E suite: work centers, bills of materials, manufacturing orders, production costing.
+// Manufacturing E2E suite: work centers, bills of materials, manufacturing orders, production costing.
 //
 // Runs against an API connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/manufacturing.e2e.mjs

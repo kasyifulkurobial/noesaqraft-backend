@@ -46,9 +46,6 @@ export class UomService {
     }
   }
 
-  /**
-   * List all UoM categories with their member units
-   */
   async getCategories(tenantId: string): Promise<UomCategoryDto[]> {
     await this.assertModuleActive(tenantId);
     const categories = await this.prisma.uomCategory.findMany({
@@ -96,9 +93,6 @@ export class UomService {
     );
   }
 
-  /**
-   * Create a new UoM category
-   */
   async createCategory(tenantId: string, userId: string, dto: CreateUomCategoryDto): Promise<UomCategoryDto> {
     await this.assertModuleActive(tenantId);
     const dup = await this.prisma.uomCategory.findFirst({
@@ -136,9 +130,6 @@ export class UomService {
     };
   }
 
-  /**
-   * List all UoMs, optionally filtered by categoryId and/or activeOnly
-   */
   async getUoms(tenantId: string, categoryId?: string, activeOnly = false): Promise<UomDto[]> {
     await this.assertModuleActive(tenantId);
     const where: Prisma.UomWhereInput = { tenantId };
@@ -176,9 +167,6 @@ export class UomService {
     }));
   }
 
-  /**
-   * Get single UoM by ID
-   */
   async findUomById(tenantId: string, id: string): Promise<UomDto> {
     await this.assertModuleActive(tenantId);
     const uom = await this.prisma.uom.findFirst({
@@ -207,9 +195,6 @@ export class UomService {
     };
   }
 
-  /**
-   * Create a new Unit of Measure
-   */
   async createUom(tenantId: string, userId: string, dto: CreateUomDto): Promise<UomDto> {
     await this.assertModuleActive(tenantId);
     const category = await this.prisma.uomCategory.findFirst({
@@ -236,7 +221,6 @@ export class UomService {
       }
     }
 
-    // Check duplicate symbol
     const existingSymbol = await this.prisma.uom.findFirst({
       where: { tenantId, categoryId: dto.categoryId, symbol: dto.symbol },
     });
@@ -314,7 +298,6 @@ export class UomService {
       throw new NotFoundException('Unit of measure not found.');
     }
 
-    // Check references by products
     const referencedProductCount = await this.prisma.product.count({
       where: {
         tenantId,

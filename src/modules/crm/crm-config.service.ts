@@ -58,7 +58,7 @@ export class CrmConfigService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly crm: CrmService,
-  ) {}
+  ) { }
 
   private paging(q: QueryCrmPlansDto) {
     const page = Math.max(1, q.page || 1);
@@ -80,10 +80,6 @@ export class CrmConfigService {
     });
     if (clash) throw new ConflictException(`A plan named "${name}" already exists`);
   }
-
-  // -------------------------------------------------------------
-  // RECURRING PLANS (Odoo crm.recurring.plan)
-  // -------------------------------------------------------------
 
   private toRecurringDto(p: Prisma.CrmRecurringPlanGetPayload<object>): CrmRecurringPlanDto {
     return {
@@ -165,10 +161,6 @@ export class CrmConfigService {
     await this.audit.log({ tenantId, companyId, userId, action: 'CRM_RECURRING_PLAN_DELETED', entity: 'CrmRecurringPlan', entityId: id, payload: { name: existing.name } });
     return { success: true };
   }
-
-  // -------------------------------------------------------------
-  // ACTIVITY PLANS (Odoo mail.activity.plan + templates)
-  // -------------------------------------------------------------
 
   private toPlanDto(p: PlanRow): CrmActivityPlanDto {
     return {
@@ -463,9 +455,7 @@ export class CrmConfigService {
     });
   }
 
-  // -------------------------------------------------------------
   // SETTINGS (only what changes behaviour: see CrmSetting)
-  // -------------------------------------------------------------
 
   async getSettings(tenantId: string, companyId: string): Promise<CrmSettingsDto> {
     await this.crm.assertModuleActive(tenantId);

@@ -19,7 +19,7 @@ export class CompaniesService {
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly entitlements: EntitlementsService,
-  ) {}
+  ) { }
 
   /**
    * List companies available to the user, or all companies if managing
@@ -59,9 +59,6 @@ export class CompaniesService {
     return memberships.map((m) => m.company);
   }
 
-  /**
-   * Find specific company with tenant verification
-   */
   async findById(tenantId: string, id: string, userId: string, canReadAll: boolean): Promise<CompanyProfileDto & { _count: { memberships: number } }> {
     const company = await this.prisma.company.findFirst({
       where: { id, tenantId },
@@ -86,13 +83,9 @@ export class CompaniesService {
     return Boolean(m);
   }
 
-  /**
-   * Create new company and assign actor as company-admin
-   */
   async create(tenantId: string, dto: CreateCompanyDto, actorId: string, actorIsSystemAdmin = false) {
     const codeClean = dto.code.trim().toUpperCase();
 
-    // Check duplicate code
     const existing = await this.prisma.company.findUnique({
       where: {
         tenantId_code: { tenantId, code: codeClean },
@@ -166,9 +159,6 @@ export class CompaniesService {
     return newCompany;
   }
 
-  /**
-   * Update company details
-   */
   async update(tenantId: string, id: string, dto: UpdateCompanyDto, actorId: string) {
     const company = await this.prisma.company.findFirst({
       where: { id, tenantId },
@@ -227,9 +217,7 @@ export class CompaniesService {
     return toProfile(updated, logo?.updatedAt ?? null);
   }
 
-  // -------------------------------------------------------------
   // LOGO (PNG/JPEG; the type comes from the file signature, never from the client)
-  // -------------------------------------------------------------
 
   async setLogo(tenantId: string, id: string, body: unknown, actorId: string) {
     await this.assertCompany(tenantId, id);

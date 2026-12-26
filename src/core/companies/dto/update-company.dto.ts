@@ -22,7 +22,7 @@ export class UpdateCompanyDto {
   @IsBoolean({ message: 'Active status must be a boolean' })
   isActive?: boolean;
 
-  // Profile and tax identity (Phase 17.1)
+  // Profile and tax identity
   @IsOptional()
   @IsString()
   @MaxLength(200, { message: 'Legal name can be at most 200 characters' })

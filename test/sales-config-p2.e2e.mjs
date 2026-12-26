@@ -154,7 +154,7 @@ test('Audit P2: loyalty program record API and case-insensitive names', async (t
     ok(await api('PATCH', `/sales/loyalty-programs/${program.data.id}`, { ...A(), body: { name: `P2-Order promo ${TAG}`, programType: 'COUPON', rewardType: 'PERCENT', rewardValue: 50, minPurchase: 0, promoCode: code, isActive: false } }), 'deactivate');
   });
 
-  // C7: one entry per entity: how to create, rename and what the name looks like
+  // One entry per entity: how to create, rename and what the name looks like
   const entities = [
     { label: 'Sales team', path: '/sales-teams', create: (name) => ({ name }), update: 'PATCH', patchBody: (name) => ({ name }) },
     { label: 'Tag', path: '/tags', create: (name) => ({ name }), update: 'PATCH', patchBody: (name) => ({ name }), short: true },

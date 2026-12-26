@@ -58,7 +58,7 @@ export class ProductPackagingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-  ) {}
+  ) { }
 
   async findByProductId(tenantId: string, companyId: string, productId: string): Promise<ProductPackagingDto[]> {
     const product = await this.prisma.product.findFirst({ where: { id: productId, tenantId, companyId }, select: { id: true } });
@@ -113,7 +113,6 @@ export class ProductPackagingsService {
       throw new ConflictException(`Packaging "${name}" already exists for product "${product.name}".`);
     }
 
-    // Check barcode uniqueness in company
     if (barcode) {
       const existingBarcode = await this.prisma.productPackaging.findUnique({
         where: { companyId_barcode: { companyId, barcode } },
@@ -122,7 +121,6 @@ export class ProductPackagingsService {
         throw new ConflictException(`Barcode "${barcode}" is already assigned to another packaging.`);
       }
 
-      // Also check product barcodes
       const existingProductBarcode = await this.prisma.product.findFirst({
         where: { companyId, barcode },
         select: { id: true, name: true },
@@ -203,7 +201,6 @@ export class ProductPackagingsService {
       throw new BadRequestException('Packaging quantity must be greater than zero.');
     }
 
-    // Name conflict check
     if (dto.name !== undefined && name !== existing.name) {
       const clash = await this.prisma.productPackaging.findUnique({
         where: { companyId_productId_name: { companyId, productId: existing.productId, name } },
@@ -213,7 +210,6 @@ export class ProductPackagingsService {
       }
     }
 
-    // Barcode conflict check
     if (barcode && barcode !== existing.barcode) {
       const clash = await this.prisma.productPackaging.findUnique({
         where: { companyId_barcode: { companyId, barcode } },
@@ -305,7 +301,6 @@ export class ProductPackagingsService {
       throw new BadRequestException('Barcode string cannot be empty.');
     }
 
-    // 1. Check Product Packaging (active products only, multi-tenant scoped)
     const packaging = await this.prisma.productPackaging.findFirst({
       where: { tenantId, companyId, barcode: code, product: { isActive: true } },
       include: packagingInclude,
@@ -327,7 +322,6 @@ export class ProductPackagingsService {
       };
     }
 
-    // 2. Check Product (active products only, multi-tenant scoped)
     const product = await this.prisma.product.findFirst({
       where: { tenantId, companyId, barcode: code, isActive: true },
       select: {
@@ -358,10 +352,6 @@ export class ProductPackagingsService {
 
     throw new NotFoundException(`No product or packaging matched barcode "${code}".`);
   }
-
-  // -------------------------------------------------------------
-  // Helpers
-  // -------------------------------------------------------------
 
   private toDto(r: PackagingWithProduct): ProductPackagingDto {
     return {

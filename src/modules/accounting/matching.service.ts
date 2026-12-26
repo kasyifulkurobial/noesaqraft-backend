@@ -34,7 +34,7 @@ export class MatchingService implements OnModuleInit {
     private readonly hooks: PostingHooksService,
     private readonly quantities: OrderQuantitiesService,
     private readonly accounts: AccountsService,
-  ) {}
+  ) { }
 
   onModuleInit(): void {
     this.hooks.register('vendor-bill.before-post', async (tx, ctx) => {
@@ -51,10 +51,6 @@ export class MatchingService implements OnModuleInit {
       }
     });
   }
-
-  // -------------------------------------------------------------
-  // POLICY
-  // -------------------------------------------------------------
 
   async policy(db: Db, companyId: string): Promise<Policy> {
     const p = await db.billMatchPolicy.findUnique({ where: { companyId } });
@@ -82,10 +78,6 @@ export class MatchingService implements OnModuleInit {
     await this.accounts.log(actor, 'accounting.matching.policy_updated', saved.id, { before: toPolicyDto(before), after: toPolicyDto(saved) });
     return toPolicyDto(saved);
   }
-
-  // -------------------------------------------------------------
-  // EVALUATION
-  // -------------------------------------------------------------
 
   async evaluate(db: Db, tenantId: string, companyId: string, invoiceId: string, policy?: Policy): Promise<BillMatchDto> {
     const bill = await db.invoice.findFirst({

@@ -54,7 +54,7 @@ export class ScrapService {
     private readonly ledger: StockLedgerRepository,
     private readonly warehouses: WarehousesService,
     private readonly valuation: InventoryValuationService,
-  ) {}
+  ) { }
 
   async findAll(actor: InventoryActor, q: QueryScrapOrdersDto): Promise<PaginatedResult<ScrapOrderDto>> {
     const { tenantId, companyId } = actor;
@@ -69,15 +69,15 @@ export class ScrapService {
       ...(q.locationId ? { sourceLocationId: q.locationId } : {}),
       ...(q.search
         ? {
-            OR: [
-              { scrapNumber: { contains: q.search, mode: 'insensitive' } },
-              { product: { name: { contains: q.search, mode: 'insensitive' } } },
-              { product: { internalReference: { contains: q.search, mode: 'insensitive' } } },
-              { lot: { lotNumber: { contains: q.search, mode: 'insensitive' } } },
-              { reason: { contains: q.search, mode: 'insensitive' } },
-              { origin: { contains: q.search, mode: 'insensitive' } },
-            ],
-          }
+          OR: [
+            { scrapNumber: { contains: q.search, mode: 'insensitive' } },
+            { product: { name: { contains: q.search, mode: 'insensitive' } } },
+            { product: { internalReference: { contains: q.search, mode: 'insensitive' } } },
+            { lot: { lotNumber: { contains: q.search, mode: 'insensitive' } } },
+            { reason: { contains: q.search, mode: 'insensitive' } },
+            { origin: { contains: q.search, mode: 'insensitive' } },
+          ],
+        }
         : {}),
     };
 
@@ -138,7 +138,6 @@ export class ScrapService {
       throw new BadRequestException(`Unit of measure is incompatible with product "${product.name}"`);
     }
 
-    // Resolve source location
     let sourceLocationId = dto.sourceLocationId;
     if (!sourceLocationId) {
       const defaultLoc = await this.prisma.stockLocation.findFirst({
@@ -160,7 +159,6 @@ export class ScrapService {
       }
     }
 
-    // Resolve scrap location (virtual scrap location)
     let scrapLocationId = dto.scrapLocationId;
     if (!scrapLocationId) {
       scrapLocationId = await this.warehouses.getOrCreateVirtualScrapLocation(this.prisma, tenantId, companyId);
@@ -177,13 +175,11 @@ export class ScrapService {
       throw new BadRequestException('Source location and scrap location cannot be identical');
     }
 
-    // Quantity validation
     const scrapQty = new Prisma.Decimal(dto.quantity);
     if (!scrapQty.gt(0)) {
       throw new BadRequestException('Scrap quantity must be greater than zero');
     }
 
-    // Tracking / Lot validation
     let lotId: string | null = null;
     if (product.trackingMethod !== 'NONE') {
       if (!dto.lotId) {
@@ -276,7 +272,7 @@ export class ScrapService {
     const year = jakartaDay(now).getUTCFullYear();
 
     await this.prisma.$transaction(async (tx) => {
-      // 1. Lock product row to prevent concurrency races
+      // Lock product row to prevent concurrency races
       await this.ledger.lockProducts(tx, companyId, [existing.productId]);
 
       // 1b. Claim the order while it is still a draft. The status read above was outside this transaction: a double click or
@@ -290,7 +286,6 @@ export class ScrapService {
         throw new ConflictException(`Scrap order ${existing.scrapNumber} was already validated or cancelled by someone else`);
       }
 
-      // 2. Availability check
       const baseQty = toBaseQuantity(
         existing.quantity,
         existing.uom.conversionFactor,
@@ -325,11 +320,9 @@ export class ScrapService {
         }
       }
 
-      // 3. Generate Operation document number
       const opLastNumber = await nextCompanySequence(tx, tenantId, companyId, 'STOCK_SCRAP_OP', year);
       const opDocNumber = `SCR-OP/${year}/${String(opLastNumber).padStart(5, '0')}`;
 
-      // 4. Create DONE StockOperation
       const op = await tx.stockOperation.create({
         data: {
           tenantId,
@@ -349,11 +342,11 @@ export class ScrapService {
         },
       });
 
-      // 5. Initial placeholder cost (recomputed accurately by recordOperationValuation according to FIFO/AVCO/STANDARD)
+      // Initial placeholder cost (recomputed accurately by recordOperationValuation according to FIFO/AVCO/STANDARD)
       const fallbackUnitCost = existing.product.purchasePrice ?? ZERO;
       const fallbackTotalValue = fallbackUnitCost.mul(baseQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-      // 6. One line and one posted movement for each location the scrapped stock sits in (the source and the locations under it)
+      // One line and one posted movement for each location the scrapped stock sits in (the source and the locations under it)
       const pieces = await this.ledger.freePieces(tx, companyId, existing.sourceLocationId, existing.productId, existing.lotId, baseQty, undefined, new Map());
       const got = pieces.reduce((sum, x) => sum.add(x.base), ZERO);
       // Only free stock is scrapped: for a lot the pieces have to cover it (the check above said it is free), never an unallocated rest
@@ -409,7 +402,7 @@ export class ScrapService {
         movement ??= created;
       }
 
-      // 8. Record valuation layer write-off (computes true FIFO / AVCO / STANDARD cost and updates movements + GL)
+      // Record valuation layer write-off (computes true FIFO / AVCO / STANDARD cost and updates movements + GL)
       await this.valuation.recordOperationValuation(tx, actor, op.id);
 
       // Re-read the valued movements so ScrapOrder reflects the exact cost posted to Valuation Layers & GL
@@ -424,7 +417,6 @@ export class ScrapService {
         ? actualTotalCost.div(baseQty).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
         : ZERO;
 
-      // 9. Update ScrapOrder to VALIDATED
       await tx.scrapOrder.update({
         where: { id: existing.id },
         data: {
@@ -518,10 +510,6 @@ export class ScrapService {
       payload: { scrapNumber: existing.scrapNumber },
     });
   }
-
-  // -------------------------------------------------------------
-  // Helpers
-  // -------------------------------------------------------------
 
   private async generateScrapNumber(tx: Prisma.TransactionClient, tenantId: string, companyId: string): Promise<string> {
     const year = jakartaDay().getUTCFullYear();

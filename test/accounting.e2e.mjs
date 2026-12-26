@@ -1,4 +1,4 @@
-// Phase 12 — Accounting, General Ledger, Reconciliation & Bill Matching E2E suite.
+// Accounting, General Ledger, Reconciliation & Bill Matching E2E suite.
 //
 // Runs against an API connected to an ISOLATED database (see Run.md §9):
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/accounting.e2e.mjs

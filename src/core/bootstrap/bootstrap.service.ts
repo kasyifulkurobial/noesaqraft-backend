@@ -37,7 +37,6 @@ export class BootstrapService implements OnApplicationBootstrap {
     // (company names on printed documents, unit rounding, pipeline stages) nor restores a role that was taken away.
     const seedOnlyCreates = process.env.NODE_ENV === 'production';
 
-    // 1. Ensure Default Tenant
     let tenant = await this.prisma.tenant.findUnique({
       where: { slug: 'nusa-dev' },
     });
@@ -56,7 +55,6 @@ export class BootstrapService implements OnApplicationBootstrap {
 
     const tenantId = tenant.id;
 
-    // 2. Ensure Permissions
     const initialPermissions = [
       {
         code: CORE_PERMISSIONS.USERS_READ,
@@ -358,7 +356,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       permissionMap.set(p.code, perm.id);
     }
 
-    // 3. Ensure Roles
     const rolesConfig = [
       {
         code: 'system-admin',
@@ -537,7 +534,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       });
       roleMap.set(r.code, role.id);
 
-      // Bind permissions to role
       for (const pCode of r.permissions) {
         const pId = permissionMap.get(pCode);
         if (pId) {
@@ -552,7 +548,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       }
     }
 
-    // 4. Ensure Default Companies
     const hqCompany = await this.prisma.company.upsert({
       where: { tenantId_code: { tenantId, code: 'HQ' } },
       update: seedOnlyCreates ? {} : { name: 'PT Nusa Teknologi Mandiri (Pusat)', isDefault: true },
@@ -626,7 +621,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       this.warnIfDefaultPassword(adminUser.email, adminUser.passwordHash, 'Admin123!');
     }
 
-    // Assign admin to HQ and JKT01
     for (const comp of [hqCompany, branchCompany]) {
       const membership = await this.prisma.membership.upsert({
         where: {
@@ -664,7 +658,7 @@ export class BootstrapService implements OnApplicationBootstrap {
       });
     }
 
-    // 6. Standard Staff Account (staff@nusa.erp / Staff123!): development only, never seeded in production
+    // Standard Staff Account (staff@nusa.erp / Staff123!): development only, never seeded in production
     if (isProduction) {
       const staff = await this.prisma.user.findUnique({
         where: { tenantId_email: { tenantId, email: 'staff@nusa.erp' } },
@@ -674,7 +668,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       await this.seedDevelopmentStaff(tenantId, roleMap.get('employee')!, branchCompany.id);
     }
 
-    // 6. Ensure Base Core Modules Installed
     const baseModules = [
       { moduleId: 'contacts', version: '1.0.0' },
       { moduleId: 'products', version: '1.0.0' },
@@ -699,13 +692,11 @@ export class BootstrapService implements OnApplicationBootstrap {
       });
     }
 
-    // 7. Seed Sample Contacts for Development Environment (HQ Company)
     const existingContactsCount = await this.prisma.contact.count({
       where: { tenantId, companyId: hqCompany.id },
     });
 
     if (seedDemo && existingContactsCount === 0) {
-      // 1. PT Maju Bersama (Company, Customer & Vendor)
       const majuBersama = await this.prisma.contact.create({
         data: {
           tenantId,
@@ -735,7 +726,6 @@ export class BootstrapService implements OnApplicationBootstrap {
         },
       });
 
-      // 2. CV Sinar Abadi (Company, Vendor)
       await this.prisma.contact.create({
         data: {
           tenantId,
@@ -763,7 +753,6 @@ export class BootstrapService implements OnApplicationBootstrap {
         },
       });
 
-      // 3. PT Sentosa Digital (Company, Customer)
       await this.prisma.contact.create({
         data: {
           tenantId,
@@ -791,7 +780,7 @@ export class BootstrapService implements OnApplicationBootstrap {
         },
       });
 
-      // 4. Rina Putri (Person, Customer, parent: PT Maju Bersama)
+      // Rina Putri (Person, Customer, parent: PT Maju Bersama)
       await this.prisma.contact.create({
         data: {
           tenantId,
@@ -820,7 +809,6 @@ export class BootstrapService implements OnApplicationBootstrap {
         },
       });
 
-      // 5. Budi Santoso (Person, Customer)
       await this.prisma.contact.create({
         data: {
           tenantId,
@@ -877,7 +865,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       categoryMap.set(cat.name, c.id);
     }
 
-    // 8b. UoM Categories & Standard Units
     const uomCategoriesConfig = [
       {
         name: 'Quantity',
@@ -963,13 +950,12 @@ export class BootstrapService implements OnApplicationBootstrap {
             coretaxUnitCode: u.coretax,
           },
         });
-        // e-Faktur unit code (Phase 17.3) for units seeded before it existed; a user's choice is kept
+        // e-Faktur unit code for units seeded before it existed; a user's choice is kept
         if (!createdUom.coretaxUnitCode) await this.prisma.uom.update({ where: { id: createdUom.id }, data: { coretaxUnitCode: u.coretax } });
         uomMap.set(u.symbol, createdUom.id);
       }
     }
 
-    // 8c. Sample Products for HQ Company
     const productsCount = await this.prisma.product.count({
       where: { tenantId, companyId: hqCompany.id },
     });
@@ -1074,7 +1060,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       this.logger.log('Sample products seeded successfully for HQ company.');
     }
 
-    // 9. Seed Default CRM Pipeline Stages and Sample Records for HQ Company
     const defaultStages = [
       { name: 'New', sequence: 10, isDefault: true },
       { name: 'Qualified', sequence: 20, isDefault: false },
@@ -1110,12 +1095,10 @@ export class BootstrapService implements OnApplicationBootstrap {
     });
 
     if (seedDemo && existingCrmCount === 0) {
-      // Find PT Maju Bersama contact
       const majuBersamaContact = await this.prisma.contact.findFirst({
         where: { tenantId, companyId: hqCompany.id, name: 'PT Maju Bersama' },
       });
 
-      // Sample Leads
       const sampleLeads = [
         {
           title: 'Inquiry Pembuatan Portal B2B & Katalog Digital',
@@ -1185,7 +1168,6 @@ export class BootstrapService implements OnApplicationBootstrap {
         });
       }
 
-      // Sample Opportunities
       const opp1 = await this.prisma.crmRecord.create({
         data: {
           tenantId,
@@ -1253,7 +1235,6 @@ export class BootstrapService implements OnApplicationBootstrap {
         },
       });
 
-      // Sample Activities
       await this.prisma.crmActivity.create({
         data: {
           tenantId,
@@ -1302,7 +1283,6 @@ export class BootstrapService implements OnApplicationBootstrap {
       this.logger.log('Sample CRM leads, opportunities, and activities seeded successfully.');
     }
 
-    // 10. Seed Sample Sales Documents (Quotations & Orders) for HQ Company
     const existingSalesCount = await this.prisma.salesOrder.count({
       where: { tenantId, companyId: hqCompany.id },
     });
@@ -1327,7 +1307,6 @@ export class BootstrapService implements OnApplicationBootstrap {
           ? `${addr.street}, ${addr.city}, ${addr.province} ${addr.postalCode}`
           : null;
 
-        // Sequence counter initialization
         await this.prisma.companyDocumentSequence.upsert({
           where: {
             companyId_type_year: {
@@ -1346,7 +1325,6 @@ export class BootstrapService implements OnApplicationBootstrap {
           },
         });
 
-        // 1. Confirmed Order
         const qty1 = new Prisma.Decimal(2);
         const price1 = prod1.salePrice;
         const sub1 = qty1.mul(price1);
@@ -1424,7 +1402,6 @@ export class BootstrapService implements OnApplicationBootstrap {
           },
         });
 
-        // 2. Sent Quotation
         const qSub = prod1.salePrice.mul(5);
         await this.prisma.salesOrder.create({
           data: {
@@ -1469,7 +1446,6 @@ export class BootstrapService implements OnApplicationBootstrap {
           },
         });
 
-        // 3. Draft Quotation
         const draftSub = prod2.salePrice.mul(1);
         await this.prisma.salesOrder.create({
           data: {
@@ -1582,5 +1558,4 @@ export class BootstrapService implements OnApplicationBootstrap {
     }
   }
 }
-
 

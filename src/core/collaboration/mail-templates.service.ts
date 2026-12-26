@@ -220,9 +220,7 @@ export class MailTemplatesService {
     return this.update(actor, id, { subject: row.originalSubject, body: row.originalBody });
   }
 
-  // ---------------------------------------------------------------
   // FILES sent along with every email of the template
-  // ---------------------------------------------------------------
 
   private attachmentsOf(actor: MailTemplateActor, id: string) {
     return { tenantId: actor.tenantId, companyId: actor.companyId, documentType: MAIL_TEMPLATE_DOCUMENT, documentId: id };

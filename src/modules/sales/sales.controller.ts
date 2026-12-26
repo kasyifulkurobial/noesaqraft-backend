@@ -51,7 +51,7 @@ export class SalesController {
     private readonly salesService: SalesService,
     private readonly loyaltyPrograms: LoyaltyProgramsService,
     private readonly rewards: SalesRewardsService,
-  ) {}
+  ) { }
 
   private getActiveCompanyId(user: any): string {
     const companyId = user?.activeCompanyId || user?.companyId;
@@ -60,10 +60,6 @@ export class SalesController {
     }
     return companyId;
   }
-
-  // -------------------------------------------------------------
-  // DASHBOARD METRICS
-  // -------------------------------------------------------------
 
   @Get('dashboard')
   @RequirePermissions('sales.reports.read')
@@ -83,10 +79,6 @@ export class SalesController {
     return this.salesService.getProductSalesStats(user.tenantId, companyId, id, scope === 'template' ? 'template' : 'product');
   }
 
-  // -------------------------------------------------------------
-  // QUOTATIONS
-  // -------------------------------------------------------------
-
   @Get('quotations')
   @RequirePermissions('sales.read')
   async findQuotations(
@@ -96,10 +88,6 @@ export class SalesController {
     const companyId = this.getActiveCompanyId(user);
     return this.salesService.findQuotations(user.tenantId, companyId, query);
   }
-
-  // -------------------------------------------------------------
-  // ORDERS
-  // -------------------------------------------------------------
 
   /** Documents per status for the whole filtered set (not just the loaded page); `status` itself is ignored so every column has a count */
   @Get('quotations/status-counts')
@@ -124,7 +112,6 @@ export class SalesController {
     return this.salesService.findOrders(user.tenantId, companyId, query);
   }
 
-  
   @Get('customers')
   @RequirePermissions('sales.read')
   async findSalesCustomers(
@@ -163,7 +150,6 @@ export class SalesController {
       invoiceStatus: 'UPSELLING',
     });
   }
-
 
   @Get('loyalty-programs')
   @RequirePermissions('sales.read')

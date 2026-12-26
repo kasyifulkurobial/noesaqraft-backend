@@ -1,4 +1,4 @@
-// Phase 18.4b — Inventory Valuation (AVCO, FIFO & Standard Cost) & Automatic Stock/COGS Journal Entries E2E suite.
+// Inventory Valuation (AVCO, FIFO & Standard Cost) & Automatic Stock/COGS Journal Entries E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -91,7 +91,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     ctx.contacts.push(vendor.id);
     ctx.partnerId = vendor.id;
 
-    // Create AVCO + AUTOMATED category
     const avcoCat = await api('POST', '/product-categories', {
       ...A(),
       body: {
@@ -107,7 +106,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     assert.equal(avcoCat.data.costingMethod, 'AVCO');
     assert.equal(avcoCat.data.valuationMode, 'AUTOMATED');
 
-    // Create FIFO + AUTOMATED category
     const fifoCat = await api('POST', '/product-categories', {
       ...A(),
       body: {
@@ -123,7 +121,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     assert.equal(fifoCat.data.costingMethod, 'FIFO');
     assert.equal(fifoCat.data.valuationMode, 'AUTOMATED');
 
-    // Create AVCO product
     const avcoProd = await api('POST', '/products', {
       ...A(),
       body: {
@@ -140,7 +137,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     ctx.products.push(avcoProd.data.id);
     ctx.avcoProductId = avcoProd.data.id;
 
-    // Create FIFO product
     const fifoProd = await api('POST', '/products', {
       ...A(),
       body: {
@@ -367,7 +363,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     assert.equal(adjJe.lines.find((l) => l.account.code === '5300')?.debit.toFixed(2), '120000.00');
     assert.equal(adjJe.lines.find((l) => l.account.code === '1200')?.credit.toFixed(2), '120000.00');
 
-    // Verify Valuation Report API
     const report = await api('GET', `/inventory/valuation?search=${TAG}`, A());
     ok(report, 'get valuation report');
     const avcoRow = report.data.items.find((r) => r.productId === ctx.avcoProductId);
@@ -380,7 +375,6 @@ test('Nusa ERP — Inventory Valuation (AVCO, FIFO) & Perpetual Stock/COGS Journ
     assert.equal(fifoRow.unitCost, '80000.00'); // 5 remaining from batch 2 @ 80,000
     assert.equal(fifoRow.totalValue, '400000.00'); // 5 * 80,000
 
-    // Verify Valuation Layers API
     const layers = await api('GET', `/inventory/valuation/layers?productId=${ctx.fifoProductId}`, A());
     ok(layers, 'get FIFO valuation layers');
     assert.equal(layers.data.total, 3);

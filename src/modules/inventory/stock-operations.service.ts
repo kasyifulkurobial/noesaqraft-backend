@@ -219,11 +219,7 @@ export class StockOperationsService {
     private readonly fefo: LotFefoService,
     private readonly events: DomainEventsService,
     private readonly putaway: PutawayRulesService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // QUERIES
-  // -------------------------------------------------------------
+  ) { }
 
   async getOperation(actor: InventoryActor, id: string): Promise<StockOperationDetailDto> {
     const op = await this.repo.findDetail(this.prisma, actor.tenantId, actor.companyId, id);
@@ -244,9 +240,7 @@ export class StockOperationsService {
     return this.repo.findMany(actor.tenantId, actor.companyId, q);
   }
 
-  // -------------------------------------------------------------
   // DRAFT LIFECYCLE (no stock effect)
-  // -------------------------------------------------------------
 
   async create(actor: InventoryActor, dto: CreateStockOperationDto): Promise<StockOperationDetailDto> {
     const { tenantId, companyId } = actor;
@@ -360,10 +354,6 @@ export class StockOperationsService {
     await this.log(actor, 'inventory.operation.updated', id, { documentNumber: existing.documentNumber });
     return this.getOperation(actor, id);
   }
-
-  // -------------------------------------------------------------
-  // RESERVATION (READY)
-  // -------------------------------------------------------------
 
   /**
    * Reserve stock (Odoo "Check availability"). A delivery or transfer reserves what its source location can cover, lot by lot
@@ -612,10 +602,6 @@ export class StockOperationsService {
     }
   }
 
-  // -------------------------------------------------------------
-  // POSTING ENGINE
-  // -------------------------------------------------------------
-
   async validate(actor: InventoryActor, id: string, dto: ValidateStockOperationDto): Promise<ValidateStockOperationResult> {
     const { tenantId, companyId } = actor;
 
@@ -660,9 +646,9 @@ export class StockOperationsService {
           op.type === 'ADJUSTMENT'
             ? line.doneQuantity
             : roundToPrecision(
-                outgoing ? fromBaseQuantity(reservedOf.get(line.id) ?? ZERO, line.uom.conversionFactor, line.product.baseUom.conversionFactor) : line.plannedQuantity,
-                line.uom.roundingPrecision,
-              );
+              outgoing ? fromBaseQuantity(reservedOf.get(line.id) ?? ZERO, line.uom.conversionFactor, line.product.baseUom.conversionFactor) : line.plannedQuantity,
+              line.uom.roundingPrecision,
+            );
 
         const lineOverrides = new Map<string, { doneQuantity: Prisma.Decimal; lotId?: string | null; lotNumber?: string | null; expirationDate?: string | null }>();
         for (const l of dto.lines ?? []) {
@@ -741,8 +727,8 @@ export class StockOperationsService {
           let lot = targetLotId
             ? await tx.lotSerial.findFirst({ where: { id: targetLotId, tenantId, companyId, productId: line.productId } })
             : await tx.lotSerial.findUnique({
-                where: { companyId_productId_lotNumber: { companyId, productId: line.productId, lotNumber: targetLotNumber! } },
-              });
+              where: { companyId_productId_lotNumber: { companyId, productId: line.productId, lotNumber: targetLotNumber! } },
+            });
 
           if (lot && !isOutgoing && line.product.trackingMethod === 'SERIAL') {
             // Odoo stock.quant check_quantity: "The serial number has already been assigned"
@@ -1071,7 +1057,7 @@ export class StockOperationsService {
             // otherwise the goods of a backorder would stop at the first step (e.g. stay in the input location)
             let previousOld = op.id;
             let previousNew = backorder.id;
-            for (;;) {
+            for (; ;) {
               const step = await tx.stockOperation.findFirst({ where: { chainedPredecessorId: previousOld, companyId } });
               if (!step) break;
               const copyNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, step.type);
@@ -1474,18 +1460,16 @@ export class StockOperationsService {
       return op;
     };
 
-    // 1. Components leave stock for the Production location; the valuation prices them
+    // Components leave stock for the Production location; the valuation prices them
     const consumeOp = await post(from.id, virtual.PRODUCTION, from.warehouseId, `Konsumsi bahan ${req.reference}`, consume.map((l) => ({ ...l, lotNumber: l.lotId ? (lotNumberOf.get(l.lotId) ?? null) : null })));
     await this.valuation.recordOperationValuation(tx, actor, consumeOp.id);
     const movements = await tx.stockMovement.findMany({ where: { operationId: consumeOp.id }, orderBy: { operationLine: { sequence: 'asc' } }, select: { productId: true, unitCost: true, totalValue: true } });
     const components = movements.map((m) => ({ productId: m.productId, totalValue: new Prisma.Decimal(m.totalValue), unitCost: new Prisma.Decimal(m.unitCost) }));
     const materialCost = components.reduce((a, c) => a.add(c.totalValue), ZERO);
 
-    // 2. Work-order cost goes into WIP as well
     const laborCost = req.laborCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const laborEntryId = laborCost.gt(0) ? await this.valuation.postProductionLabor(tx, actor, consumeOp.id, req.reference, laborCost) : null;
 
-    // 3. Finished goods (and by-products) enter stock at the accumulated cost, one line per lot or serial for tracked products
     const totalCost = materialCost.add(laborCost);
     const shares = byProductLines.map((x) => ({ x, total: totalCost.mul(x.costShare).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) }));
     const mainTotal = totalCost.sub(shares.reduce((a, sh) => a.add(sh.total), ZERO));
@@ -1719,10 +1703,6 @@ export class StockOperationsService {
       await this.assignWaiting(actor, [freed.locationId], freed.productIds);
     }
   }
-
-  // -------------------------------------------------------------
-  // SALES / PURCHASE INTEGRATION
-  // -------------------------------------------------------------
 
   /**
    * Idempotently ensure an open receipt/delivery exists for the outstanding quantities of a confirmed order.
@@ -2121,10 +2101,6 @@ export class StockOperationsService {
     return cancelled;
   }
 
-  // -------------------------------------------------------------
-  // HELPERS
-  // -------------------------------------------------------------
-
   private async lockAndLoad(tx: Prisma.TransactionClient, actor: InventoryActor, id: string, version: number) {
     const found = await this.ledger.lockOperation(tx, actor.tenantId, actor.companyId, id);
     if (!found) throw new NotFoundException('Stock operation not found');
@@ -2322,7 +2298,7 @@ export class StockOperationsService {
     }
   }
 
-  /** Reject over-receipt / over-delivery against the source order lines (no over-receipt policy in Phase 10). */
+  /** Reject over-receipt / over-delivery against the source order lines (no over-receipt policy). */
   private async assertWithinOrder(
     tx: Prisma.TransactionClient,
     actor: InventoryActor,
@@ -2441,7 +2417,6 @@ export class StockOperationsService {
     });
   }
 
-
   /**
    * Return Picking (Odoo 19 parity: stock.return.picking)
    * Creates a draft return transfer reversing source and destination locations.
@@ -2484,7 +2459,6 @@ export class StockOperationsService {
       throw new BadRequestException('A pick, pack or storage step of an order cannot be returned. Return the delivery or receipt of the order instead.');
     }
 
-    // Determine return operation type and inverted locations
     let returnType: StockOperationType;
     let sourceLocationId: string;
     let destinationLocationId: string;
@@ -2511,7 +2485,6 @@ export class StockOperationsService {
       throw new BadRequestException(`Operation type ${sourceOp.type} cannot be returned`);
     }
 
-    // Map existing returned quantities per original line
     const alreadyReturnedMap = new Map<string, Prisma.Decimal>();
     for (const ret of sourceOp.returns) {
       for (const line of ret.lines) {
@@ -2523,7 +2496,6 @@ export class StockOperationsService {
       }
     }
 
-    // Validate requested return lines
     const returnLinesData: Prisma.StockOperationLineCreateManyOperationInput[] = [];
     const sourceLinesMap = new Map(sourceOp.lines.map((l) => [l.id, l]));
 

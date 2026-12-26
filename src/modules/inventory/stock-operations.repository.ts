@@ -70,7 +70,7 @@ const movementInclude = {
 
 @Injectable()
 export class StockOperationsRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async generateDocumentNumber(
     tx: Prisma.TransactionClient,
@@ -127,13 +127,13 @@ export class StockOperationsRepository {
       ...(q.productId ? { lines: { some: { productId: q.productId } } } : {}),
       ...(q.search
         ? {
-            OR: [
-              { documentNumber: { contains: q.search, mode: 'insensitive' } },
-              { partner: { name: { contains: q.search, mode: 'insensitive' } } },
-              { salesOrder: { documentNumber: { contains: q.search, mode: 'insensitive' } } },
-              { purchaseOrder: { documentNumber: { contains: q.search, mode: 'insensitive' } } },
-            ],
-          }
+          OR: [
+            { documentNumber: { contains: q.search, mode: 'insensitive' } },
+            { partner: { name: { contains: q.search, mode: 'insensitive' } } },
+            { salesOrder: { documentNumber: { contains: q.search, mode: 'insensitive' } } },
+            { purchaseOrder: { documentNumber: { contains: q.search, mode: 'insensitive' } } },
+          ],
+        }
         : {}),
     };
     const [total, rows] = await Promise.all([
@@ -204,10 +204,6 @@ export class StockOperationsRepository {
     });
     return rows.map((m) => toMovementDto(m));
   }
-
-  // -------------------------------------------------------------
-  // MAPPING
-  // -------------------------------------------------------------
 
   private toListDto(op: OperationWithList): StockOperationListItemDto {
     return {

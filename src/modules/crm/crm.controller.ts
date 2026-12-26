@@ -38,7 +38,7 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 @Controller('crm')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class CrmController {
-  constructor(private readonly crmService: CrmService) {}
+  constructor(private readonly crmService: CrmService) { }
 
   private getActiveCompanyId(user: any): string {
     const companyId = user?.activeCompanyId || user?.companyId;
@@ -47,11 +47,6 @@ export class CrmController {
     }
     return companyId;
   }
-
-
-  // -------------------------------------------------------------
-  // RULE-BASED LEAD ASSIGNMENT (Odoo 19 crm_assignment parity)
-  // -------------------------------------------------------------
 
   @Post('assignment/run')
   @RequirePermissions('crm.manage')
@@ -74,10 +69,6 @@ export class CrmController {
     return result.assignments[0] || { message: 'No eligible salesperson or team found' };
   }
 
-  // -------------------------------------------------------------
-  // SALES FORECAST & PROBABILITY REPORTING
-  // -------------------------------------------------------------
-
   @Get('reports/forecast')
   // The forecast is the Reporting screen's data (menu and route need crm.reports.read); the overview dashboard stays on crm.read
   @RequirePermissions('crm.reports.read')
@@ -87,10 +78,6 @@ export class CrmController {
     const companyId = this.getActiveCompanyId(user);
     return this.crmService.getSalesForecast(user.tenantId, companyId);
   }
-
-  // -------------------------------------------------------------
-  // DUPLICATE DETECTION
-  // -------------------------------------------------------------
 
   @Get('check-duplicate')
   @RequirePermissions('crm.read')
@@ -102,10 +89,6 @@ export class CrmController {
     return this.crmService.checkDuplicates(user.tenantId, companyId, dto);
   }
 
-  // -------------------------------------------------------------
-  // CUSTOMERS (contacts used by CRM records)
-  // -------------------------------------------------------------
-
   @Get('customers')
   @RequirePermissions('crm.read')
   async findCustomers(
@@ -115,10 +98,6 @@ export class CrmController {
     const companyId = this.getActiveCompanyId(user);
     return this.crmService.findCustomers(user.tenantId, companyId, query);
   }
-
-  // -------------------------------------------------------------
-  // LEADS
-  // -------------------------------------------------------------
 
   @Get('leads')
   @RequirePermissions('crm.read')
@@ -205,10 +184,6 @@ export class CrmController {
     const companyId = this.getActiveCompanyId(user);
     return this.crmService.archiveLead(user.tenantId, companyId, user.userId, id);
   }
-
-  // -------------------------------------------------------------
-  // OPPORTUNITIES
-  // -------------------------------------------------------------
 
   @Get('opportunities')
   @RequirePermissions('crm.read')
@@ -306,10 +281,6 @@ export class CrmController {
     return this.crmService.archiveOpportunity(user.tenantId, companyId, user.userId, id);
   }
 
-  // -------------------------------------------------------------
-  // SALES PIPELINE (KANBAN)
-  // -------------------------------------------------------------
-
   @Get('pipeline')
   @RequirePermissions('crm.read')
   async getPipeline(
@@ -324,10 +295,6 @@ export class CrmController {
       ownerId: isMyOnly ? user.userId : undefined,
     });
   }
-
-  // -------------------------------------------------------------
-  // ACTIVITIES
-  // -------------------------------------------------------------
 
   @Get('activities')
   @RequirePermissions('crm.read')
@@ -370,10 +337,6 @@ export class CrmController {
     return this.crmService.updateActivity(user.tenantId, companyId, user.userId, id, dto);
   }
 
-  // -------------------------------------------------------------
-  // PIPELINE STAGES CONFIGURATION
-  // -------------------------------------------------------------
-
   @Get('stages')
   @RequirePermissions('crm.read')
   async findStages(@CurrentUser() user: TenantContext) {
@@ -411,10 +374,6 @@ export class CrmController {
     const companyId = this.getActiveCompanyId(user);
     return this.crmService.deleteStage(user.tenantId, companyId, user.userId, id);
   }
-
-  // -------------------------------------------------------------
-  // REPORTING DASHBOARD
-  // -------------------------------------------------------------
 
   @Get('dashboard')
   @RequirePermissions('crm.read')

@@ -32,11 +32,7 @@ export class ChatterService {
     private readonly prisma: PrismaService,
     private readonly mailService: MailService,
     private readonly activitiesService: ActivitiesService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // CHATTER FEED (AGGREGATED TIMELINE)
-  // -------------------------------------------------------------
+  ) { }
 
   async getDocumentFeed(
     actor: CollaborationActor,
@@ -48,13 +44,11 @@ export class ChatterService {
     }
     assertDocumentAccess(actor, documentType);
 
-    // 1. Fetch pending & completed activities for this document
     const activities = await this.activitiesService.listActivities(actor, {
       documentType,
       documentId,
     });
 
-    // 2. Fetch chatter messages (notes, messages, tracking changes)
     const rawMessages = await this.prisma.chatterMessage.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -116,7 +110,6 @@ export class ChatterService {
       };
     });
 
-    // 3. Fetch all document attachments
     const rawAttachments = await this.prisma.chatterAttachment.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -156,7 +149,6 @@ export class ChatterService {
       createdAt: a.createdAt.toISOString(),
     }));
 
-    // 4. Fetch outbound mail history from MailLog
     const mailLogs = await this.mailService.getDocumentMailLogs(actor, documentType, documentId);
 
     return {
@@ -176,10 +168,6 @@ export class ChatterService {
       })),
     };
   }
-
-  // -------------------------------------------------------------
-  // CHATTER MESSAGES (LOG NOTES & DISCUSSIONS)
-  // -------------------------------------------------------------
 
   async createMessage(actor: CollaborationActor, dto: CreateChatterMessageDto): Promise<ChatterMessageDto> {
     if (!dto.documentType || !dto.documentId) {
@@ -253,10 +241,6 @@ export class ChatterService {
     };
   }
 
-  // -------------------------------------------------------------
-  // TRACKING CHANGES (SYSTEM AUDIT TRAIL)
-  // -------------------------------------------------------------
-
   async trackChanges(
     actor: CollaborationActor,
     documentType: string,
@@ -298,10 +282,6 @@ export class ChatterService {
       createdAt: created.createdAt.toISOString(),
     };
   }
-
-  // -------------------------------------------------------------
-  // ATTACHMENTS
-  // -------------------------------------------------------------
 
   async createAttachment(actor: CollaborationActor, dto: CreateChatterAttachmentDto): Promise<ChatterAttachmentDto> {
     if (!dto.documentType || !dto.documentId) {

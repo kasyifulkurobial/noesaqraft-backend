@@ -95,9 +95,6 @@ export class UsersService {
     return rows.map((r) => r.companyId);
   }
 
-  /**
-   * List all users within the authorized tenant
-   */
   async findAll(tenantId: string, viewer?: { actorId: string; isSystemAdmin: boolean }) {
     // A viewer who is not a system administrator sees the people of their own companies, with the memberships in those companies
     const visible = viewer && !viewer.isSystemAdmin ? await this.memberCompanyIds(tenantId, viewer.actorId) : null;
@@ -155,9 +152,6 @@ export class UsersService {
     }));
   }
 
-  /**
-   * Get specific user detail
-   */
   async findById(tenantId: string, id: string, viewer?: { actorId: string; isSystemAdmin: boolean }) {
     const visible = viewer && !viewer.isSystemAdmin ? await this.memberCompanyIds(tenantId, viewer.actorId) : null;
     const user = await this.prisma.user.findFirst({
@@ -217,15 +211,11 @@ export class UsersService {
     };
   }
 
-  /**
-   * Create new user and assign to companies
-   */
   async create(tenantId: string, dto: CreateUserDto, actorId: string, actorIsSystemAdmin = false) {
     this.assertMayGrantRoles(dto.roleCodes, actorIsSystemAdmin);
     await this.assertMayManageCompanies(tenantId, actorId, dto.companyIds, actorIsSystemAdmin);
     const emailLower = dto.email.trim().toLowerCase();
 
-    // Check duplicate
     const existing = await this.prisma.user.findUnique({
       where: {
         tenantId_email: { tenantId, email: emailLower },
@@ -236,7 +226,6 @@ export class UsersService {
       throw new ConflictException('A user with this email already exists');
     }
 
-    // Verify companies belong to tenant
     const companies = await this.prisma.company.findMany({
       where: {
         tenantId,
@@ -248,7 +237,6 @@ export class UsersService {
       throw new BadRequestException('Select at least one valid company');
     }
 
-    // Find requested roles in tenant
     const roles = await this.prisma.role.findMany({
       where: {
         tenantId,
@@ -262,7 +250,6 @@ export class UsersService {
 
     const passwordHash = PasswordUtil.hash(dto.password);
 
-    // Create user in a single transaction
     const newUser = await this.prisma.$transaction(async (tx) => {
       // Licensed active-user limit, checked under a lock in the same transaction as the insert
       await this.entitlements.assertWithinUsageLimit(tx, 'maxActiveUsers');
@@ -277,7 +264,6 @@ export class UsersService {
         },
       });
 
-      // Create memberships
       for (let i = 0; i < companies.length; i++) {
         const comp = companies[i]!;
         const membership = await tx.membership.create({
@@ -290,7 +276,6 @@ export class UsersService {
           },
         });
 
-        // Assign roles to membership
         for (const role of roles) {
           await tx.membershipRole.create({
             data: {
@@ -321,9 +306,6 @@ export class UsersService {
     return this.findById(tenantId, newUser.id);
   }
 
-  /**
-   * Update existing user
-   */
   async update(tenantId: string, id: string, dto: UpdateUserDto, actorId: string, actorIsSystemAdmin = false) {
     const user = await this.prisma.user.findFirst({
       where: { id, tenantId },
@@ -368,9 +350,6 @@ export class UsersService {
     return this.findById(tenantId, updated.id);
   }
 
-  /**
-   * Assign or update user's membership and roles for a company
-   */
   async assignMembership(
     tenantId: string,
     userId: string,
@@ -407,7 +386,6 @@ export class UsersService {
     });
 
     await this.prisma.$transaction(async (tx) => {
-      // Find or create membership
       let membership = await tx.membership.findUnique({
         where: {
           userId_companyId: { userId, companyId: dto.companyId },
@@ -429,12 +407,10 @@ export class UsersService {
       // The roles being replaced are kept for the audit row: it must say from what to what
       const previousRoleCodes = (await tx.membershipRole.findMany({ where: { membershipId: membership.id }, select: { role: { select: { code: true } } } })).map((r) => r.role.code).sort();
 
-      // Delete existing role assignments
       await tx.membershipRole.deleteMany({
         where: { membershipId: membership.id },
       });
 
-      // Insert new role assignments
       for (const role of roles) {
         await tx.membershipRole.create({
           data: {

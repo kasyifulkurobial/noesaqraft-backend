@@ -1,9 +1,6 @@
 import { ModuleManifest, ModuleInstallationPlan } from '@nusa-erp/core-manifest';
 
 export class DependencyResolver {
-  /**
-   * Validate manifest structure and sanity
-   */
   static validateManifest(manifest: ModuleManifest): void {
     if (!manifest.id || typeof manifest.id !== 'string' || manifest.id.trim() === '') {
       throw new Error(`Manifest validation error: module ID is required.`);
@@ -39,9 +36,6 @@ export class DependencyResolver {
     }
   }
 
-  /**
-   * Check for duplicate module IDs in a list of manifests
-   */
   static checkDuplicateIds(manifests: ModuleManifest[]): void {
     const seen = new Set<string>();
     for (const m of manifests) {
@@ -90,9 +84,6 @@ export class DependencyResolver {
     }
   }
 
-  /**
-   * Compute topological installation plan for a target module
-   */
   static resolveInstallationPlan(
     targetModuleId: string,
     installedActiveIds: Set<string>,

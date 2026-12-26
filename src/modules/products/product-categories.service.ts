@@ -130,9 +130,6 @@ export class ProductCategoriesService {
       .sort((a, b) => (a.completeName ?? a.name).localeCompare(b.completeName ?? b.name));
   }
 
-  /**
-   * Find single category by ID
-   */
   async findById(tenantId: string, companyId: string, id: string): Promise<ProductCategoryDto> {
     await this.assertModuleActive(tenantId);
     const all = await this.findAll(tenantId, companyId);
@@ -216,9 +213,6 @@ export class ProductCategoriesService {
     return { id: created.id, code: created.code, description: created.description };
   }
 
-  /**
-   * Create category
-   */
   async create(
     tenantId: string,
     companyId: string,
@@ -297,9 +291,6 @@ export class ProductCategoriesService {
     };
   }
 
-  /**
-   * Update category
-   */
   async update(
     tenantId: string,
     companyId: string,
@@ -403,9 +394,6 @@ export class ProductCategoriesService {
     };
   }
 
-  /**
-   * Delete category with reference protection
-   */
   async delete(tenantId: string, companyId: string, userId: string, id: string): Promise<{ success: boolean; message: string }> {
     await this.assertModuleActive(tenantId);
     const category = await this.prisma.productCategory.findFirst({

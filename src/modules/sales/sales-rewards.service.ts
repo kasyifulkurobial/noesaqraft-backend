@@ -221,11 +221,7 @@ export class SalesRewardsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly repository: SalesRepository,
-  ) {}
-
-  // -------------------------------------------------------------
-  // WHAT AN ORDER MAY USE
-  // -------------------------------------------------------------
+  ) { }
 
   /** Why the program cannot discount an order (null when it can); `checkUsage` adds the limits, counted from the confirmed sales */
   private async problemOf(
@@ -379,10 +375,6 @@ export class SalesRewardsService {
       if (problem) throw new BadRequestException(`The discount "${program.name}" can no longer be applied: ${problem}. Remove it from the order to confirm.`);
     }
   }
-
-  // -------------------------------------------------------------
-  // ENDPOINTS
-  // -------------------------------------------------------------
 
   private async assertSales(tenantId: string): Promise<void> {
     if (!(await isModuleInstalled(this.prisma, tenantId, 'sales'))) {

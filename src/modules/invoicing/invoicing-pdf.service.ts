@@ -1,8 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { PdfService, taxRowsFor } from '../../common/pdf/pdf.service';
 import { InvoicesService, InvoicingActor } from './invoices.service';
 import { PaymentsService } from './payments.service';
+import { BatchPaymentsService } from './batch-payments.service';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { computePaymentSchedule, describeTaxId, type PaymentTermDelayType } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
@@ -28,6 +29,7 @@ export class InvoicingPdfService {
     private readonly pdf: PdfService,
     private readonly invoices: InvoicesService,
     private readonly payments: PaymentsService,
+    private readonly batches: BatchPaymentsService,
     private readonly companyProfile: CompanyProfileService,
     private readonly taxes: TaxesService,
   ) {}
@@ -120,6 +122,7 @@ export class InvoicingPdfService {
 
   async paymentPdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {
     const p = await this.payments.get(actor, id);
+    if (p.status === 'DRAFT') throw new BadRequestException('Confirm the payment before printing its receipt');
     const company = await this.company(actor);
     const active = p.allocations.filter((a) => a.status === 'ACTIVE' || p.status === 'CANCELLED');
     const buffer = await this.pdf.generateCommercialDocumentPdf({
@@ -149,6 +152,46 @@ export class InvoicingPdfService {
       footerNote: NOT_TAX_DOCUMENT,
     });
     return { buffer, filename: `${p.paymentNumber.replace(/\//g, '-')}.pdf` };
+  }
+
+  /** The list handed to the bank: who gets how much, on which account */
+  async batchPdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {
+    const b = await this.batches.get(actor, id);
+    const payments = b.payments.filter((p) => p.status !== 'CANCELLED');
+    const accounts = await this.prisma.payment.findMany({ where: { id: { in: payments.map((p) => p.id) } }, select: { id: true, partnerBankAccount: true } });
+    const accountOf = new Map(accounts.map((a) => [a.id, a.partnerBankAccount]));
+    const amount = Number(b.amount);
+    const buffer = await this.pdf.generateCommercialDocumentPdf({
+      documentType: 'BATCH_PAYMENT',
+      documentTitle: b.direction === 'OUTBOUND' ? 'DAFTAR PEMBAYARAN BANK' : 'DAFTAR PENERIMAAN BANK',
+      documentNumber: b.name,
+      date: idDate(b.date),
+      validOrArrivalDateLabel: 'Metode',
+      validOrArrivalDate: b.methodLine,
+      company: await this.company(actor),
+      partner: { label: 'Bank', name: `${b.journalCode} — ${b.journalName}` },
+      creatorName: b.createdByName,
+      currencyCode: 'IDR',
+      lines: payments.map((p, i) => {
+        const account = accountOf.get(p.id);
+        return {
+          sequence: i + 1,
+          productName: p.partnerName,
+          description: [p.paymentNumber, account ? `${account.bankName} ${account.accountNumber} a.n. ${account.accountHolder}` : null, p.reference].filter(Boolean).join(' · '),
+          quantity: 1,
+          uom: '',
+          unitPrice: Number(p.amount),
+          discountPercent: 0,
+          totalAmount: Number(p.amount),
+        };
+      }),
+      subtotal: amount,
+      discountTotal: 0,
+      totalAmount: amount,
+      notes: null,
+      footerNote: NOT_TAX_DOCUMENT,
+    });
+    return { buffer, filename: `${b.name.replace(/[^A-Za-z0-9-]+/g, '-')}.pdf` };
   }
 
   private async company(actor: InvoicingActor) {

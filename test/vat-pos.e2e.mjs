@@ -1,4 +1,4 @@
-// Phase 17.2c — PPN at the POS (tax-inclusive and exclusive prices), cash rounding, refunds and reports E2E suite.
+// PPN at the POS (tax-inclusive and exclusive prices), cash rounding, refunds and reports E2E suite.
 //
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/vat-pos.e2e.mjs

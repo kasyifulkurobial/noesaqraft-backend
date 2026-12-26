@@ -26,9 +26,9 @@ export interface OrderLineInfo {
   discountPercent: Prisma.Decimal;
   uomFactor: Prisma.Decimal;
   baseFactor: Prisma.Decimal | null;
-  /** The order line's tax snapshot, carried onto invoice lines (Phase 17.2) */
+  /** The order line's tax snapshot, carried onto invoice lines */
   tax: TaxSnapshot;
-  /** Analytic tags of a purchase order line, copied onto the vendor bill line (Phase 18.8) */
+  /** Analytic tags of a purchase order line, copied onto the vendor bill line */
   analyticDistribution: Record<string, number> | null;
 }
 

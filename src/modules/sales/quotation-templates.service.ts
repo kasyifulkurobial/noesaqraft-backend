@@ -326,7 +326,6 @@ export class QuotationTemplatesService {
       });
 
       if (linesData) {
-        // Replace lines with updated array
         await tx.quotationTemplateLine.deleteMany({
           where: { templateId: id },
         });

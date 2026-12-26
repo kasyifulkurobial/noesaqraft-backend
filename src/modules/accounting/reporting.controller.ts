@@ -10,8 +10,8 @@ import type { AccountingActor } from './accounts.service';
 import { ReportsService } from './reports.service';
 import { CashFlowService } from './cash-flow.service';
 import { ManagementReportsService } from './management-reports.service';
-import { QueryAgedBalancesDto, QueryPartnerLedgerDto } from '../invoicing/dto/invoicing.dto';
-import { QueryAsOfDto, QueryBalanceSheetExportDto, QueryLedgerDto, QueryRangeDto } from './dto/accounting.dto';
+import { QueryAgedBalancesDto, QueryPartnerLedgerDto, QueryPartnerLedgerExportDto } from '../invoicing/dto/invoicing.dto';
+import { QueryAsOfDto, QueryBalanceSheetExportDto, QueryLedgerDto, QueryRangeDto, QueryReportExportDto } from './dto/accounting.dto';
 import { QueryCashFlowDto, QueryInvoiceAnalysisDto } from './dto/analytic.dto';
 
 function actor(user: AuthenticatedRequestUser): AccountingActor {
@@ -50,13 +50,86 @@ export class ReportingController {
   @Get('reports/trial-balance')
   @RequireAnyPermission(...REPORTS)
   trialBalance(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.reports.trialBalance(actor(user), q.dateFrom, q.dateTo);
+    return this.reports.trialBalance(actor(user), q.dateFrom, q.dateTo, {
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      journalIds: q.journalIds,
+    });
+  }
+
+  @Get('reports/trial-balance/export')
+  @RequireAnyPermission(...REPORTS)
+  async trialBalanceExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryReportExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const out = await this.reports.exportTrialBalance(actor(user), format, {
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      journalIds: q.journalIds,
+      rounding: q.rounding,
+      hideZero: q.hideZero,
+      splitColumns: q.splitColumns,
+      groupByType: q.groupByType,
+      search: q.search,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
+  }
+
+  @Get('reports/general-ledger/export')
+  @RequireAnyPermission(...LEDGER)
+  async generalLedgerExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryReportExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const out = await this.reports.exportGeneralLedger(actor(user), format, {
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+      journalIds: q.journalIds,
+      accountId: q.accountId,
+      rounding: q.rounding,
+      unfoldAll: q.unfoldAll,
+      hideZero: q.hideZero,
+      unfolded,
+      search: q.search,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 
   @Get('reports/profit-loss')
   @RequireAnyPermission(...REPORTS)
   profitLoss(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.reports.profitLoss(actor(user), q.dateFrom, q.dateTo, q.compare ?? false);
+    return this.reports.profitLoss(actor(user), q.dateFrom, q.dateTo, {
+      compare: q.compare ?? false,
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      journalIds: q.journalIds,
+    });
+  }
+
+  @Get('reports/profit-loss/export')
+  @RequireAnyPermission(...REPORTS)
+  async profitLossExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryReportExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const out = await this.reports.exportProfitLoss(actor(user), format, {
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+      compare: q.compare,
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      journalIds: q.journalIds,
+      variant: q.variant,
+      periodOrder: q.periodOrder,
+      rounding: q.rounding,
+      unfoldAll: q.unfoldAll,
+      hideZero: q.hideZero,
+      unfolded,
+      search: q.search,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 
   @Get('reports/balance-sheet')
@@ -100,9 +173,40 @@ export class ReportingController {
     return this.invoicingReports.partnerLedger(actor(user), {
       side: q.side ?? 'ALL',
       partnerId: q.partnerId,
+      partnerIds: q.partnerIds,
+      journalIds: q.journalIds,
+      unreconciled: q.unreconciled,
+      search: q.search,
       dateFrom: q.dateFrom,
       dateTo: q.dateTo,
     });
+  }
+
+  @Get('reports/partner-ledger/export')
+  @RequireAnyPermission(...REPORTS)
+  async partnerLedgerExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPartnerLedgerExportDto, @Res() res: Response) {
+    const a = actor(user);
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const dto = await this.invoicingReports.partnerLedger(a, {
+      side: q.side ?? 'ALL',
+      partnerId: q.partnerId,
+      partnerIds: q.partnerIds,
+      journalIds: q.journalIds,
+      unreconciled: q.unreconciled,
+      search: q.search,
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+    });
+    const out = await this.reports.exportPartnerLedger(a, format, dto, {
+      journalIds: q.journalIds,
+      rounding: q.rounding,
+      unfoldAll: q.unfoldAll,
+      hideZero: q.hideZero,
+      unfolded,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 
   @Get('reports/cash-flow')
@@ -114,7 +218,24 @@ export class ReportingController {
   @Get('reports/cash-flow/export')
   @RequireAnyPermission(...REPORTS)
   async cashFlowExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryCashFlowDto, @Res() res: Response) {
-    const report = await this.cashFlow.report(actor(user), { dateFrom: q.dateFrom, dateTo: q.dateTo, journalIds: journalIds(q.journalIds) });
+    const jIds = journalIds(q.journalIds);
+    if (q.format === 'pdf' || q.format === 'xlsx') {
+      const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      const out = await this.cashFlow.exportReport(actor(user), q.format, {
+        dateFrom: q.dateFrom,
+        dateTo: q.dateTo,
+        journalIds: jIds,
+        rounding: q.rounding,
+        unfoldAll: q.unfoldAll,
+        hideZero: q.hideZero,
+        unfolded,
+        search: q.search,
+      });
+      res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+      res.end(out.buffer);
+      return;
+    }
+    const report = await this.cashFlow.report(actor(user), { dateFrom: q.dateFrom, dateTo: q.dateTo, journalIds: jIds });
     const csv = this.cashFlow.toCsv(report);
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="cash-flow-${report.dateFrom}-${report.dateTo}.csv"` });
     res.end(csv);

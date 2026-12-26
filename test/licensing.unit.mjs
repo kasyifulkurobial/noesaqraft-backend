@@ -1,4 +1,4 @@
-// Phase 15 — license verifier, lifecycle and service-level entitlement checks (no API or database needed).
+// License verifier, lifecycle and service-level entitlement checks (no API or database needed).
 // Run after `npx nest build`: node --test test/licensing.unit.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

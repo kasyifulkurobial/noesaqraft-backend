@@ -1,4 +1,4 @@
-// Phase 18.5b — Reordering Rules & Automated Min/Max Replenishment E2E suite.
+// Reordering Rules & Automated Min/Max Replenishment E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -74,7 +74,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -91,7 +90,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // Master Lookups
   let baseUom;
   let warehouse;
   let internalLocation;
@@ -122,7 +120,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     });
     assert.ok(internalLocation, 'Found internal stock location');
 
-    // Create a preferred vendor
     vendor = await prisma.contact.create({
       data: {
         tenantId: user.tenantId,
@@ -136,7 +133,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.ok(vendor.id, 'Created vendor');
   });
 
-  // 2. Product Setup
   let product;
   await t.test('Create Goods Product', async () => {
     const res = await api('POST', '/products', {
@@ -156,7 +152,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.ok(product.id, 'Product created');
   });
 
-  // 3. Reordering Rule Validation (min > max rejection)
   await t.test('Validation: Reject minQuantity > maxQuantity', async () => {
     const res = await api('POST', '/inventory/reordering-rules', {
       token,
@@ -170,7 +165,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(res.status, 400, 'Expected HTTP 400 for minQuantity > maxQuantity');
   });
 
-  // 4. Create Reordering Rule
   let createdRule;
   await t.test('Create Reordering Rule successfully', async () => {
     const res = await api('POST', '/inventory/reordering-rules', {
@@ -195,7 +189,7 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(createdRule.vendorId, vendor.id);
   });
 
-  // 5. Conflict Check: Duplicate rule for same product + location
+  // Conflict Check: Duplicate rule for same product + location
   await t.test('Reject duplicate rule for same product & location', async () => {
     const res = await api('POST', '/inventory/reordering-rules', {
       token,
@@ -209,7 +203,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(res.status, 409, 'Expected HTTP 409 Conflict for duplicate rule');
   });
 
-  // 6. Query Reordering Rules List
   await t.test('List Reordering Rules with OnHand & Forecasted stock', async () => {
     const res = await api('GET', `/inventory/reordering-rules?productId=${product.id}`, { token });
     ok(res, 'Get reordering rules');
@@ -221,7 +214,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(Number(item.currentForecasted), 0, 'Forecasted quantity is 0');
   });
 
-  // 7. Replenishment Evaluation (Shortfall detection)
   let suggestion;
   await t.test('Get Replenishment suggestions (Deficit calculation)', async () => {
     const res = await api('GET', '/inventory/replenishment', { token });
@@ -238,7 +230,7 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(suggestion.vendorName, vendor.name);
   });
 
-  // 8. Run Replenishment -> Auto-generate Draft Purchase Order
+  // Run Replenishment -> Auto-generate Draft Purchase Order
   let generatedOrder;
   await t.test('Execute Replenishment order generation', async () => {
     const res = await api('POST', '/inventory/replenishment/order', {
@@ -259,7 +251,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     ctx.purchaseOrders.push(generatedOrder.purchaseOrderId);
     assert.equal(generatedOrder.vendorName, vendor.name);
 
-    // Verify PO in database
     const po = await prisma.purchaseOrder.findUnique({
       where: { id: generatedOrder.purchaseOrderId },
       include: { lines: true },
@@ -273,9 +264,8 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     assert.equal(Number(po.lines[0].unitPrice), 45000);
   });
 
-  // 9. Incoming Stock simulation: When receipt is scheduled, forecasted stock increases
+  // Incoming Stock simulation: When receipt is scheduled, forecasted stock increases
   await t.test('Forecasted stock considers incoming receipts', async () => {
-    // Create an incoming draft RECEIPT operation for 50 units
     const receiptRes = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -306,7 +296,6 @@ test('Nusa ERP — Reordering Rules & Automated Min/Max Replenishment (Phase 18.
     );
   });
 
-  // 10. Update & Delete Reordering Rule
   await t.test('Update and Delete Reordering Rule', async () => {
     const updateRes = await api('PUT', `/inventory/reordering-rules/${createdRule.id}`, {
       token,

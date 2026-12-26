@@ -253,7 +253,6 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
     assert.equal(prod.status, 201, `Product create failed: ${JSON.stringify(prod.data)}`);
     assert.equal(prod.data.salesInvoicePolicy, 'DELIVERED');
 
-    // Receive 10 units into stock
     const rec = await api('/inventory/operations', {
       method: 'POST',
       token,
@@ -301,7 +300,6 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
     });
     assert.equal(earlyInv.status, 400, `Expected 400 invoicing DELIVERED product before shipment, got ${earlyInv.status}`);
 
-    // Find auto-generated delivery via Inventory sales-order integration summary and validate it
     const summaryRes = await api(`/inventory/integrations/sales-orders/${so.data.id}`, { token });
     assert.equal(summaryRes.status, 200, `Summary failed: ${JSON.stringify(summaryRes.data)}`);
     const ops = summaryRes.data.operations || summaryRes.data.deliveries || [];

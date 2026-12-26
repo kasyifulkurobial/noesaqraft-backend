@@ -1,4 +1,4 @@
-// Phase 18.3 — Activities & Chatter E2E Suite
+// Activities & Chatter E2E Suite
 // Run via: node --test test/activities-chatter.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -251,7 +251,6 @@ test('Phase 18.3 — Activities & Chatter E2E Suite', async (t) => {
     assert.equal(att.fileSize, 10240);
     attachmentId = att.id;
 
-    // Retrieve single attachment
     const getRes = await fetch(`${BASE_URL}/chatter/attachments/${attachmentId}`, {
       headers: { Cookie: adminCookie },
     });
@@ -271,15 +270,12 @@ test('Phase 18.3 — Activities & Chatter E2E Suite', async (t) => {
     assert.equal(feed.documentType, 'CRM_RECORD');
     assert.equal(feed.documentId, testDocId);
 
-    // Verify activities presence
     assert.ok(Array.isArray(feed.activities));
     assert.ok(feed.activities.length >= 2, 'Should include completed & cancelled activities');
 
-    // Verify messages presence
     assert.ok(Array.isArray(feed.messages));
     assert.ok(feed.messages.length >= 3, 'Should include log note, message, and auto audit entries');
 
-    // Verify attachments presence
     assert.ok(Array.isArray(feed.attachments));
     assert.ok(feed.attachments.some((a) => a.id === attachmentId), 'Uploaded attachment must be in feed');
   });

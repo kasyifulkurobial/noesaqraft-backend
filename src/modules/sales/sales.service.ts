@@ -108,11 +108,8 @@ export class SalesService {
     private readonly taxes: TaxesService,
     private readonly hooks: PostingHooksService,
     private readonly rewards: SalesRewardsService,
-  ) {}
+  ) { }
 
-  // -------------------------------------------------------------
-  // MODULE ACTIVATION GUARD CHECK
-  // -------------------------------------------------------------
   private async assertModuleActive(tenantId: string): Promise<void> {
     const install = await this.prisma.moduleInstallation.findFirst({
       where: { tenantId, moduleId: 'sales', status: 'INSTALLED' },
@@ -123,10 +120,6 @@ export class SalesService {
       );
     }
   }
-
-  // -------------------------------------------------------------
-  // QUERY METHODS
-  // -------------------------------------------------------------
 
   async findQuotations(
     tenantId: string,
@@ -242,10 +235,6 @@ export class SalesService {
     return priceList.items;
   }
 
-  // -------------------------------------------------------------
-  // CREATE QUOTATION / SALES ORDER
-  // -------------------------------------------------------------
-
   /** The unit price and discount a new line gets, per unit of the line: the same calculation that prices a saved line without one */
   async priceLines(tenantId: string, companyId: string, dto: PriceSalesLinesDto): Promise<Array<{ unitPrice: number; discountPercent: number | null }>> {
     await this.assertModuleActive(tenantId);
@@ -325,7 +314,6 @@ export class SalesService {
       throw new BadRequestException('A sales document needs at least one product line');
     }
 
-    // 1. Validate Customer
     const customer = await this.prisma.contact.findFirst({
       where: { id: dto.customerId, tenantId, companyId, isActive: true },
       include: {
@@ -343,7 +331,6 @@ export class SalesService {
     const invoiceAddressDefault = addressLine(pickAddress(customer.addresses, 'INVOICE'));
     const deliveryAddressDefault = addressLine(pickAddress(customer.addresses, 'DELIVERY'));
 
-    // 2. Validate Optional CRM Opportunity
     if (dto.opportunityId) {
       const opp = await this.prisma.crmRecord.findFirst({
         where: {
@@ -375,7 +362,6 @@ export class SalesService {
       utmSource: [dto.utmSourceId],
     });
 
-    // 3. Compute and Validate Order Lines
     const effectiveOrderDate = dto.quotationDate ? new Date(dto.quotationDate) : new Date();
     const { computedLines, docSubtotal, docDiscountTotal, docTaxTotal, docTotalAmount, docMargin, docMarginPercent } =
       await this.computeOrderLines(tenantId, companyId, lines, dto.priceListId, dto.currencyCode || 'IDR', effectiveOrderDate);
@@ -391,7 +377,6 @@ export class SalesService {
       }
     }
 
-    // 4. Atomic Execution inside Transaction
     const currentYear = dto.quotationDate
       ? new Date(dto.quotationDate).getFullYear()
       : new Date().getFullYear();
@@ -483,12 +468,12 @@ export class SalesService {
           },
           ...(dto.tagIds && dto.tagIds.length > 0
             ? {
-                tags: {
-                  create: dto.tagIds.map((tagId) => ({
-                    tagId,
-                  })),
-                },
-              }
+              tags: {
+                create: dto.tagIds.map((tagId) => ({
+                  tagId,
+                })),
+              },
+            }
             : {}),
         },
       });
@@ -513,10 +498,6 @@ export class SalesService {
     const result = await this.findById(tenantId, companyId, createdOrder.id);
     return result;
   }
-
-  // -------------------------------------------------------------
-  // UPDATE QUOTATION
-  // -------------------------------------------------------------
 
   async updateSalesOrder(
     tenantId: string,
@@ -583,7 +564,6 @@ export class SalesService {
       customerEmailSnapshot = customer.email || null;
     }
 
-    // Optional CRM Opportunity check
     if (dto.opportunityId) {
       const opp = await this.prisma.crmRecord.findFirst({
         where: { id: dto.opportunityId, tenantId, companyId, recordType: 'OPPORTUNITY' },
@@ -611,7 +591,6 @@ export class SalesService {
       await this.priceListItemsFor(tenantId, companyId, dto.priceListId, dto.currencyCode ?? existing.currencyCode, dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate, true);
     }
 
-    // Execute atomic update
     await this.prisma.$transaction(async (tx) => {
       // The status and lock were checked on a copy read before this transaction: claim the row on exactly that state, so a
       // confirm, a lock or another edit in between cannot be overwritten (the lines below would change a confirmed order)
@@ -637,7 +616,7 @@ export class SalesService {
       const effectiveDate = dto.quotationDate ? new Date(dto.quotationDate) : existing.quotationDate;
       const nextIsSubscription = Boolean(
         (dto.isSubscription !== undefined ? dto.isSubscription : existing.isSubscription) ||
-          (dto.subscriptionPlanId !== undefined ? dto.subscriptionPlanId : existing.subscriptionPlanId),
+        (dto.subscriptionPlanId !== undefined ? dto.subscriptionPlanId : existing.subscriptionPlanId),
       );
       const nextSubscriptionPlanId =
         dto.subscriptionPlanId !== undefined ? (dto.subscriptionPlanId || null) : existing.subscriptionPlanId;
@@ -674,7 +653,6 @@ export class SalesService {
         docMargin = comp.docMargin;
         docMarginPercent = comp.docMarginPercent;
 
-        // Delete previous lines and recreate
         await tx.salesOrderLine.deleteMany({
           where: { salesOrderId: id },
         });
@@ -977,13 +955,13 @@ export class SalesService {
         data: {
           ...(totals
             ? {
-                subtotal: totals.docSubtotal,
-                discountTotal: totals.docDiscountTotal,
-                taxTotal: totals.docTaxTotal,
-                totalAmount: totals.docTotalAmount,
-                margin: totals.docMargin,
-                marginPercent: totals.docMarginPercent,
-              }
+              subtotal: totals.docSubtotal,
+              discountTotal: totals.docDiscountTotal,
+              taxTotal: totals.docTaxTotal,
+              totalAmount: totals.docTotalAmount,
+              margin: totals.docMargin,
+              marginPercent: totals.docMarginPercent,
+            }
             : {}),
           customerReference: dto.customerReference !== undefined ? dto.customerReference : existing.customerReference,
           deliveryDate: dto.deliveryDate !== undefined ? (dto.deliveryDate ? new Date(dto.deliveryDate) : null) : existing.deliveryDate,
@@ -1035,10 +1013,6 @@ export class SalesService {
 
     return this.findById(tenantId, companyId, id);
   }
-
-  // -------------------------------------------------------------
-  // DUPLICATE / DELETE
-  // -------------------------------------------------------------
 
   /** A new draft with the customer, terms and lines of the document: new number, today's dates, no link to deliveries or invoices */
   async duplicateOrder(tenantId: string, companyId: string, userId: string, id: string): Promise<SalesOrderDetailDto & { skippedRewards: string[] }> {
@@ -1155,10 +1129,6 @@ export class SalesService {
     }
     return { deleted: true };
   }
-
-  // -------------------------------------------------------------
-  // WORKFLOW TRANSITIONS
-  // -------------------------------------------------------------
 
   async markAsSent(
     tenantId: string,
@@ -1470,10 +1440,6 @@ export class SalesService {
     return this.findById(tenantId, companyId, id);
   }
 
-  // -------------------------------------------------------------
-  // PRIVATE HELPER: VALIDATE & COMPUTE ORDER LINES
-  // -------------------------------------------------------------
-
   private async computeOrderLines(
     tenantId: string,
     companyId: string,
@@ -1577,7 +1543,6 @@ export class SalesService {
           ? new Prisma.Decimal(line.discountPercent)
           : new Prisma.Decimal(0);
 
-      // 1. Validate the product
       const product = productById.get(line.productId);
       if (!product) {
         throw new BadRequestException(
@@ -1714,10 +1679,10 @@ export class SalesService {
       validOrArrivalDateLabel: 'Berlaku Hingga',
       validOrArrivalDate: order.expirationDate
         ? new Date(order.expirationDate).toLocaleDateString('id-ID', {
-            year: 'numeric',
-            month: 'long',
-            day: 'numeric',
-          })
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        })
         : null,
       company: {
         name: company.name,
@@ -1759,10 +1724,6 @@ export class SalesService {
       termsAndConditions: order.termsAndConditions,
     });
   }
-
-  // -------------------------------------------------------------
-  // LOCK / UNLOCK / SET TO QUOTATION (Phase 18.2)
-  // -------------------------------------------------------------
 
   async lockOrder(
     tenantId: string,
@@ -1899,13 +1860,13 @@ export class SalesService {
           // A quotation is not a running or closed subscription: clear all subscription billing/close state
           ...(existing.isSubscription
             ? {
-                subscriptionState: 'DRAFT' as const,
-                nextInvoiceDate: null,
-                subscriptionStartDate: null,
-                subscriptionEndDate: null,
-                closeReasonId: null,
-                closeReasonDetail: null,
-              }
+              subscriptionState: 'DRAFT' as const,
+              nextInvoiceDate: null,
+              subscriptionStartDate: null,
+              subscriptionEndDate: null,
+              closeReasonId: null,
+              closeReasonDetail: null,
+            }
             : {}),
           updatedById: userId,
           version: { increment: 1 },
@@ -1913,7 +1874,6 @@ export class SalesService {
       });
       if (reset.count === 0) throw new ConflictException('This document was changed by another user. Reload and try again');
 
-      // Cancel any waiting or draft delivery operations
       await tx.stockOperation.updateMany({
         where: {
           salesOrderId: id,
@@ -1952,10 +1912,6 @@ export class SalesService {
 
     return this.findById(tenantId, companyId, id);
   }
-
-  // -------------------------------------------------------------
-  // EMAIL DISPATCH & WHATSAPP SHARE (Phase 18.2)
-  // -------------------------------------------------------------
 
   async sendOrderEmail(
     tenantId: string,

@@ -51,8 +51,8 @@ test('sales breakdown and template names', async (t) => {
     for (const name of ['PX', 'PY']) {
       products[name] = (await api('/products', { method: 'POST', token, body: { name: `${name}-${TAG}`, productType: 'SERVICE', baseUomId: uomId, salePrice: 100, purchasePrice: 50, canBeSold: true, canBePurchased: false } })).data.id;
     }
-    await order(c1.id, [['PX', 2, 1000]], { confirm: true, salespersonId: userId });   // 2000
-    await order(c1.id, [['PX', 1, 500], ['PY', 3, 100]], { confirm: true });           // 800
+    await order(c1.id, [['PX', 2, 1000]], { confirm: true, salespersonId: userId });
+    await order(c1.id, [['PX', 1, 500], ['PY', 3, 100]], { confirm: true });
     await order(c2.id, [['PY', 5, 100]]);                                              // draft
     await order(c2.id, [['PY', 1, 100]], { status: 'SENT' });                          // sent
   });

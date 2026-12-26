@@ -290,7 +290,6 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     assert.equal(await prisma.invoiceLine.count({ where: { invoiceId: doomed.id } }), 0, 'lines went with it');
     assert.ok((await prisma.auditLog.count({ where: { entityId: doomed.id, action: 'invoicing.document.deleted' } })) >= 1, 'audit log');
 
-    // duplicate
     const posted = await postInvoice(draft.id);
     status(await api('DELETE', `/invoicing/invoices/${draft.id}`, A()), 400, 'a posted document cannot be deleted');
     const copy = await api('POST', `/invoicing/invoices/${draft.id}/duplicate`, A());
@@ -471,7 +470,7 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     const group = (id) => full.find((n) => n.id === id);
     const labels = (id) => group(id)?.children?.map((c) => c.label);
     assert.deepEqual(labels('invoicing-customers-group'), ['Invoices', 'Credit Notes', 'Payments', 'Follow-ups']);
-    assert.deepEqual(labels('invoicing-vendors-group'), ['Bills', 'Payments']);
+    assert.deepEqual(labels('invoicing-vendors-group'), ['Bills', 'Refunds', 'Payments', 'Batch Payments', 'Products', 'Vendors']);
     assert.deepEqual(labels('invoicing-tax-reporting-group'), ['Statement Reports', 'Ledgers', 'Partner Reports', 'Taxes & Fiscal', 'Management']);
     assert.deepEqual(labels('invoicing-configuration-group'), ['Accounting', 'Invoicing', 'Online Payments']);
     assert.deepEqual(labels('accounting-accounting-group').slice(0, 3), ['Journal Entries', 'Bank & Cash', 'Reconciliation']);

@@ -220,7 +220,36 @@ export class QueryCashFlowDto {
   /** Comma separated journal ids; empty = all bank and cash journals */
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   journalIds?: string;
+
+  @IsOptional()
+  @IsIn(['csv', 'pdf', 'xlsx'])
+  format?: 'csv' | 'pdf' | 'xlsx';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unfoldAll?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  hideZero?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  unfolded?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
 }
 
 export class QueryInvoiceAnalysisDto {

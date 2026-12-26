@@ -282,10 +282,6 @@ export interface PaginatedCrmCustomersResponse {
   meta: { total: number; page: number; limit: number; totalPages: number };
 }
 
-// -------------------------------------------------------------
-// Reporting analysis (GET /crm/reports/analysis, /crm/reports/activities-analysis)
-// -------------------------------------------------------------
-
 export type CrmAnalysisDataset = 'pipeline' | 'leads' | 'forecast';
 export type CrmAnalysisGroupBy =
   | 'stage' | 'salesperson' | 'team' | 'source' | 'campaign' | 'tag'
@@ -329,9 +325,7 @@ export interface CrmActivitiesAnalysisReportDto {
   groups: CrmActivitiesAnalysisGroupDto[];
 }
 
-// -------------------------------------------------------------
 // Configuration: recurring plans, activity plans, settings
-// -------------------------------------------------------------
 
 export interface CrmRecurringPlanDto {
   id: string;

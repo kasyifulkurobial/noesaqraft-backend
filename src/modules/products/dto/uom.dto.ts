@@ -39,7 +39,7 @@ export class CreateUomDto {
   @IsBoolean()
   isBaseUnit?: boolean = false;
 
-  /** DJP unit code for e-Faktur (Phase 17.3); null clears it */
+  /** DJP unit code for e-Faktur; null clears it */
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
   @IsIn(CORETAX_UNIT_CODES.map((u) => u.code), { message: 'Unknown Coretax unit code' })
@@ -71,7 +71,7 @@ export class UpdateUomDto {
   @IsBoolean()
   isActive?: boolean;
 
-  /** DJP unit code for e-Faktur (Phase 17.3); null clears it */
+  /** DJP unit code for e-Faktur; null clears it */
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
   @IsIn(CORETAX_UNIT_CODES.map((u) => u.code), { message: 'Unknown Coretax unit code' })

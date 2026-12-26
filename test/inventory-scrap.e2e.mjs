@@ -1,4 +1,4 @@
-// Phase 18.5c — Scrap Orders & Virtual Scrap Location E2E suite.
+// Scrap Orders & Virtual Scrap Location E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -69,7 +69,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -86,7 +85,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // Master Lookups
   let baseUom;
   let warehouse;
   let internalLocation;
@@ -117,7 +115,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.ok(internalLocation, 'Found internal stock location');
   });
 
-  // 2. Create Products (Untracked & Lot-tracked)
   let productUntracked;
   let productTracked;
   let testLot;
@@ -153,7 +150,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     productTracked = resB.data;
     ctx.products.push(productTracked.id);
 
-    // Create a lot for product B
     const lotRes = await api('POST', '/inventory/lots', {
       token,
       body: {
@@ -166,7 +162,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     ctx.lots.push(testLot.id);
   });
 
-  // 3. Seed Initial Stock via Validated Incoming Receipts
   await t.test('Seed Initial Stock at Internal Location', async () => {
     // 20 pcs of untracked product
     const inOpA = await api('POST', '/inventory/operations', {
@@ -229,9 +224,7 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     ok(valB, 'Validated receipt B');
   });
 
-  // 4. Validation Rejections
   await t.test('Validation: Rejections on Invalid Scrap Creation', async () => {
-    // Zero/negative quantity
     const zeroRes = await api('POST', '/inventory/scraps', {
       token,
       body: {
@@ -266,7 +259,7 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.equal(unneededLotRes.status, 400, 'Expected 400 for lotId on untracked product');
   });
 
-  // 5. Scrap Order Lifecycle: Draft -> Validated
+  // Scrap Order Lifecycle: Draft -> Validated
   let draftScrap;
   await t.test('Create Draft Scrap Order and Validate', async () => {
     const createRes = await api('POST', '/inventory/scraps', {
@@ -291,7 +284,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.equal(Number(draftScrap.totalCost), 100000); // 5 * 20000
     assert.ok(draftScrap.scrapLocationCode.includes('SCRAP'), 'Defaulted to virtual scrap location');
 
-    // Now validate
     const valRes = await api('POST', `/inventory/scraps/${draftScrap.id}/validate`, {
       token,
       body: { reason: 'Pecah terkonfirmasi supervisor' },
@@ -304,7 +296,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.ok(validatedScrap.stockMovementId, 'Linked to stockMovementId');
     ctx.operations.push(validatedScrap.stockOperationId);
 
-    // Verify stock deduction in database
     const movements = await prisma.stockMovement.findMany({
       where: { operationId: validatedScrap.stockOperationId },
     });
@@ -314,7 +305,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.equal(Number(movements[0].quantity), 5);
   });
 
-  // 6. Insufficient Stock Rejection on Validate
   await t.test('Validation: Rejection when Scrap Quantity exceeds On-Hand Stock', async () => {
     // Current stock of untracked product: 20 - 5 = 15. Attempt to scrap 999
     const createBig = await api('POST', '/inventory/scraps', {
@@ -333,7 +323,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.equal(valFail.status, 400, 'Expected 400 for insufficient available stock');
   });
 
-  // 7. Auto-Validate Scrap Order with Lot Tracking
   let lotScrap;
   await t.test('Create and Auto-Validate Lot-Tracked Scrap Order', async () => {
     const res = await api('POST', '/inventory/scraps', {
@@ -366,7 +355,6 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.ok(lotMovements.length >= 2, 'Has receipt and scrap movements');
   });
 
-  // 8. Cancel Draft Scrap Order
   await t.test('Cancel Draft Scrap Order', async () => {
     const draftRes = await api('POST', '/inventory/scraps', {
       token,
@@ -390,19 +378,16 @@ test('Nusa ERP — Scrap Orders & Virtual Scrap Location (Phase 18.5c)', async (
     assert.equal(tryVal.status, 409, 'Expected 409 for validating cancelled scrap order');
   });
 
-  // 9. Query Scrap Orders List with Filters
   await t.test('Query Scrap Orders List with Filters', async () => {
     const resAll = await api('GET', '/inventory/scraps', { token });
     ok(resAll, 'List all scraps');
     assert.ok(Array.isArray(resAll.data.items), 'Returns array of items');
     assert.ok(resAll.data.items.length >= 3, 'Contains our created test scrap orders');
 
-    // Filter by VALIDATED
     const resVal = await api('GET', '/inventory/scraps?status=VALIDATED', { token });
     ok(resVal, 'List validated scraps');
     assert.ok(resVal.data.items.every((s) => s.status === 'VALIDATED'), 'All items are VALIDATED');
 
-    // Filter by Product
     const resProd = await api('GET', `/inventory/scraps?productId=${productTracked.id}`, { token });
     ok(resProd, 'List scraps by product');
     assert.ok(resProd.data.items.every((s) => s.productId === productTracked.id), 'All items match product');

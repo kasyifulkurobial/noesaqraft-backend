@@ -1,4 +1,4 @@
-// Phase 18.11 — FEFO lot picking, expiry confirmation and two-way traceability (Odoo 19 stock_lot + product_expiry)
+// FEFO lot picking, expiry confirmation and two-way traceability (Odoo 19 stock_lot + product_expiry)
 // Run against an isolated API and database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist-test/main.js
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/inventory-fefo.e2e.mjs

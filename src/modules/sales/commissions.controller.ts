@@ -54,10 +54,6 @@ export const CommissionsActiveGuard = ModuleActiveGuard('sales', 'Sales');
 export class CommissionsController {
   constructor(private readonly service: CommissionsService) {}
 
-  // -----------------------------------------------------------
-  // COMMISSION PLANS
-  // -----------------------------------------------------------
-
   @Get('plans')
   @RequirePermissions('sales.read')
   async listPlans(@CurrentUser() user: User) {
@@ -143,10 +139,6 @@ export class CommissionsController {
     return this.service.deletePlan(toActor(user), id);
   }
 
-  // -----------------------------------------------------------
-  // ADJUSTMENTS
-  // -----------------------------------------------------------
-
   @Get('adjustments')
   @RequirePermissions('sales.read')
   async listAdjustments(@CurrentUser() user: User, @Query('planId') planId?: string) {
@@ -177,10 +169,6 @@ export class CommissionsController {
   ) {
     return this.service.deleteAdjustment(toActor(user), id);
   }
-
-  // -----------------------------------------------------------
-  // ACHIEVEMENTS & COMMISSION REPORTS
-  // -----------------------------------------------------------
 
   @Get('achievements')
   @RequirePermissions('sales.read')

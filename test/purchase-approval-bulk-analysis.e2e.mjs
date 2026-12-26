@@ -1,4 +1,4 @@
-// Phase 18.7 — Purchase approval (two-step), mass actions and purchase analysis E2E suite
+// Purchase approval (two-step), mass actions and purchase analysis E2E suite
 // Run against an isolated API: API_URL=http://127.0.0.1:4100/api/v1 node --test test/purchase-approval-bulk-analysis.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -181,7 +181,6 @@ test('Phase 18.7 — Purchase approval, mass actions and analysis', async (t) =>
     const rfqList = await (await api(adminHeaders, 'GET', '/purchase/orders?isRfq=true&limit=100')).json();
     assert.ok(rfqList.items.some((x) => x.id === big.id && x.status === 'TO_APPROVE'));
 
-    // admin approves
     const approve = await api(adminHeaders, 'POST', `/purchase/orders/${big.id}/approve`);
     assert.strictEqual(approve.status, 201);
     const done = await approve.json();

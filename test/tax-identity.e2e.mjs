@@ -1,4 +1,4 @@
-// Phase 17.1 — Tax identity and company profile E2E suite.
+// Tax identity and company profile E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -148,7 +148,7 @@ test('Nusa ERP — Tax identity and company profile E2E (Phase 17.1)', async (t)
     ok(await patch({ nitku: '0012345678901000000000' }), 'restore NITKU');
 
     const audit = await prisma.auditLog.findFirst({ where: { entityId: ctx.hq, action: 'COMPANY_UPDATED' }, orderBy: { timestamp: 'desc' } });
-    // Z13: the trail keeps what the identity was and what it became (it prints on every tax document), not only the field names
+    // The trail keeps what the identity was and what it became (it prints on every tax document), not only the field names
     assert.deepEqual(audit?.payload, { updatedFields: ['nitku'], before: { nitku: null }, after: { nitku: '0012345678901000000000' } }, 'audit records the old and the new value');
   });
 

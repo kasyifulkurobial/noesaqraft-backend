@@ -45,7 +45,7 @@ export class ProductsService {
     private readonly audit: AuditService,
     private readonly taxes: TaxesService,
     private readonly hooks: PostingHooksService,
-  ) {}
+  ) { }
 
   /** The scanner looks packagings up before products, so a product with a packaging's barcode would never be reached. */
   private async assertBarcodeNotOnPackaging(companyId: string, barcode: string, client: Prisma.TransactionClient | PrismaService = this.prisma): Promise<void> {
@@ -107,9 +107,6 @@ export class ProductsService {
     }
   }
 
-  /**
-   * List products with server-side search, multi-filter, deterministic sorting, and pagination
-   */
   async findAll(
     tenantId: string,
     companyId: string,
@@ -269,7 +266,6 @@ export class ProductsService {
     };
   }
 
-  /** Resolve a category and all of its nested subcategories (Odoo 19 `child_of` domain). */
   private async resolveCategorySubtreeIds(tenantId: string, companyId: string, rootId: string): Promise<string[]> {
     const all = await this.prisma.productCategory.findMany({
       where: { tenantId, companyId },
@@ -323,9 +319,6 @@ export class ProductsService {
     return { breadcrumb: parts.join(' / '), parentName };
   }
 
-  /**
-   * Find product by ID with category and UoM details
-   */
   async findById(tenantId: string, companyId: string, id: string): Promise<ProductDetailDto> {
     await this.assertModuleActive(tenantId);
 
@@ -441,20 +434,20 @@ export class ProductsService {
       },
       purchaseUom: product.purchaseUom
         ? {
-            id: product.purchaseUom.id,
-            tenantId: product.purchaseUom.tenantId,
-            categoryId: product.purchaseUom.categoryId,
-            categoryName: product.purchaseUom.category.name,
-            name: product.purchaseUom.name,
-            symbol: product.purchaseUom.symbol,
-            conversionFactor: product.purchaseUom.conversionFactor.toString(),
-            roundingPrecision: product.purchaseUom.roundingPrecision.toString(),
-            isBaseUnit: product.purchaseUom.isBaseUnit,
-            isActive: product.purchaseUom.isActive,
-            coretaxUnitCode: product.purchaseUom.coretaxUnitCode,
-            createdAt: product.purchaseUom.createdAt.toISOString(),
-            updatedAt: product.purchaseUom.updatedAt.toISOString(),
-          }
+          id: product.purchaseUom.id,
+          tenantId: product.purchaseUom.tenantId,
+          categoryId: product.purchaseUom.categoryId,
+          categoryName: product.purchaseUom.category.name,
+          name: product.purchaseUom.name,
+          symbol: product.purchaseUom.symbol,
+          conversionFactor: product.purchaseUom.conversionFactor.toString(),
+          roundingPrecision: product.purchaseUom.roundingPrecision.toString(),
+          isBaseUnit: product.purchaseUom.isBaseUnit,
+          isActive: product.purchaseUom.isActive,
+          coretaxUnitCode: product.purchaseUom.coretaxUnitCode,
+          createdAt: product.purchaseUom.createdAt.toISOString(),
+          updatedAt: product.purchaseUom.updatedAt.toISOString(),
+        }
         : null,
       createdById: product.createdById,
       updatedById: product.updatedById,
@@ -463,9 +456,6 @@ export class ProductsService {
     };
   }
 
-  /**
-   * Create a new product with master validations
-   */
   async create(
     tenantId: string,
     companyId: string,
@@ -474,7 +464,6 @@ export class ProductsService {
   ): Promise<ProductDetailDto> {
     await this.assertModuleActive(tenantId);
 
-    // 1. Validate SKU uniqueness within company
     if (dto.internalReference) {
       const existingSku = await this.productsRepo.findBySku(companyId, dto.internalReference);
       if (existingSku) {
@@ -484,7 +473,6 @@ export class ProductsService {
       }
     }
 
-    // 2. Validate Barcode uniqueness within company
     if (dto.barcode) {
       const existingBarcode = await this.productsRepo.findByBarcode(companyId, dto.barcode);
       if (existingBarcode) {
@@ -495,7 +483,7 @@ export class ProductsService {
       await this.assertBarcodeNotOnPackaging(companyId, dto.barcode);
     }
 
-    // 3. Validate Category (must belong to same company)
+    // Validate Category (must belong to same company)
     if (dto.categoryId) {
       const category = await this.prisma.productCategory.findFirst({
         where: { id: dto.categoryId, tenantId, companyId },
@@ -506,7 +494,6 @@ export class ProductsService {
       this.assertActiveReference(category, 'product category');
     }
 
-    // 4. Validate Base UoM
     const baseUom = await this.prisma.uom.findFirst({
       where: { id: dto.baseUomId, tenantId },
       include: { category: true },
@@ -516,7 +503,6 @@ export class ProductsService {
     }
     this.assertActiveReference(baseUom, 'unit of measure');
 
-    // 5. Validate Purchase UoM compatibility
     if (dto.purchaseUomId) {
       const purchaseUom = await this.prisma.uom.findFirst({
         where: { id: dto.purchaseUomId, tenantId },
@@ -611,9 +597,6 @@ export class ProductsService {
     return this.findById(tenantId, companyId, created.id);
   }
 
-  /**
-   * Update product master data
-   */
   async update(
     tenantId: string,
     companyId: string,
@@ -629,7 +612,6 @@ export class ProductsService {
       throw new NotFoundException('Product not found.');
     }
 
-    // Check SKU uniqueness
     if (dto.internalReference !== undefined && dto.internalReference !== existing.internalReference) {
       if (dto.internalReference !== null) {
         const dupSku = await this.productsRepo.findBySku(companyId, dto.internalReference, id);
@@ -641,7 +623,6 @@ export class ProductsService {
       }
     }
 
-    // Check Barcode uniqueness
     if (dto.barcode !== undefined && dto.barcode !== existing.barcode) {
       if (dto.barcode !== null) {
         const dupBarcode = await this.productsRepo.findByBarcode(companyId, dto.barcode, id);
@@ -659,7 +640,6 @@ export class ProductsService {
     if (dto.productType !== undefined && dto.productType !== existing.productType) structureChanges.push('product type');
     // (the check itself runs with the update, under the stock lock: see below)
 
-    // Validate Category
     if (dto.categoryId !== undefined && dto.categoryId !== null) {
       const category = await this.prisma.productCategory.findFirst({
         where: { id: dto.categoryId, tenantId, companyId },
@@ -670,7 +650,6 @@ export class ProductsService {
       if (dto.categoryId !== existing.categoryId) this.assertActiveReference(category, 'product category');
     }
 
-    // Determine target base & purchase UoMs
     const targetBaseUomId = dto.baseUomId || existing.baseUomId;
     const targetPurchaseUomId =
       dto.purchaseUomId !== undefined ? dto.purchaseUomId : existing.purchaseUomId;
@@ -829,9 +808,6 @@ export class ProductsService {
     return this.findById(tenantId, companyId, id);
   }
 
-  /**
-   * Archive product (soft-delete)
-   */
   async archive(
     tenantId: string,
     companyId: string,
@@ -870,9 +846,6 @@ export class ProductsService {
     };
   }
 
-  /**
-   * Restore archived product
-   */
   async restore(
     tenantId: string,
     companyId: string,
@@ -1019,10 +992,6 @@ export class ProductsService {
       message: `Product "${product.name}" deleted.`,
     };
   }
-
-  // -------------------------------------------------------------
-  // PRODUCT IMAGE (PNG / JPEG up to 512 KB)
-  // -------------------------------------------------------------
 
   async getImage(tenantId: string, companyId: string, id: string) {
     await this.assertModuleActive(tenantId);

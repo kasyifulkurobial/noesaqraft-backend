@@ -34,9 +34,6 @@ export class ProductCategoriesController {
     return companyId;
   }
 
-  /**
-   * List all categories for active company
-   */
   @Get()
   @RequirePermissions('products.read')
   async findAll(@CurrentUser() user: TenantContext) {
@@ -60,9 +57,6 @@ export class ProductCategoriesController {
     return this.categoriesService.createAvataxCategory(user.tenantId, dto);
   }
 
-  /**
-   * Get category detail
-   */
   @Get(':id')
   @RequirePermissions('products.read')
   async findById(
@@ -73,9 +67,6 @@ export class ProductCategoriesController {
     return this.categoriesService.findById(user.tenantId, companyId, id);
   }
 
-  /**
-   * Create category
-   */
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions('products.categories.manage')
@@ -87,9 +78,6 @@ export class ProductCategoriesController {
     return this.categoriesService.create(user.tenantId, companyId, user.userId, dto);
   }
 
-  /**
-   * Update category
-   */
   @Patch(':id')
   @RequirePermissions('products.categories.manage')
   async update(
@@ -101,9 +89,6 @@ export class ProductCategoriesController {
     return this.categoriesService.update(user.tenantId, companyId, user.userId, id, dto);
   }
 
-  /**
-   * Delete category
-   */
   @Delete(':id')
   @RequirePermissions('products.categories.manage')
   async delete(

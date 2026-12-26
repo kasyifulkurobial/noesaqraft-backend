@@ -41,9 +41,6 @@ export class ContactsController {
     return companyId;
   }
 
-  /**
-   * List contacts with search, pagination, and multi-filter
-   */
   @Get()
   @RequirePermissions('contacts.read')
   async findAll(
@@ -96,9 +93,6 @@ export class ContactsController {
     return this.mergeService.findDuplicates(user.tenantId, companyId, query);
   }
 
-  /**
-   * Get detail of a single contact with addresses and hierarchy
-   */
   @Get(':id')
   @RequirePermissions('contacts.read')
   async findOne(
@@ -109,9 +103,6 @@ export class ContactsController {
     return this.contactsService.findOne(user.tenantId, companyId, id, canSeeContactFinancials(user));
   }
 
-  /**
-   * Create a new contact
-   */
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions('contacts.create')
@@ -123,9 +114,6 @@ export class ContactsController {
     return this.contactsService.create(user.tenantId, companyId, user.userId, dto, canSeeContactFinancials(user));
   }
 
-  /**
-   * Update existing contact
-   */
   @Patch(':id')
   @RequirePermissions('contacts.update')
   async update(
@@ -153,9 +141,6 @@ export class ContactsController {
     return this.mergeService.merge(user.tenantId, companyId, user.userId, id, dto.sourceIds, canSeeContactFinancials(user));
   }
 
-  /**
-   * Archive contact safely (soft-delete)
-   */
   @Post(':id/archive')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('contacts.archive')
@@ -167,9 +152,6 @@ export class ContactsController {
     return this.contactsService.archive(user.tenantId, companyId, user.userId, id);
   }
 
-  /**
-   * Restore archived contact
-   */
   @Post(':id/restore')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('contacts.archive')

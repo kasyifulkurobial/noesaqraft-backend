@@ -31,27 +31,18 @@ export class ModulesController {
     }
   }
 
-  /**
-   * Get full catalog of available modules with tenant-specific installation state
-   */
   @Get()
   @RequirePermissions('modules.read')
   async getCatalog(@CurrentUser() user: TenantContext) {
     return this.modulesService.getCatalog(user.tenantId);
   }
 
-  /**
-   * Get active installed modules available to user
-   */
   @Authenticated()
   @Get('installed')
   async getInstalledModules(@CurrentUser() user: TenantContext) {
     return this.modulesService.getInstalledModules(user.tenantId);
   }
 
-  /**
-   * Get dynamic contextual navigation items aggregated from active modules
-   */
   @Authenticated()
   @Get('navigation')
   async getNavigation(@CurrentUser() user: TenantContext) {
@@ -63,9 +54,6 @@ export class ModulesController {
     );
   }
 
-  /**
-   * Get details of a single module
-   */
   @Get(':id')
   @RequirePermissions('modules.read')
   async getModuleDetail(
@@ -75,9 +63,6 @@ export class ModulesController {
     return this.modulesService.getModule(user.tenantId, id);
   }
 
-  /**
-   * Calculate installation plan showing dependencies and changes
-   */
   @Post(':id/plan')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('modules.manage')
@@ -103,9 +88,6 @@ export class ModulesController {
     return this.modulesService.installModule(user.tenantId, id, user.userId);
   }
 
-  /**
-   * Safely disable an active module
-   */
   @Post(':id/disable')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('modules.manage')
@@ -117,9 +99,6 @@ export class ModulesController {
     return this.modulesService.disableModule(user.tenantId, id, user.userId);
   }
 
-  /**
-   * Re-enable a disabled module
-   */
   @Post(':id/enable')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('modules.manage')

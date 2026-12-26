@@ -1,4 +1,4 @@
-// Phase 17.2b — PPN on sales/purchase orders, product default taxes and order-to-invoice tax carry-over E2E suite.
+// PPN on sales/purchase orders, product default taxes and order-to-invoice tax carry-over E2E suite.
 //
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/vat-orders.e2e.mjs

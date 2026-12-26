@@ -93,9 +93,7 @@ export class SubcontractingService implements OnModuleInit {
     return { lines, owner, products, uoms };
   }
 
-  // ---------------------------------------------------------------
   // Receipt validated: complete the subcontract order
-  // ---------------------------------------------------------------
 
   private async onReceiptValidated(tx: Prisma.TransactionClient, ctx: DocumentPostingContext): Promise<void> {
     if (!(await this.installed(tx, ctx.tenantId))) return;
@@ -200,9 +198,7 @@ export class SubcontractingService implements OnModuleInit {
     return { destinationLocationId: await this.warehouses.ensureSubcontractLocation(tx, ctx.tenantId, ctx.companyId, vendorId) };
   }
 
-  // ---------------------------------------------------------------
   // Resupply on purchase order confirmation
-  // ---------------------------------------------------------------
 
   private async onPurchaseConfirmed(e: OrderLifecycleEvent): Promise<void> {
     if (!(await this.installed(this.prisma, e.tenantId))) return;
@@ -237,10 +233,6 @@ export class SubcontractingService implements OnModuleInit {
       }
     }
   }
-
-  // ---------------------------------------------------------------
-  // Screens
-  // ---------------------------------------------------------------
 
   private async heldAt(db: Db, companyId: string, locationId: string | null, productIds: string[]): Promise<Map<string, Prisma.Decimal>> {
     return locationId && productIds.length ? this.ledger.onHandAtLocation(db, companyId, locationId, productIds) : new Map();

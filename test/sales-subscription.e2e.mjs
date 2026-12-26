@@ -1,4 +1,4 @@
-// Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite
+// Sales Subscriptions & Recurring Invoicing E2E Suite
 // Run via: node --test test/sales-subscription.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -237,7 +237,6 @@ test('Phase 18.6 — Sales Subscriptions & Recurring Invoicing E2E Suite', async
     }
     assert.ok(genResult.nextInvoiceDate, 'nextInvoiceDate must be advanced');
 
-    // Verify order nextInvoiceDate in DB
     const refreshed = await prisma.salesOrder.findUnique({
       where: { id: createdSubOrder.id },
     });

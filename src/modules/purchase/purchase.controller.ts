@@ -55,7 +55,7 @@ function assertUuidParam(value: string | undefined, message: string): void {
 @Controller('purchase')
 @UseGuards(AuthGuard, PermissionsGuard, PurchaseActiveGuard)
 export class PurchaseController {
-  constructor(private readonly purchaseService: PurchaseService) {}
+  constructor(private readonly purchaseService: PurchaseService) { }
 
   private getActiveCompanyId(user: any): string {
     const companyId = user?.activeCompanyId || user?.companyId;
@@ -78,20 +78,12 @@ export class PurchaseController {
     return this.hasPermission(user, 'purchase.approve');
   }
 
-  // -------------------------------------------------------------
-  // OVERVIEW & METRICS
-  // -------------------------------------------------------------
-
   @Get('kpis')
   @RequirePermissions('purchase.read')
   async getKpis(@CurrentUser() user: TenantContext) {
     const companyId = this.getActiveCompanyId(user);
     return this.purchaseService.getKpis(user.tenantId, companyId);
   }
-
-  // -------------------------------------------------------------
-  // PURCHASE ORDERS / RFQS
-  // -------------------------------------------------------------
 
   @Get('orders')
   @RequirePermissions('purchase.read')
@@ -374,10 +366,6 @@ export class PurchaseController {
     res.end(pdfBuffer);
   }
 
-  // -------------------------------------------------------------
-  // VENDOR PRICE LISTS
-  // -------------------------------------------------------------
-
   @Get('pricelists')
   @RequirePermissions('purchase.read')
   async getVendorPrices(
@@ -456,10 +444,6 @@ export class PurchaseController {
       { uomId: uomId || null, date: date ? new Date(date) : undefined, currencyCode: currencyCode?.toUpperCase() },
     );
   }
-
-  // -------------------------------------------------------------
-  // ALTERNATIVES & PRICE COMPARISON
-  // -------------------------------------------------------------
 
   @Post('alternatives')
   @RequirePermissions('purchase.create')

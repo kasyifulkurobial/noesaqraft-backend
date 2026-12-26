@@ -36,7 +36,7 @@ const DEFAULT_ACTIVITY_TYPES = [
 export class ActivitiesService {
   private readonly logger = new Logger(ActivitiesService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   private toTypeDto(t: any): ActivityTypeDto {
     return {
@@ -64,10 +64,6 @@ export class ActivitiesService {
       updatedAt: t.updatedAt.toISOString(),
     };
   }
-
-  // -------------------------------------------------------------
-  // ACTIVITY TYPES (CONFIGURABLE MASTER)
-  // -------------------------------------------------------------
 
   async listActivityTypes(actor: CollaborationActor, includeInactive = false): Promise<ActivityTypeDto[]> {
     const include = {
@@ -177,14 +173,14 @@ export class ActivitiesService {
         ...(dto.chainingType !== undefined ? { chainingType: dto.chainingType } : {}),
         ...(dto.suggestedNextTypeIds !== undefined || dto.chainingType === 'TRIGGER'
           ? {
-              suggestedNextTypeIds:
-                nextChaining === 'SUGGEST' ? Array.from(new Set(dto.suggestedNextTypeIds ?? existing.suggestedNextTypeIds)) : [],
-            }
+            suggestedNextTypeIds:
+              nextChaining === 'SUGGEST' ? Array.from(new Set(dto.suggestedNextTypeIds ?? existing.suggestedNextTypeIds)) : [],
+          }
           : {}),
         ...(dto.nextActivityTypeId !== undefined || dto.chainingType === 'SUGGEST'
           ? {
-              nextActivityTypeId: nextChaining === 'TRIGGER' ? (dto.nextActivityTypeId ?? existing.nextActivityTypeId) || null : null,
-            }
+            nextActivityTypeId: nextChaining === 'TRIGGER' ? (dto.nextActivityTypeId ?? existing.nextActivityTypeId) || null : null,
+          }
           : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
@@ -239,10 +235,6 @@ export class ActivitiesService {
       });
     }
   }
-
-  // -------------------------------------------------------------
-  // RECORD ACTIVITIES (UNIVERSAL RECORD ACTIVITIES)
-  // -------------------------------------------------------------
 
   private computeUrgency(dueDate: Date, status: string): ActivityUrgency {
     if (status === 'DONE') return 'DONE';
@@ -416,7 +408,6 @@ export class ActivitiesService {
       },
     });
 
-    // Auto-create a NOTE in Chatter for audit
     await this.prisma.chatterMessage.create({
       data: {
         tenantId: actor.tenantId,
@@ -530,7 +521,6 @@ export class ActivitiesService {
       },
     });
 
-    // Auto-create a Chatter Log Note with completion feedback
     const feedbackText = dto.feedback?.trim() ? `\nFeedback: ${dto.feedback.trim()}` : '';
     await this.prisma.chatterMessage.create({
       data: {

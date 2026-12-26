@@ -33,10 +33,6 @@ const QTY = { maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false };
 
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
 
-// -------------------------------------------------------------
-// WAREHOUSES & LOCATIONS
-// -------------------------------------------------------------
-
 export class CreateWarehouseDto {
   @IsNotEmpty({ message: 'Warehouse name is required' })
   @IsString()
@@ -216,10 +212,6 @@ export class QueryWarehousesDto {
   @Max(200)
   limit?: number;
 }
-
-// -------------------------------------------------------------
-// OPERATIONS
-// -------------------------------------------------------------
 
 export class StockOperationLineDto {
   @IsUUID('all', { message: 'Invalid product ID' })
@@ -468,10 +460,6 @@ export class QueryOperationsDto {
   limit?: number;
 }
 
-// -------------------------------------------------------------
-// REPORTS
-// -------------------------------------------------------------
-
 export class QueryMovementsDto {
   @IsOptional()
   @IsUUID('all')
@@ -603,10 +591,6 @@ export class QueryValuationLayersDto {
   limit?: number;
 }
 
-
-// -------------------------------------------------------------
-// LOTS & SERIALS (Phase 18.5a)
-// -------------------------------------------------------------
 export const LOT_EXPIRATION_STATUSES = ['GOOD', 'EXPIRING_SOON', 'EXPIRED', 'NO_EXPIRY'] as const;
 
 export class QueryLotsDto {
@@ -691,10 +675,6 @@ export class UpdateLotSerialDto {
   notes?: string | null;
 }
 
-
-// -------------------------------------------------------------
-// REORDERING RULES (Phase 18.5b)
-// -------------------------------------------------------------
 export class QueryReorderingRulesDto {
   @IsOptional()
   @IsUUID('all')
@@ -837,9 +817,7 @@ export class RunReplenishmentDto {
   items: ReplenishmentItemDto[];
 }
 
-// -------------------------------------------------------------
-// SCRAP ORDERS (Phase 18.5c)
-// -------------------------------------------------------------
+// SCRAP ORDERS
 
 const SCRAP_STATUSES = ['DRAFT', 'VALIDATED', 'CANCELLED'] as const;
 
@@ -953,9 +931,7 @@ export class CreateReturnOperationDto {
   notes?: string | null;
 }
 
-// -------------------------------------------------------------
 // OPERATION TYPES CONFIGURATION (Odoo 19 stock.picking.type parity)
-// -------------------------------------------------------------
 
 const BACKORDER_POLICIES = ['ASK', 'ALWAYS', 'NEVER'] as const;
 const RESERVATION_METHODS = ['AT_CONFIRM', 'MANUAL', 'BY_DATE'] as const;

@@ -43,7 +43,6 @@ export class AuthController {
 
     const result = await this.authService.login(dto, { ipAddress, userAgent });
 
-    // Set secure HttpOnly cookie
     const isProduction = process.env.NODE_ENV === 'production';
     res.cookie(SESSION_COOKIE_NAME, result.token, {
       httpOnly: true,
@@ -73,7 +72,6 @@ export class AuthController {
     const token = req.sessionToken;
     await this.authService.logout(token, user?.id, user?.tenantId);
 
-    // Clear session cookie
     res.clearCookie(SESSION_COOKIE_NAME, {
       httpOnly: true,
       sameSite: 'lax',

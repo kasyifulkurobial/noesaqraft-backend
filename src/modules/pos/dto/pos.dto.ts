@@ -26,10 +26,6 @@ const PAYMENT_TYPES = ['CASH', 'BANK_TRANSFER', 'QRIS'] as const;
 const ORDER_STATUSES = ['DRAFT', 'COMPLETED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'] as const;
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
 
-// -------------------------------------------------------------
-// CONFIGURATION
-// -------------------------------------------------------------
-
 export class RegisterDto {
   @IsString()
   @Matches(/^[A-Za-z0-9]{2,10}$/, { message: 'The register code must have 2–10 letters/digits' })
@@ -63,7 +59,7 @@ export class RegisterDto {
   @Max(100)
   maxDiscountPercent: number;
 
-  /** Cash rounding step in Rupiah (Phase 17.2c); 0 = none */
+  /** Cash rounding step in Rupiah; 0 = none */
   @IsOptional()
   @Type(() => Number)
   @IsIn([0, 50, 100, 200, 500, 1000], { message: 'Cash rounding must be 0, 50, 100, 200, 500 or 1,000 rupiah' })
@@ -98,10 +94,6 @@ export class PaymentMethodDto {
   @IsBoolean()
   isActive?: boolean;
 }
-
-// -------------------------------------------------------------
-// SESSIONS
-// -------------------------------------------------------------
 
 export class OpenSessionDto {
   @IsUUID('all', { message: 'Choose a register' })
@@ -155,10 +147,6 @@ export class QuerySessionsDto {
   @Max(100)
   limit?: number;
 }
-
-// -------------------------------------------------------------
-// CATALOG & CHECKOUT
-// -------------------------------------------------------------
 
 export class QueryCatalogDto {
   @IsOptional()
@@ -406,10 +394,6 @@ export class QueryPaymentsDto {
   @Max(100)
   limit?: number;
 }
-
-// -------------------------------------------------------------
-// REFUNDS & REPORTS
-// -------------------------------------------------------------
 
 export class RefundLineDto {
   @IsUUID('all')

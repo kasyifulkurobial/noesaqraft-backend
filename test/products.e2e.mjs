@@ -31,7 +31,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
       if (createdCategoryId) {
         await prisma.productCategory.deleteMany({ where: { id: createdCategoryId } });
       }
-      // Ensure products module is active
       if (tenantId) {
         await prisma.moduleInstallation.upsert({
           where: { tenantId_moduleId: { tenantId, moduleId: 'products' } },
@@ -230,7 +229,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
   });
 
   await t.test('8. Create and manage product categories with hierarchy', async () => {
-    // Fetch seeded category
     const resCats = await fetch(`${BASE_URL}/product-categories`, { headers: adminHeaders });
     assert.equal(resCats.status, 200);
     const cats = await resCats.json();
@@ -238,7 +236,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
     assert.ok(furn, 'Furniture category must exist');
     furnitureCatId = furn.id;
 
-    // Create subcategory
     const resCreateSub = await fetch(`${BASE_URL}/product-categories`, {
       method: 'POST',
       headers: adminHeaders,
@@ -414,7 +411,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
   });
 
   await t.test('16. Search, category filter, and server-side pagination', async () => {
-    // Search by SKU
     const resSku = await fetch(`${BASE_URL}/products?search=SKU-TEST-001`, {
       headers: adminHeaders,
     });
@@ -423,7 +419,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
     assert.ok(skuBody.data.length >= 1);
     assert.equal(skuBody.data[0].internalReference, 'SKU-TEST-001');
 
-    // Filter by Category
     const resCat = await fetch(`${BASE_URL}/products?categoryId=${furnitureCatId}`, {
       headers: adminHeaders,
     });
@@ -431,7 +426,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
     const catBody = await resCat.json();
     assert.ok(catBody.data.every((p) => p.categoryId === furnitureCatId));
 
-    // Pagination verification
     const resPaging = await fetch(`${BASE_URL}/products?page=1&limit=2`, {
       headers: adminHeaders,
     });
@@ -444,7 +438,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
   });
 
   await t.test('17. Cross-company access denial', async () => {
-    // Create a product under JKT01 branch directly via Prisma
     const jktProduct = await prisma.product.create({
       data: {
         tenantId,
@@ -494,7 +487,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
   });
 
   await t.test('19. Product Archive and Restore lifecycle', async () => {
-    // Archive product
     const resArchive = await fetch(`${BASE_URL}/products/${createdProductId}/archive`, {
       method: 'POST',
       headers: adminHeaders,
@@ -504,7 +496,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
     const archivedProduct = await prisma.product.findUnique({ where: { id: createdProductId } });
     assert.equal(archivedProduct.isActive, false, 'Product should be marked inactive in DB');
 
-    // Restore product
     const resRestore = await fetch(`${BASE_URL}/products/${createdProductId}/restore`, {
       method: 'POST',
       headers: adminHeaders,
@@ -533,7 +524,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
       assert.equal(resCat.status, 403, 'Disabled module access to /product-categories must return 403');
       assert.equal(resUom.status, 403, 'Disabled module access to /uom must return 403');
     } finally {
-      // Re-enable products module
       await prisma.moduleInstallation.update({
         where: { tenantId_moduleId: { tenantId, moduleId: 'products' } },
         data: { status: 'INSTALLED' },
@@ -620,7 +610,6 @@ test('Nusa ERP Core — Products, Categories & UoM E2E Test Suite', async (t) =>
     const stats = await statsRes.json();
     assert.equal(typeof stats.soldQuantity, 'number');
 
-    // Clean up promoted variants/template/attribute cleanly
     for (const p of filtered.data) {
       await fetch(`${BASE_URL}/products/${p.id}`, { method: 'DELETE', headers: adminHeaders });
     }

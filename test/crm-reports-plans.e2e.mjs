@@ -476,7 +476,6 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     const keep = await api('PUT', `/crm/activity-plans/${plan.data.id}`, { ...A(), body: { isActive: false } });
     assert.equal(keep.data.templates.length, 1, 'templates are kept when not sent');
     assert.equal(keep.data.isActive, false);
-    // Restore the full plan for the launch tests
     const restore = await api('PUT', `/crm/activity-plans/${plan.data.id}`, { ...A(), body: { isActive: true, templates: plan.data.templates.map(({ id, activityTypeName, responsibleUserName, ...rest }) => rest) } });
     ok(restore, 'restore templates');
     assert.equal(restore.data.templates.length, 3);

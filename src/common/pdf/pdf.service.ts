@@ -27,6 +27,7 @@ export interface CommercialPdfDocument {
     | 'VENDOR_BILL'
     | 'VENDOR_CREDIT_NOTE'
     | 'PAYMENT_RECEIPT'
+    | 'BATCH_PAYMENT'
     | 'POS_RECEIPT';
   documentTitle: string;
   documentNumber: string;
@@ -63,7 +64,7 @@ export interface CommercialPdfDocument {
   totalAmount: number;
   notes?: string | null;
   termsAndConditions?: string | null;
-  /** PPN rows between the discount and the total (Phase 17.2): untaxed amount, DPP nilai lain and tax per code. */
+  /** PPN rows between the discount and the total: untaxed amount, DPP nilai lain and tax per code. */
   taxRows?: Array<{ label: string; amount: number }>;
   /** Cash rounding difference, shown just above the total when not 0 */
   roundingAmount?: number;
@@ -162,7 +163,6 @@ export class PdfService {
       doc.font('Helvetica').fontSize(10).fillColor('#1A2E24').text(d.bodyBefore.trim(), 50, doc.y, { width: 495, align: 'left', lineGap: 2 });
       doc.moveDown(1);
 
-      // Invoice table
       const col = [50, 190, 330, 420];
       const header = (y: number) => {
         doc.rect(50, y - 4, 495, 18).fill('#EAF3EB');
@@ -231,10 +231,8 @@ export class PdfService {
       const tableHeaderBg = '#EAF3EB'; // Soft Sage
       const mutedColor = '#63776B';
 
-      // 1. TOP BRANDING BAR
       doc.rect(40, 40, 515, 4).fill(accentColor);
 
-      // 2. HEADER: optional logo, then the seller identity from the company profile
       let companyX = 40;
       if (docData.company.logo) {
         try {
@@ -279,7 +277,6 @@ export class PdfService {
 
       doc.rect(40, headerBottom + 8, 515, 1).fill('#E4EAE3');
 
-      // 3. PARTNER & METADATA SECTION
       const metaY = headerBottom + 18;
 
       // Left Box: Partner Details
@@ -349,11 +346,9 @@ export class PdfService {
         renderMetaRow('Syarat Pembayaran:', docData.paymentTermName, metaY + 72);
       }
 
-      // 4. ITEMS TABLE
       const tableTopY = Math.max(partnerCurrentY + 20, metaY + 80 + (docData.paymentTermName ? 14 : 0));
       doc.y = tableTopY;
 
-      // Table Header
       doc.rect(40, tableTopY, 515, 20).fill(tableHeaderBg);
 
       doc
@@ -420,11 +415,9 @@ export class PdfService {
         currentY += rowHeight;
       });
 
-      // Bottom line of table
       doc.rect(40, currentY, 515, 1).fill('#E4EAE3');
       currentY += 10;
 
-      // 5. TOTALS SECTION
       const totalsX = 350;
       const renderTotalLine = (label: string, amount: number, bold = false) => {
         doc
@@ -460,14 +453,12 @@ export class PdfService {
         renderTotalLine(row.label, row.amount, row.bold);
       }
 
-      // 6. NOTES & SIGNATURES SECTION
       currentY = Math.max(currentY + 25, 620);
       if (currentY > 700) {
         doc.addPage();
         currentY = 50;
       }
 
-      // Notes (Left)
       if (docData.notes || docData.termsAndConditions) {
         doc
           .fontSize(8)
@@ -486,7 +477,6 @@ export class PdfService {
           .text(notesText, 40, currentY + 12, { width: 260 });
       }
 
-      // Signatures (Right)
       const signX = 380;
       doc
         .fontSize(8)
@@ -508,7 +498,6 @@ export class PdfService {
           width: 175,
         });
 
-      // 7. FOOTER & PAGE NUMBERING
       const range = doc.bufferedPageRange();
       for (let i = range.start; i < range.start + range.count; i++) {
         doc.switchToPage(i);

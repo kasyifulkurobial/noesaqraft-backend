@@ -75,7 +75,7 @@ export class CrmService {
     private readonly crmRepo: CrmRepository,
     private readonly contactsService: ContactsService,
     private readonly audit: AuditService,
-  ) {}
+  ) { }
 
   /**
    * Verify that the CRM module is installed and active for the tenant
@@ -97,9 +97,6 @@ export class CrmService {
     }
   }
 
-  /**
-   * Verify user membership in company
-   */
   private async validateUserInCompany(
     tenantId: string,
     companyId: string,
@@ -114,10 +111,6 @@ export class CrmService {
       );
     }
   }
-
-  // -------------------------------------------------------------
-  // 1. LEADS MANAGEMENT
-  // -------------------------------------------------------------
 
   async createLead(
     tenantId: string,
@@ -174,10 +167,10 @@ export class CrmService {
       ...(dto.utmSourceId ? { utmSource: { connect: { id: dto.utmSourceId } } } : {}),
       ...(dto.tagIds?.length
         ? {
-            tags: {
-              create: dto.tagIds.map((tagId) => ({ tagId })),
-            },
-          }
+          tags: {
+            create: dto.tagIds.map((tagId) => ({ tagId })),
+          },
+        }
         : {}),
     });
 
@@ -473,10 +466,6 @@ export class CrmService {
     return { success: true, message: 'Lead archived' };
   }
 
-  // -------------------------------------------------------------
-  // 2. LEAD CONVERSION WORKFLOW
-  // -------------------------------------------------------------
-
   async convertLead(
     tenantId: string,
     companyId: string,
@@ -487,7 +476,6 @@ export class CrmService {
     await this.assertModuleActive(tenantId);
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Fetch & lock lead within company
       const lead = await tx.crmRecord.findFirst({
         where: { id: leadId, tenantId, companyId },
       });
@@ -507,15 +495,14 @@ export class CrmService {
 
       let contactId = dto.contactId || lead.contactId;
 
-      // 2. Handle Master Contact creation/linking
       if (dto.createNewContact) {
         // Odoo links the lead to the customer that already has its email instead of creating a second one
         const sameEmail = lead.email
           ? await tx.contact.findFirst({
-              where: { tenantId, companyId, isActive: true, email: { equals: lead.email.trim(), mode: 'insensitive' } },
-              orderBy: { createdAt: 'asc' },
-              select: { id: true },
-            })
+            where: { tenantId, companyId, isActive: true, email: { equals: lead.email.trim(), mode: 'insensitive' } },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true },
+          })
           : null;
         if (sameEmail) {
           contactId = sameEmail.id;
@@ -537,7 +524,6 @@ export class CrmService {
           contactId = newContact.id;
         }
       } else if (contactId) {
-        // Verify existing contact belongs to company
         const existingContact = await tx.contact.findFirst({
           where: { id: contactId, tenantId, companyId },
         });
@@ -546,7 +532,6 @@ export class CrmService {
         }
       }
 
-      // 3. Determine target pipeline stage
       let stageId = dto.stageId;
       let intoWonStage = false;
       if (stageId) {
@@ -564,7 +549,6 @@ export class CrmService {
         stageId = defaultStage?.id || undefined;
       }
 
-      // 4. Update Lead to OPPORTUNITY
       const convertedOpp = await tx.crmRecord.update({
         where: { id: leadId },
         data: {
@@ -593,7 +577,6 @@ export class CrmService {
         },
       });
 
-      // 5. Audit Log
       await this.audit.log({
         tenantId,
         companyId,
@@ -612,10 +595,6 @@ export class CrmService {
       return this.mapToDetailDto(convertedOpp);
     });
   }
-
-  // -------------------------------------------------------------
-  // 3. OPPORTUNITIES MANAGEMENT
-  // -------------------------------------------------------------
 
   async createOpportunity(
     tenantId: string,
@@ -702,10 +681,10 @@ export class CrmService {
       ...(dto.utmSourceId ? { utmSource: { connect: { id: dto.utmSourceId } } } : {}),
       ...(dto.tagIds?.length
         ? {
-            tags: {
-              create: dto.tagIds.map((tagId) => ({ tagId })),
-            },
-          }
+          tags: {
+            create: dto.tagIds.map((tagId) => ({ tagId })),
+          },
+        }
         : {}),
     });
 
@@ -1035,10 +1014,10 @@ export class CrmService {
       dateStageChange: now,
       ...(isWonStage
         ? {
-            status: 'WON',
-            probability: 100,
-            dateClosed: now,
-          }
+          status: 'WON',
+          probability: 100,
+          dateClosed: now,
+        }
         : {}),
       updatedById: userId,
       version: { increment: 1 },
@@ -1212,15 +1191,15 @@ export class CrmService {
     await this.crmRepo.updateRecord(id, existing.version, existing.status === 'ARCHIVED'
       ? { status: 'ACTIVE', updatedById: userId, version: { increment: 1 } }
       : {
-          status: 'ACTIVE',
-          lostReason: null,
-          lostReasonRef: { disconnect: true },
-          lostReasonDetail: null,
-          dateClosed: null,
-          probability: type === 'LEAD' ? 0 : 20,
-          updatedById: userId,
-          version: { increment: 1 },
-        });
+        status: 'ACTIVE',
+        lostReason: null,
+        lostReasonRef: { disconnect: true },
+        lostReasonDetail: null,
+        dateClosed: null,
+        probability: type === 'LEAD' ? 0 : 20,
+        updatedById: userId,
+        version: { increment: 1 },
+      });
 
     await this.audit.log({
       tenantId,
@@ -1267,10 +1246,6 @@ export class CrmService {
     return { success: true, message: 'Opportunity archived' };
   }
 
-  // -------------------------------------------------------------
-  // 4. SALES PIPELINE (KANBAN)
-  // -------------------------------------------------------------
-
   async getPipeline(
     tenantId: string,
     companyId: string,
@@ -1279,10 +1254,6 @@ export class CrmService {
     await this.assertModuleActive(tenantId);
     return this.crmRepo.getPipelineBoard(tenantId, companyId, options);
   }
-
-  // -------------------------------------------------------------
-  // 5. CRM ACTIVITIES
-  // -------------------------------------------------------------
 
   async createActivity(
     tenantId: string,
@@ -1485,10 +1456,6 @@ export class CrmService {
     return this.findActivityById(tenantId, companyId, id);
   }
 
-  // -------------------------------------------------------------
-  // 6. PIPELINE STAGES CONFIGURATION
-  // -------------------------------------------------------------
-
   async findStages(tenantId: string, companyId: string): Promise<CrmStageDto[]> {
     await this.assertModuleActive(tenantId);
 
@@ -1522,7 +1489,6 @@ export class CrmService {
     }
 
     if (dto.isDefault) {
-      // Unset previous default
       await this.prisma.crmStage.updateMany({
         where: { tenantId, companyId, isDefault: true },
         data: { isDefault: false },
@@ -1654,18 +1620,10 @@ export class CrmService {
     return { success: true, message: 'Stage deleted' };
   }
 
-  // -------------------------------------------------------------
-  // 7. CRM REPORTING & DASHBOARD
-  // -------------------------------------------------------------
-
   async getDashboard(tenantId: string, companyId: string) {
     await this.assertModuleActive(tenantId);
     return this.crmRepo.getDashboardMetrics(tenantId, companyId);
   }
-
-  // -------------------------------------------------------------
-  // 8. DUPLICATE CHECKING
-  // -------------------------------------------------------------
 
   async checkDuplicates(
     tenantId: string,
@@ -1675,10 +1633,6 @@ export class CrmService {
     await this.assertModuleActive(tenantId);
     return this.crmRepo.findDuplicates(tenantId, companyId, dto);
   }
-
-  // -------------------------------------------------------------
-  // HELPER: DETAIL MAPPER
-  // -------------------------------------------------------------
 
   private mapToDetailDto(record: any): CrmRecordDetailDto {
     const now = new Date();
@@ -1736,19 +1690,19 @@ export class CrmService {
       updatedAt: record.updatedAt.toISOString(),
       contact: record.contact
         ? {
-            id: record.contact.id,
-            name: record.contact.name,
-            email: record.contact.email,
-            phone: record.contact.phone,
-            type: record.contact.type,
-          }
+          id: record.contact.id,
+          name: record.contact.name,
+          email: record.contact.email,
+          phone: record.contact.phone,
+          type: record.contact.type,
+        }
         : null,
       owner: record.owner
         ? {
-            id: record.owner.id,
-            fullName: record.owner.fullName,
-            email: record.owner.email,
-          }
+          id: record.owner.id,
+          fullName: record.owner.fullName,
+          email: record.owner.email,
+        }
         : null,
       activities: (record.activities || []).map((act: any) => ({
         id: act.id,
@@ -1770,10 +1724,6 @@ export class CrmService {
     };
   }
 
-  // -------------------------------------------------------------
-  // 9. RULE-BASED LEAD ASSIGNMENT (Odoo 19 crm_assignment parity)
-  // -------------------------------------------------------------
-
   async autoAssignLeads(
     tenantId: string,
     companyId: string,
@@ -1781,7 +1731,6 @@ export class CrmService {
   ): Promise<AutoAssignLeadsResultDto> {
     await this.assertModuleActive(tenantId);
 
-    // 1. Fetch active teams with assignmentEnabled: true and their members
     const teams = await this.prisma.salesTeam.findMany({
       where: { tenantId, companyId, isActive: true, assignmentEnabled: true },
       include: {
@@ -1801,7 +1750,6 @@ export class CrmService {
       };
     }
 
-    // 2. Fetch unassigned active leads
     const whereClause: Prisma.CrmRecordWhereInput = {
       tenantId,
       companyId,
@@ -1837,15 +1785,14 @@ export class CrmService {
     const since = new Date(Date.now() - (setting?.assignmentWindowDays ?? 30) * 86_400_000);
     const recent = memberIds.length
       ? await this.prisma.crmRecord.groupBy({
-          by: ['ownerId'],
-          where: { tenantId, companyId, autoAssigned: true, assignedAt: { gte: since }, ownerId: { in: memberIds } },
-          _count: { _all: true },
-        })
+        by: ['ownerId'],
+        where: { tenantId, companyId, autoAssigned: true, assignedAt: { gte: since }, ownerId: { in: memberIds } },
+        _count: { _all: true },
+      })
       : [];
     const load = new Map<string, number>(recent.map((r) => [r.ownerId as string, r._count._all]));
 
     for (const lead of unassignedLeads) {
-      // Find matching team based on assignmentDomain (if any)
       const matchedTeam = teams.find((t) => {
         if (!t.assignmentDomain) return true;
         try {
@@ -1922,10 +1869,6 @@ export class CrmService {
       assignments,
     };
   }
-
-  // -------------------------------------------------------------
-  // 10. SALES FORECAST & PROBABILITY REPORTING
-  // -------------------------------------------------------------
 
   async getSalesForecast(
     tenantId: string,

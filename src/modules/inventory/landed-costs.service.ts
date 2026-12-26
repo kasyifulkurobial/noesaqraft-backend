@@ -52,10 +52,6 @@ export class LandedCostsService {
     private readonly stockLedger: StockLedgerRepository,
   ) {}
 
-  // ---------------------------------------------------------------
-  // READ
-  // ---------------------------------------------------------------
-
   async findAll(actor: InventoryActor, q: QueryLandedCostsDto): Promise<PaginatedResult<LandedCostListItemDto>> {
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
@@ -210,10 +206,6 @@ export class LandedCostsService {
       }));
   }
 
-  // ---------------------------------------------------------------
-  // WRITE (draft)
-  // ---------------------------------------------------------------
-
   async create(actor: InventoryActor, dto: CreateLandedCostDto): Promise<LandedCostDetailDto> {
     await this.assertOperations(actor, dto.operationIds);
     await this.assertLines(actor, dto.lines);
@@ -346,10 +338,6 @@ export class LandedCostsService {
     return this.get(actor, id);
   }
 
-  // ---------------------------------------------------------------
-  // COMPUTE (Odoo compute_landed_cost)
-  // ---------------------------------------------------------------
-
   async compute(actor: InventoryActor, id: string): Promise<LandedCostDetailDto> {
     await this.draft(actor, id);
     await this.prisma.$transaction(async (tx) => {
@@ -429,10 +417,6 @@ export class LandedCostsService {
       }));
   }
 
-  // ---------------------------------------------------------------
-  // VALIDATE (Odoo button_validate)
-  // ---------------------------------------------------------------
-
   async validate(actor: InventoryActor, id: string, version: number): Promise<LandedCostDetailDto> {
     try {
       await this.validateInTx(actor, id, version);
@@ -469,7 +453,6 @@ export class LandedCostsService {
         const now = new Date();
         const remaining = await this.remainingByLayer(tx, actor, cost.adjustments.map((a) => a.layer));
 
-        // 1. Valuation layers, movements and the average cost
         const perLayer = new Map<string, Prisma.Decimal>();
         for (const a of cost.adjustments) perLayer.set(a.layerId, (perLayer.get(a.layerId) ?? ZERO).add(a.additionalCost));
         const stockShareByProduct = new Map<string, Prisma.Decimal>();
@@ -490,7 +473,6 @@ export class LandedCostsService {
         }
         await this.refreshAverageCosts(tx, actor, stockShareByProduct, cost.adjustments);
 
-        // 2. Journal entry (perpetual valuation only)
         let journalEntryId: string | null = null;
         const lines = await this.postingLines(tx, actor, cost, remaining);
         if (lines.length >= 2) {
@@ -631,10 +613,6 @@ export class LandedCostsService {
     }
     return lines;
   }
-
-  // ---------------------------------------------------------------
-  // HELPERS
-  // ---------------------------------------------------------------
 
   private async draft(actor: InventoryActor, id: string, message = 'Only a draft landed cost can be changed') {
     const c = await this.prisma.landedCost.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId } });

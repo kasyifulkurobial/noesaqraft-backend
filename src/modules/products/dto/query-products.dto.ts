@@ -48,7 +48,7 @@ export class QueryProductsDto {
   @IsBoolean()
   canBePurchased?: boolean;
 
-  /** Only landed cost products (Phase 18.10) */
+  /** Only landed cost products */
   @IsOptional()
   @Transform(({ value }) => (value === 'true' || value === true ? true : value === 'false' || value === false ? false : undefined))
   @IsBoolean()

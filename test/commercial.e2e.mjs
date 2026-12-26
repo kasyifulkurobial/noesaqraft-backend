@@ -1,4 +1,4 @@
-// Phase 18.1a — Commercial & Payment Terms Foundations E2E Suite
+// Commercial & Payment Terms Foundations E2E Suite
 //   node --test test/commercial.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';

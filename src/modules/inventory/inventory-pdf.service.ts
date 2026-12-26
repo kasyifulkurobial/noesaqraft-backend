@@ -164,10 +164,8 @@ export class InventoryPdfService {
       const ink = '#1A2E24';
       const muted = '#63776B';
 
-      // Top accent bar
       doc.rect(40, 40, 515, 4).fill(accent);
 
-      // Company header (left)
       let companyX = 40;
       if (company.logo) {
         try {
@@ -198,7 +196,6 @@ export class InventoryPdfService {
       const headerBottom = Math.max(leftBottom, doc.y, 102) + 8;
       doc.rect(40, headerBottom, 515, 1).fill(border);
 
-      // Metadata grid
       const infoTop = headerBottom + 12;
       const partnerLabel = op.type === 'RECEIPT' ? 'Pemasok (Vendor)' : op.type === 'DELIVERY' ? 'Tujuan / Pelanggan' : 'Pihak Terkait';
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(muted).text(partnerLabel.toUpperCase(), 40, infoTop, { width: 245 });
@@ -227,7 +224,6 @@ export class InventoryPdfService {
 
       let y = Math.max(partnerBottom, metaY) + 16;
 
-      // Table columns (strict left-aligned)
       const isPicking = format === 'picking';
       const cols = isPicking
         ? { no: 40, product: 66, lot: 266, planned: 366, reserved: 422, done: 478, check: 530 }
@@ -295,7 +291,6 @@ export class InventoryPdfService {
         void productLabel;
       }
 
-      // Notes
       if (op.notes) {
         if (y > 660) {
           doc.addPage();

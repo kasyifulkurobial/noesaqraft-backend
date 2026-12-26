@@ -47,17 +47,13 @@ export class PosController {
     private readonly reports: PosReportsService,
     private readonly loyalty: PosLoyaltyService,
     private readonly loyaltyAdmin: PosLoyaltyAdminService,
-  ) {}
+  ) { }
 
   @Get('overview')
   @RequirePermissions('pos.read')
   overview(@CurrentUser() user: User) {
     return this.reports.overview(posActor(user));
   }
-
-  // -------------------------------------------------------------
-  // CONFIGURATION
-  // -------------------------------------------------------------
 
   @Get('registers')
   @RequirePermissions('pos.read')
@@ -119,10 +115,6 @@ export class PosController {
     return this.config.updatePaymentMethod(posActor(user), id, dto);
   }
 
-  // -------------------------------------------------------------
-  // LOYALTY & REWARDS (Odoo 19 pos_loyalty parity)
-  // -------------------------------------------------------------
-
   @Get('loyalty/programs')
   @RequirePermissions('pos.read')
   loyaltyPrograms(@CurrentUser() user: User) {
@@ -168,10 +160,6 @@ export class PosController {
     return this.loyalty.calculateRewards(actor.tenantId, actor.companyId, dto);
   }
 
-  // -------------------------------------------------------------
-  // SESSIONS
-  // -------------------------------------------------------------
-
   @Get('sessions')
   @RequirePermissions('pos.read')
   listSessions(@CurrentUser() user: User, @Query() q: QuerySessionsDto) {
@@ -207,10 +195,6 @@ export class PosController {
   closeSession(@CurrentUser() user: User, @Param('id', uuid) id: string, @Body() dto: CloseSessionDto) {
     return this.sessions.close(posActor(user), id, dto);
   }
-
-  // -------------------------------------------------------------
-  // ORDERS & PAYMENTS
-  // -------------------------------------------------------------
 
   @Get('orders')
   @RequirePermissions('pos.read')
@@ -268,10 +252,6 @@ export class PosController {
   payments(@CurrentUser() user: User, @Query() q: QueryPaymentsDto) {
     return this.reports.payments(posActor(user), q);
   }
-
-  // -------------------------------------------------------------
-  // REPORTS & INTEGRATIONS
-  // -------------------------------------------------------------
 
   @Get('reports/summary')
   @RequirePermissions('pos.reports.read')

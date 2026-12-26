@@ -53,7 +53,7 @@ import {
 /** Rejects every accounting request while the module is not installed for the tenant. Runs after AuthGuard. */
 @Injectable()
 export class AccountingActiveGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const user = context.switchToHttp().getRequest().user as AuthenticatedRequestUser | undefined;
@@ -84,11 +84,7 @@ export class AccountingController {
     private readonly bank: BankService,
     private readonly reconcileModelsService: ReconcileModelsService,
     private readonly matching: MatchingService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // OVERVIEW & REPORTS
-  // -------------------------------------------------------------
+  ) { }
 
   @Get('overview')
   @RequirePermissions('accounting.read')
@@ -96,10 +92,6 @@ export class AccountingController {
     const a = actor(user);
     return this.reports.overview(a, await this.matching.countDraftsNeedingReview(a));
   }
-
-  // -------------------------------------------------------------
-  // CHART OF ACCOUNTS & JOURNALS
-  // -------------------------------------------------------------
 
   @Get('accounts')
   @RequirePermissions('accounting.read')
@@ -142,10 +134,6 @@ export class AccountingController {
   updateJournal(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateJournalDto) {
     return this.accounts.updateJournal(actor(user), id, dto);
   }
-
-  // -------------------------------------------------------------
-  // MANUAL JOURNAL ENTRIES
-  // -------------------------------------------------------------
 
   @Get('entries')
   @RequirePermissions('accounting.read')
@@ -207,10 +195,6 @@ export class AccountingController {
     return this.entries.cancel(actor(user), id, dto.version);
   }
 
-  // -------------------------------------------------------------
-  // PERIODS
-  // -------------------------------------------------------------
-
   @Get('periods')
   @RequirePermissions('accounting.read')
   periods(@CurrentUser() user: AuthenticatedRequestUser) {
@@ -246,10 +230,6 @@ export class AccountingController {
   unlockPeriod(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UnlockPeriodDto) {
     return this.accounts.setPeriodStatus(actor(user), id, 'OPEN', dto.reason.trim());
   }
-
-  // -------------------------------------------------------------
-  // BANK & RECONCILIATION
-  // -------------------------------------------------------------
 
   @Get('bank/statement-lines')
   @RequirePermissions('accounting.read')
@@ -334,10 +314,6 @@ export class AccountingController {
   unmatch(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
     return this.bank.unmatch(actor(user), id);
   }
-
-  // -------------------------------------------------------------
-  // THREE-WAY BILL MATCHING
-  // -------------------------------------------------------------
 
   @Get('matching/policy')
   @RequirePermissions('accounting.read')

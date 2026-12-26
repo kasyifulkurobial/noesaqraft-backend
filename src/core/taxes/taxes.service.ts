@@ -47,7 +47,7 @@ export class TaxesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-  ) {}
+  ) { }
 
   /** Seeds the standard PPN codes once per company (when it has none yet). */
   async ensureDefaults(tenantId: string, companyId: string): Promise<void> {
@@ -205,10 +205,6 @@ export class TaxesService {
     };
   }
 
-  // -------------------------------------------------------------
-  // FISCAL POSITIONS (Odoo account.fiscal.position)
-  // -------------------------------------------------------------
-
   async listFiscalPositions(actor: TaxActor): Promise<FiscalPositionDto[]> {
     const rows = await this.prisma.fiscalPosition.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId },
@@ -271,13 +267,14 @@ export class TaxesService {
     return this.listFiscalPositions(actor);
   }
 
-  private async positionOf(tenantId: string, companyId: string, partnerId: string) {
+  private async positionOf(tenantId: string, companyId: string, partnerId: string, chosenId?: string) {
+    const include = { taxes: { where: { isActive: true }, include: { ...SETTINGS }, orderBy: { code: 'asc' as const } } };
+    if (chosenId) return this.prisma.fiscalPosition.findFirst({ where: { id: chosenId, tenantId, companyId }, include });
     const partner = await this.prisma.contact.findFirst({
       where: { id: partnerId, tenantId, companyId },
       select: { fiscalPositionId: true, taxIdType: true, taxIdNumber: true, addresses: { select: { type: true, isPrimary: true, countryCode: true, province: true, postalCode: true } } },
     });
     if (!partner) return null;
-    const include = { taxes: { where: { isActive: true }, include: { ...SETTINGS }, orderBy: { code: 'asc' as const } } };
     if (partner.fiscalPositionId) {
       return this.prisma.fiscalPosition.findFirst({ where: { id: partner.fiscalPositionId, tenantId, companyId, isActive: true }, include });
     }
@@ -296,8 +293,8 @@ export class TaxesService {
    * How the partner's fiscal position changes a default tax (Odoo map_tax): a tax of the position that lists it as
    * "replaces" takes its place; a position without any tax removes the taxes that belong to no position.
    */
-  async fiscalMapper(tenantId: string, companyId: string, partnerId: string | null | undefined) {
-    const position = partnerId ? await this.positionOf(tenantId, companyId, partnerId) : null;
+  async fiscalMapper(tenantId: string, companyId: string, partnerId: string | null | undefined, positionId?: string) {
+    const position = partnerId ? await this.positionOf(tenantId, companyId, partnerId, positionId) : null;
     const taxed = position ? await this.prisma.taxCode.findMany({ where: { companyId, fiscalPositions: { some: {} } }, select: { id: true } }) : [];
     const belongsSomewhere = new Set(taxed.map((t) => t.id));
     const map = <T extends TaxCode>(tax: T | null): T | TaxCode | null => {
@@ -308,8 +305,8 @@ export class TaxesService {
     return { position, map };
   }
 
-  async fiscalMap(actor: TaxActor, partnerId: string): Promise<FiscalMapDto> {
-    const { position, map } = await this.fiscalMapper(actor.tenantId, actor.companyId, partnerId);
+  async fiscalMap(actor: TaxActor, partnerId: string, positionId?: string): Promise<FiscalMapDto> {
+    const { position, map } = await this.fiscalMapper(actor.tenantId, actor.companyId, partnerId, positionId);
     const taxes: FiscalMapDto['taxes'] = {};
     if (position) {
       const all = await this.prisma.taxCode.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId, isActive: true }, include: SETTINGS });
@@ -321,10 +318,6 @@ export class TaxesService {
     }
     return { fiscalPositionId: position?.id ?? null, fiscalPositionName: position?.name ?? null, taxes };
   }
-
-  // -------------------------------------------------------------
-  // WITHHOLDING TAX CODES (PPh 23, 4(2), 21, 22 — Phase 18.4a)
-  // -------------------------------------------------------------
 
   async listWithholding(actor: TaxActor, q: QueryTaxCodesDto): Promise<WithholdingTaxCodeDto[]> {
     await this.ensureWithholdingDefaults(actor.tenantId, actor.companyId);

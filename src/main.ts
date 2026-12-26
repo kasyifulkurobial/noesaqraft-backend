@@ -17,10 +17,8 @@ async function bootstrap() {
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.set('trust proxy', 1);
 
-  // Enable graceful shutdown hooks for clean database connection teardown
   app.enableShutdownHooks();
 
-  // Set global API prefix
   const prefix = process.env.API_PREFIX || 'api/v1';
   app.setGlobalPrefix(prefix);
 
@@ -32,14 +30,13 @@ async function bootstrap() {
     }),
   );
 
-  // Cookie parser for secure HttpOnly session cookies
   app.use(cookieParser());
 
   // Image bodies (company logo upload) arrive as a Buffer; size and file signature are checked in CompaniesService
   app.useBodyParser('raw', { type: ['image/png', 'image/jpeg'], limit: '1mb' });
-  // Attachments of email templates arrive as base64 JSON, larger than the default limit of 100 kB. The second line keeps
+  // Attachments (email templates, documents) arrive as base64 JSON, larger than the default limit of 100 kB. The second line keeps
   // that default for every other route (registering one JSON parser stops Nest from adding its own).
-  app.useBodyParser('json', { limit: '8mb', type: (req: { url?: string }) => Boolean(req.url?.startsWith('/api/v1/mail-templates')) });
+  app.useBodyParser('json', { limit: '8mb', type: (req: { url?: string }) => /^\/api\/v1\/(mail-templates|chatter\/attachments)/.test(req.url ?? '') });
   app.useBodyParser('json');
 
   // Strict CORS configuration with environment-based allowed origins
@@ -79,7 +76,6 @@ async function bootstrap() {
     new LoggingInterceptor(),
   );
 
-  // Global validation pipe
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

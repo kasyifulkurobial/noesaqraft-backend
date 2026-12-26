@@ -19,6 +19,8 @@ import { WithholdingService } from './withholding.service';
 import { OrderCancelGuardService } from './order-cancel-guard.service';
 import { CreditLimitGuardService } from './credit-limit-guard.service';
 import { OrderStatusListener } from './order-status.listener';
+import { BatchPaymentsService } from './batch-payments.service';
+import { AutoPostScheduler } from './auto-post.scheduler';
 
 // PrismaModule and AuditModule are global
 @Module({
@@ -33,6 +35,8 @@ import { OrderStatusListener } from './order-status.listener';
     OrderQuantitiesService,
     OrderInvoicingService,
     PaymentsService,
+    BatchPaymentsService,
+    AutoPostScheduler,
     InvoicingReportsService,
     InvoicingPdfService,
     EfakturService,

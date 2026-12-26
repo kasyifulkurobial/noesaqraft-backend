@@ -52,7 +52,7 @@ export class PosSessionsService {
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
     private readonly config: PosConfigService,
-  ) {}
+  ) { }
 
   async list(actor: PosActor, q: QuerySessionsDto): Promise<PageResult<PosSessionDto>> {
     const page = q.page ?? 1;
@@ -215,10 +215,6 @@ export class PosSessionsService {
     await this.config.log(actor, 'pos.session.closed', id, { expectedCash: result.expected.toFixed(2), countedCash: counted.toFixed(2), difference: result.difference.toFixed(2), reason }, 'PosSession');
     return this.summary(actor, id);
   }
-
-  // -------------------------------------------------------------
-  // SHARED WITH ORDERS / REFUNDS
-  // -------------------------------------------------------------
 
   /** Row-lock a session of the active company; callers lock the session before any order or stock row. */
   async lock(tx: Prisma.TransactionClient, actor: PosActor, id: string) {

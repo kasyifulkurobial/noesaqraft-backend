@@ -1,4 +1,4 @@
-// Phase 18.4c — Aged Receivable/Payable Buckets, Partner Ledger & Bank Statement CSV Import (BCA/Mandiri/BRI) E2E suite.
+// Aged Receivable/Payable Buckets, Partner Ledger & Bank Statement CSV Import (BCA/Mandiri/BRI) E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js
@@ -163,7 +163,6 @@ test('Nusa ERP — Aged AR/AP Buckets, Partner Ledger & Bank Statement CSV Impor
     assert.equal(row.overdueAmount, '14000000.00');
     assert.equal(row.amountDue, '15000000.00');
 
-    // Backward-compatible partner-balances endpoint
     const pb = await api('GET', '/invoicing/reports/partner-balances?side=CUSTOMER&asOf=2026-10-30', A());
     ok(pb, 'GET /invoicing/reports/partner-balances');
     const pbRow = pb.data.find((r) => r.partnerId === ctx.customerId);

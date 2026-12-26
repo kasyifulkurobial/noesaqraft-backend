@@ -117,8 +117,6 @@ export class BomService {
     private readonly audit: AuditService,
   ) {}
 
-  // ---------------- work centers ----------------
-
   async workCenters(actor: ModuleActor, includeInactive = true): Promise<MrpWorkCenterDto[]> {
     const rows = await this.prisma.mrpWorkCenter.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId, ...(includeInactive ? {} : { isActive: true }) }, orderBy: [{ isActive: 'desc' }, { code: 'asc' }] });
     return rows.map(toWorkCenter);
@@ -148,8 +146,6 @@ export class BomService {
       throw err;
     }
   }
-
-  // ---------------- bills of materials ----------------
 
   async list(actor: ModuleActor, q: QueryBomsDto): Promise<MrpBomListItemDto[]> {
     const rows = await this.prisma.mrpBom.findMany({

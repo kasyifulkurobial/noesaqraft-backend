@@ -199,7 +199,6 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
     const so = await soRes.json();
     testSalesOrderId = so.id;
 
-    // Confirm the sales order
     const confirmRes = await fetch(`${BASE_URL}/sales/orders/${testSalesOrderId}/confirm`, {
       method: 'POST',
       headers: headers(),
@@ -217,13 +216,11 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
     pickOpId = pick.id;
     outOpId = out.id;
 
-    // Step 1: PICK
     assert.strictEqual(pick.type, 'INTERNAL_TRANSFER');
     assert.strictEqual(pick.status, 'READY', 'Step 1 PICK should be READY');
     assert.strictEqual(pick.stepNumber, 1);
     assert.strictEqual(pick.totalSteps, 2);
 
-    // Step 2: OUT
     assert.strictEqual(out.type, 'DELIVERY');
     assert.strictEqual(out.status, 'DRAFT', 'Step 2 OUT should be waiting (DRAFT)');
     assert.strictEqual(out.stepNumber, 2);
@@ -232,7 +229,7 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
   });
 
   await t.test('6. Validate Step 1 (PICK) and verify Step 2 (OUT) auto-advances to READY', async () => {
-    // 6a. First ensure stock exists in testWarehouse stockLocation so validation passes
+    // First ensure stock exists in testWarehouse stockLocation so validation passes
     const wh = await prisma.warehouse.findUniqueOrThrow({
       where: { id: testWarehouseId },
     });
@@ -240,7 +237,6 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
       where: { companyId, type: 'SUPPLIER' },
     });
 
-    // Seed stock movement into testWarehouse stock location
     const adjDocNum = `ADJ-SEED-${Date.now().toString().slice(-4)}`;
     const seedOp = await prisma.stockOperation.create({
       data: {
@@ -285,7 +281,6 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
       },
     });
 
-    // 6b. Validate Pick Operation
     const pickDetailRes = await fetch(`${BASE_URL}/inventory/operations/${pickOpId}`, { headers: headers() });
     assert.strictEqual(pickDetailRes.status, 200);
     const pickDetail = await pickDetailRes.json();
@@ -300,11 +295,9 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
     });
     assert.ok(valRes.status === 200 || valRes.status === 201, `Validate pick failed: ${await valRes.clone().text()}`);
 
-    // Verify pick is now DONE
     const updatedPick = await prisma.stockOperation.findUniqueOrThrow({ where: { id: pickOpId } });
     assert.strictEqual(updatedPick.status, 'DONE');
 
-    // Verify outOp automatically transitioned to READY!
     const updatedOut = await prisma.stockOperation.findUniqueOrThrow({ where: { id: outOpId } });
     assert.strictEqual(updatedOut.status, 'READY', 'Chained Step 2 OUT must automatically become READY');
   });

@@ -46,9 +46,6 @@ export class PosLoyaltyService {
     return countProgramUses(this.prisma, programId, customerId);
   }
 
-  /**
-   * List active loyalty programs for the company (promotions, coupons, loyalty point cards).
-   */
   async getPrograms(tenantId: string, companyId: string): Promise<PosLoyaltyProgramDto[]> {
     const today = programToday();
     const active = await this.prisma.loyaltyProgram.findMany({
@@ -72,9 +69,6 @@ export class PosLoyaltyService {
     }));
   }
 
-  /**
-   * Validate a coupon or promo code entered by the cashier.
-   */
   async validateCoupon(
     tenantId: string,
     companyId: string,
@@ -162,7 +156,6 @@ export class PosLoyaltyService {
     let subtotalRemaining = dto.subtotal;
     let totalDiscount = 0;
 
-    // 1. Automatic Promotion (programs without promoCode)
     let appliedPromo: CalculateRewardsResultDto['appliedPromo'] = null;
     // A promotion with a usage limit is only offered while a use is left (the sale that takes the last use is counted at checkout), and
     // never next to a voucher: the order records one program, so the use of the second one would never be counted against its limit.
@@ -186,7 +179,6 @@ export class PosLoyaltyService {
     }
 
     if (autoPromos.length > 0) {
-      // Pick best promotion
       let maxDiscount = 0;
       let bestPromo = autoPromos[0]!;
 
@@ -214,7 +206,6 @@ export class PosLoyaltyService {
       }
     }
 
-    // 2. Applied Coupon (if promoCode provided)
     let appliedCoupon: CalculateRewardsResultDto['appliedCoupon'] = null;
     let couponMessage: string | null = null;
     let bonusPoints = 0;
@@ -244,7 +235,6 @@ export class PosLoyaltyService {
       }
     }
 
-    // 3. Customer Points Redemption & Earning
     let pointsRedemptionValue = 0;
     let pointsToRedeem = 0;
     let customerPoints = 0;

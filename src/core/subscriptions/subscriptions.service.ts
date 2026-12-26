@@ -63,10 +63,6 @@ export class SubscriptionsService {
     private readonly orderInvoicingService: OrderInvoicingService,
   ) {}
 
-  // ---------------------------------------------------------------------------
-  // 1. SUBSCRIPTION PLANS
-  // ---------------------------------------------------------------------------
-
   async getPlans(tenantId: string, companyId: string) {
     let plans = await this.prisma.subscriptionPlan.findMany({
       where: { tenantId, companyId },
@@ -202,10 +198,6 @@ export class SubscriptionsService {
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // 2. SUBSCRIPTION CLOSE REASONS
-  // ---------------------------------------------------------------------------
-
   async getCloseReasons(tenantId: string, companyId: string) {
     let reasons = await this.prisma.subscriptionCloseReason.findMany({
       where: { tenantId, companyId },
@@ -297,10 +289,6 @@ export class SubscriptionsService {
       skipDuplicates: true,
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // 3. SUBSCRIPTIONS MANAGEMENT & KPIS
-  // ---------------------------------------------------------------------------
 
   async findSubscriptions(tenantId: string, companyId: string, query: QuerySubscriptionsDto) {
     const page = query.page || 1;

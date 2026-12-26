@@ -1,4 +1,4 @@
-// Phase 10 — Inventory & Warehouse Management E2E suite.
+// Inventory & Warehouse Management E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database, e.g.:
 //   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/nusa_erp_test PORT=4100 node dist/main.js

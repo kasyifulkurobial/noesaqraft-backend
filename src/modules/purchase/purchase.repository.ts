@@ -27,7 +27,7 @@ export class PurchaseRepository {
   constructor(
     private readonly prisma: PrismaService,
     private readonly fulfilment: OrderFulfilmentService,
-  ) {}
+  ) { }
 
   /**
    * Concurrency-safe atomic sequence generator using CompanyDocumentSequence
@@ -283,7 +283,6 @@ export class PurchaseRepository {
     const client = tx || this.prisma;
 
     if (lines) {
-      // Replace existing lines within transaction
       await client.purchaseOrderLine.deleteMany({
         where: { purchaseOrderId: id, tenantId, companyId },
       });
@@ -559,9 +558,6 @@ export class PurchaseRepository {
     };
   }
 
-  // -------------------------------------------------------------
-  // VENDOR PRODUCT PRICES
-  // -------------------------------------------------------------
   async findVendorPrices(
     tenantId: string,
     companyId: string,
@@ -710,9 +706,6 @@ export class PurchaseRepository {
     });
   }
 
-  // -------------------------------------------------------------
-  // PRICE COMPARISON
-  // -------------------------------------------------------------
   async getPriceComparison(
     tenantId: string,
     companyId: string,

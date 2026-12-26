@@ -1,4 +1,4 @@
-// Phase 17.3 — e-Faktur Coretax export (TaxInvoiceBulk XML) E2E suite.
+// e-Faktur Coretax export (TaxInvoiceBulk XML) E2E suite.
 //
 // Runs against an API instance connected to an ISOLATED database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist/main.js

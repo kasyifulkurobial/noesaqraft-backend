@@ -37,7 +37,7 @@ export class InventoryValuationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerService: LedgerService,
-  ) {}
+  ) { }
 
   /**
    * Value all boundary-crossing movements created for `operationId`, record `StockValuationLayer` rows,
@@ -236,7 +236,6 @@ export class InventoryValuationService {
           }
         }
       } else {
-        // FIFO
         if (direction === 'IN') {
           const incomingUnit =
             originUnit ?? (externalType === 'SUPPLIER' ? (poBaseUnitCost ?? fallbackCost) : fallbackCost);
@@ -455,10 +454,6 @@ export class InventoryValuationService {
     });
   }
 
-  // -------------------------------------------------------------
-  // VALUATION REPORTS
-  // -------------------------------------------------------------
-
   /**
    * Subcontracting (Odoo mrp_subcontracting_account): the receipt of subcontracted goods was valued at the vendor's price
    * (the service). The components that were consumed at the subcontractor are added to that receipt layer, so the goods are
@@ -561,11 +556,11 @@ export class InventoryValuationService {
       ...(q.costingMethod ? { category: { costingMethod: q.costingMethod } } : {}),
       ...(search
         ? {
-            OR: [
-              { name: { contains: search, mode: 'insensitive' } },
-              { internalReference: { contains: search, mode: 'insensitive' } },
-            ],
-          }
+          OR: [
+            { name: { contains: search, mode: 'insensitive' } },
+            { internalReference: { contains: search, mode: 'insensitive' } },
+          ],
+        }
         : {}),
     };
 
@@ -616,7 +611,6 @@ export class InventoryValuationService {
             totalValue = money(onHand.mul(unitCost));
           }
         } else {
-          // AVCO
           unitCost = avgOrPurchase;
           totalValue = money(onHand.mul(unitCost));
         }
@@ -670,12 +664,12 @@ export class InventoryValuationService {
       ...(q.operationId ? { operationId: q.operationId } : {}),
       ...(search
         ? {
-            OR: [
-              { product: { name: { contains: search, mode: 'insensitive' } } },
-              { product: { internalReference: { contains: search, mode: 'insensitive' } } },
-              { operation: { documentNumber: { contains: search, mode: 'insensitive' } } },
-            ],
-          }
+          OR: [
+            { product: { name: { contains: search, mode: 'insensitive' } } },
+            { product: { internalReference: { contains: search, mode: 'insensitive' } } },
+            { operation: { documentNumber: { contains: search, mode: 'insensitive' } } },
+          ],
+        }
         : {}),
     };
 

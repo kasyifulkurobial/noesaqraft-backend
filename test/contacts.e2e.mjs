@@ -17,7 +17,6 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
   let createdCompanyId = '';
 
   t.after(async () => {
-    // Clean up created test contacts to remain 100% idempotent
     try {
       if (createdPersonId) {
         await prisma.contact.deleteMany({ where: { id: createdPersonId } });
@@ -296,7 +295,6 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
     const body = await res.json();
     assert.equal(body.isActive, false, 'Contact should be inactive');
 
-    // Confirm it is excluded from default active list
     const listRes = await fetch(`${BASE_URL}/contacts?search=Bambang`, {
       headers: adminHeaders,
     });
@@ -321,7 +319,6 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
   await t.test('17. Multi-Company Isolation: Contacts from HQ are not visible in JKT01', async () => {
     assert.ok(jktCompanyId, 'JKT01 company must exist');
 
-    // Switch admin session to JKT01 branch company
     const switchRes = await fetch(`${BASE_URL}/auth/switch-company`, {
       method: 'POST',
       headers: adminHeaders,
@@ -329,7 +326,6 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
     });
     assert.equal(switchRes.status, 200, 'Switch company should succeed');
 
-    // Query contacts in JKT01
     const res = await fetch(`${BASE_URL}/contacts`, {
       headers: adminHeaders,
     });
@@ -343,7 +339,6 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
     });
     assert.equal(detailRes.status, 404, 'Accessing HQ contact from JKT01 company context must return 404');
 
-    // Switch back to HQ
     await fetch(`${BASE_URL}/auth/switch-company`, {
       method: 'POST',
       headers: adminHeaders,

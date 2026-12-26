@@ -110,7 +110,6 @@ test('Configuration and price list validation', async (t) => {
     bad(await api('POST', '/sales/quotation-templates', { ...A(), body: tpl({ lines: [line({ quantity: 1e15 })] }) }), 'line quantity beyond the column');
     bad(await api('POST', '/sales/quotation-templates', { ...A(), body: tpl({ lines: [line({ discountPercent: 101 })] }) }), 'line discount 101');
 
-    // C2: blank lines
     bad(await api('POST', '/sales/quotation-templates', { ...A(), body: tpl({ lines: [line(), { lineType: 'PRODUCT', name: 'No product' }] }) }), 'product line without a product', /Choose a product for line 2/);
     bad(await api('POST', '/sales/quotation-templates', { ...A(), body: tpl({ lines: [{ name: 'No type no product' }] }) }), 'a line without type defaults to PRODUCT and needs a product', /Choose a product for line 1/);
     bad(await api('POST', '/sales/quotation-templates', { ...A(), body: tpl({ lines: [{ lineType: 'SECTION', name: '' }] }) }), 'empty section', /needs a description/);

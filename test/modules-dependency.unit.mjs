@@ -66,7 +66,7 @@ test('Nusa ERP Core — Dependency Resolver Unit Tests', async (t) => {
       ['analytics', { id: 'analytics', name: 'Analytics', version: '1.0.0', edition: 'enterprise', dependencies: ['sales'] }],
     ]);
 
-    // Entitlement comes from the verified license as a predicate (Phase 15); Community entitles community modules only
+    // Entitlement comes from the verified license as a predicate; Community entitles community modules only
     const community = (m) => m.edition === 'community';
     const licensed = () => true;
 

@@ -1,4 +1,4 @@
-// Phase 18.2 — Quotation Sending & Invoicing Status E2E Suite
+// Quotation Sending & Invoicing Status E2E Suite
 // Run via: node --test test/sales-invoice-status.e2e.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,7 +48,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     }
   });
 
-  // 1. Authenticate Admin
   await t.test('1. Admin authenticates', async () => {
     const res = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
@@ -71,7 +70,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(companyId, 'Company ID must be present');
   });
 
-  // 2. Resolve Master Fixtures
   await t.test('2. Resolve master data fixtures (Customer, Products)', async () => {
     let customer = await prisma.contact.findFirst({
       where: { tenantId, companyId, isCustomer: true, isActive: true },
@@ -100,7 +98,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     product2 = products[1];
   });
 
-  // 3. Create Quotation Template
   await t.test('3. Quotation Templates — create, list & get by ID', async () => {
     const createPayload = {
       name: `Standard B2B Package ${runId}`,
@@ -151,7 +148,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     templateId = created.id;
     createdTemplateIds.push(templateId);
 
-    // List templates
     const listRes = await fetch(`${BASE_URL}/sales/quotation-templates`, {
       headers: adminHeaders,
     });
@@ -160,7 +156,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     const found = list.find((t) => t.id === templateId);
     assert.ok(found, 'Created template must appear in list');
 
-    // Get by ID
     const getRes = await fetch(`${BASE_URL}/sales/quotation-templates/${templateId}`, {
       headers: adminHeaders,
     });
@@ -174,7 +169,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
 
   let quotationId = '';
 
-  // 4. Quotation Creation with Template
   await t.test('4. Quotation — create using Quotation Template & verify initial statuses', async () => {
     const payload = {
       customerId: customerContactId,
@@ -201,7 +195,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(created.lines.length >= 2, 'Lines should be populated from template');
   });
 
-  // 5. Send Quotation by Email
   await t.test('5. Outbound Email — send quotation PDF & advance status to SENT', async () => {
     const sendPayload = {
       recipientEmail: `klien.${runId}@example.com`,
@@ -221,14 +214,12 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.equal(emailResult.success, true);
     assert.ok(emailResult.mailLogId, 'Mail log ID should be returned');
 
-    // Verify order status advanced to SENT
     const getRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}`, {
       headers: adminHeaders,
     });
     const order = await getRes.json();
     assert.equal(order.status, 'SENT', 'Quotation status should automatically advance to SENT');
 
-    // Verify MailLog entry in database
     const mailLog = await prisma.mailLog.findUnique({
       where: { id: emailResult.mailLogId },
     });
@@ -239,7 +230,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(mailLog.attachmentName?.endsWith('.pdf'), 'Attachment must be a PDF file');
   });
 
-  // 6. WhatsApp Share Link
   await t.test('6. WhatsApp Share — generate localized message & direct wa.me link', async () => {
     const res = await fetch(`${BASE_URL}/sales/orders/${quotationId}/whatsapp-share`, {
       headers: adminHeaders,
@@ -252,7 +242,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(share.messageText.includes(share.documentNumber), 'Message must mention document number');
   });
 
-  // 7. Order Confirmation & Invoicing Status Transition
   await t.test('7. Order Confirmation — status CONFIRMED & invoiceStatus TO_INVOICE', async () => {
     const res = await fetch(`${BASE_URL}/sales/orders/${quotationId}/confirm`, {
       method: 'POST',
@@ -265,9 +254,7 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(confirmed.confirmedAt);
   });
 
-  // 8. Order Locking & Unlock
   await t.test('8. Order Locking — lock prevents modifications; unlock restores', async () => {
-    // Lock order
     const lockRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/lock`, {
       method: 'POST',
       headers: adminHeaders,
@@ -289,7 +276,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     const updateErr = await updateRes.json();
     assert.ok(updateErr.message.includes('locked'), 'Error message must mention order is locked');
 
-    // Unlock order
     const unlockRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/unlock`, {
       method: 'POST',
       headers: adminHeaders,
@@ -300,7 +286,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.equal(unlocked.lockedAt, null);
   });
 
-  // 9. Orders To Invoice Filter
   await t.test('9. Orders To Invoice — query endpoint returns orders ready for billing', async () => {
     const res = await fetch(`${BASE_URL}/sales/orders/to-invoice`, {
       headers: adminHeaders,
@@ -312,7 +297,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.equal(found.invoiceStatus, 'TO_INVOICE');
   });
 
-  // 10. Invoicing Bridge & Full Invoicing Transition
   await t.test('10. Invoicing Bridge — generate invoice transitions invoiceStatus to INVOICED', async () => {
     const invRes = await fetch(`${BASE_URL}/invoicing/integrations/sales-orders/${quotationId}/invoice`, {
       method: 'POST',
@@ -328,7 +312,6 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     assert.ok(invData.invoice.id, 'Invoice ID must be present');
     createdInvoiceIds.push(invData.invoice.id);
 
-    // Verify order's invoiceStatus transitioned to INVOICED
     const soRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}`, {
       headers: adminHeaders,
     });
@@ -338,21 +321,20 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
 
   // 11. "Set to Quotation" Workflow & Guard
   await t.test('11. Set to Quotation — rejected when active invoice exists; reverts to DRAFT after cancel', async () => {
-    // 1. Attempt while active invoice exists -> should be rejected
+    // Attempt while active invoice exists -> should be rejected
     const failRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/set-to-quotation`, {
       method: 'POST',
       headers: adminHeaders,
     });
     assert.equal(failRes.status, 400, 'Set to quotation must fail when active invoice exists');
 
-    // 2. Cancel the linked invoice
     for (const invId of createdInvoiceIds) {
       await prisma.invoiceLine.deleteMany({ where: { invoiceId: invId } });
       await prisma.invoice.deleteMany({ where: { id: invId } });
     }
     createdInvoiceIds.length = 0;
 
-    // 3. Now retry Set to Quotation -> should succeed and revert to DRAFT
+    // Now retry Set to Quotation -> should succeed and revert to DRAFT
     const revertRes = await fetch(`${BASE_URL}/sales/orders/${quotationId}/set-to-quotation`, {
       method: 'POST',
       headers: adminHeaders,

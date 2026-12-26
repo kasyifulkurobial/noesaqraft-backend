@@ -52,11 +52,7 @@ export class PosConfigService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly ledger: LedgerService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // REGISTERS
-  // -------------------------------------------------------------
+  ) { }
 
   async registers(actor: PosActor, includeInactive = true): Promise<PosRegisterDto[]> {
     const rows = await this.prisma.posRegister.findMany({
@@ -158,10 +154,6 @@ export class PosConfigService {
     }
   }
 
-  // -------------------------------------------------------------
-  // PAYMENT METHODS
-  // -------------------------------------------------------------
-
   async paymentMethods(actor: PosActor): Promise<PosPaymentMethodDto[]> {
     await this.ensureDefaultMethods(actor);
     const rows = await this.prisma.posPaymentMethod.findMany({
@@ -231,9 +223,9 @@ export class PosConfigService {
       { name: 'Tunai', type: 'CASH' as const, journalId: null, sequence: 10 },
       ...(bank
         ? [
-            { name: 'Transfer Bank', type: 'BANK_TRANSFER' as const, journalId: bank.id, sequence: 20 },
-            { name: 'QRIS', type: 'QRIS' as const, journalId: bank.id, sequence: 30 },
-          ]
+          { name: 'Transfer Bank', type: 'BANK_TRANSFER' as const, journalId: bank.id, sequence: 20 },
+          { name: 'QRIS', type: 'QRIS' as const, journalId: bank.id, sequence: 30 },
+        ]
         : []),
     ];
     await this.prisma.posPaymentMethod.createMany({ data: defaults.map((d) => ({ ...d, tenantId: actor.tenantId, companyId: actor.companyId })), skipDuplicates: true });

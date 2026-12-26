@@ -46,9 +46,6 @@ export class ProductsController {
     return companyId;
   }
 
-  /**
-   * List products with search, pagination, category & type filters
-   */
   @Get()
   @RequirePermissions('products.read')
   async findAll(
@@ -59,9 +56,6 @@ export class ProductsController {
     return this.productsService.findAll(user.tenantId, companyId, query);
   }
 
-  /**
-   * Get single product detail
-   */
   @Get(':id')
   @RequirePermissions('products.read')
   async findById(
@@ -72,9 +66,6 @@ export class ProductsController {
     return this.productsService.findById(user.tenantId, companyId, id);
   }
 
-  /**
-   * Create product
-   */
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions('products.create')
@@ -86,9 +77,6 @@ export class ProductsController {
     return this.productsService.create(user.tenantId, companyId, user.userId, dto);
   }
 
-  /**
-   * Update product
-   */
   @Patch(':id')
   @RequirePermissions('products.update')
   async update(
@@ -100,9 +88,6 @@ export class ProductsController {
     return this.productsService.update(user.tenantId, companyId, user.userId, id, dto);
   }
 
-  /**
-   * Archive product (soft-delete)
-   */
   @Post(':id/archive')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('products.archive')
@@ -114,9 +99,6 @@ export class ProductsController {
     return this.productsService.archive(user.tenantId, companyId, user.userId, id);
   }
 
-  /**
-   * Restore archived product
-   */
   @Post(':id/restore')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions('products.archive')

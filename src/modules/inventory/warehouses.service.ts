@@ -43,11 +43,7 @@ export class WarehousesService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly ledger: StockLedgerRepository,
-  ) {}
-
-  // -------------------------------------------------------------
-  // WAREHOUSES
-  // -------------------------------------------------------------
+  ) { }
 
   async listWarehouses(tenantId: string, companyId: string, q: QueryWarehousesDto = {}): Promise<WarehouseDto[] | PaginatedResult<WarehouseDto>> {
     const term = q.search?.trim();
@@ -210,10 +206,6 @@ export class WarehousesService {
     return this.getWarehouse(tenantId, companyId, id);
   }
 
-  // -------------------------------------------------------------
-  // LOCATIONS
-  // -------------------------------------------------------------
-
   async listLocations(tenantId: string, companyId: string, q: QueryLocationsDto): Promise<StockLocationDto[] | PaginatedResult<StockLocationDto>> {
     await this.ensureVirtualLocations(this.prisma, tenantId, companyId);
     const where: Prisma.StockLocationWhereInput = {
@@ -369,10 +361,6 @@ export class WarehousesService {
     });
     return this.getLocation(tenantId, companyId, id);
   }
-
-  // -------------------------------------------------------------
-  // OPERATION SUPPORT
-  // -------------------------------------------------------------
 
   /** Idempotently create the company's system counterpart locations. */
   async getOrCreateVirtualScrapLocation(db: Db, tenantId: string, companyId: string): Promise<string> {
@@ -536,10 +524,6 @@ export class WarehousesService {
     return warehouse?.stockLocationId ?? undefined;
   }
 
-  // -------------------------------------------------------------
-  // HELPERS
-  // -------------------------------------------------------------
-
   private assertValidParent(parent: StockLocation | null, warehouseId: string | null): asserts parent is StockLocation {
     if (!parent || !parent.isActive) {
       throw new BadRequestException('Parent location not found or inactive in this company');
@@ -612,7 +596,6 @@ export class WarehousesService {
     }
   }
 
-
   private async syncWarehouseRoutingLocations(
     tx: Prisma.TransactionClient,
     tenantId: string,
@@ -655,7 +638,6 @@ export class WarehousesService {
       return created.id;
     };
 
-    // Reception multi-step routing
     if (receptionSteps === 'two_steps' || receptionSteps === 'three_steps') {
       updates.inputLocationId = await ensureLoc('INPUT', 'Input / Penerimaan');
     }
@@ -663,7 +645,6 @@ export class WarehousesService {
       updates.qualityLocationId = await ensureLoc('QC', 'Quality Control');
     }
 
-    // Delivery multi-step routing
     if (deliverySteps === 'pick_ship' || deliverySteps === 'pick_pack_ship') {
       updates.outputLocationId = await ensureLoc('OUTPUT', 'Output / Pengeluaran');
     }

@@ -35,7 +35,7 @@ export class EntriesService {
     private readonly ledger: LedgerService,
     private readonly accounts: AccountsService,
     private readonly events: DomainEventsService,
-  ) {}
+  ) { }
 
   async list(actor: AccountingActor, q: QueryEntriesDto): Promise<PageResult<ManualEntryListItemDto>> {
     const page = q.page ?? 1;
@@ -58,10 +58,10 @@ export class EntriesService {
     if (!e) throw new NotFoundException('Journal entry not found');
     const entries = e.journalEntryId
       ? await this.prisma.journalEntry.findMany({
-          where: { OR: [{ id: e.journalEntryId }, { reversalOfId: e.journalEntryId }] },
-          include: entryInclude,
-          orderBy: { postedAt: 'asc' },
-        })
+        where: { OR: [{ id: e.journalEntryId }, { reversalOfId: e.journalEntryId }] },
+        include: entryInclude,
+        orderBy: { postedAt: 'asc' },
+      })
       : [];
     const totals = this.totals(e.lines);
     return {
@@ -242,10 +242,6 @@ export class EntriesService {
     await this.accounts.log(actor, 'accounting.entry.reset-to-draft', id, {});
     return this.get(actor, id);
   }
-
-  // -------------------------------------------------------------
-  // HELPERS
-  // -------------------------------------------------------------
 
   private async lock(tx: Prisma.TransactionClient, actor: AccountingActor, id: string) {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`

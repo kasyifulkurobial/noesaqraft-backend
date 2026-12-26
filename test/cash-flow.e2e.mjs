@@ -1,4 +1,4 @@
-// Phase 18.9 — Cash Flow Statement (direct method, Odoo 19 account_reports) E2E suite
+// Cash Flow Statement (direct method, Odoo 19 account_reports) E2E suite
 // Run against an isolated API and database:
 //   DATABASE_URL=...nusa_erp_test PORT=4100 node dist-test/main.js
 //   DATABASE_URL=...nusa_erp_test API_URL=http://127.0.0.1:4100/api/v1 node --test test/cash-flow.e2e.mjs

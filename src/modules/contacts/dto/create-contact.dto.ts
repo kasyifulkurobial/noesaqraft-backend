@@ -157,6 +157,22 @@ export class CreateContactDto {
   @IsUUID('all', { message: 'Invalid fiscal position' })
   fiscalPositionId?: string | null;
 
+  /** Our own reference for this contact */
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  internalReference?: string | null;
+
+  /** What a new bill of this vendor starts with */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid payment term' })
+  vendorPaymentTermId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  vendorPaymentMethod?: string | null;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => CreateContactAddressDto)
@@ -175,7 +191,7 @@ export class CreateContactDto {
   @ArrayMaxSize(50)
   tagIds?: string[];
 
-  // Tax identity (Phase 17.1); validated and normalised as a whole in ContactsService
+  // Tax identity; validated and normalised as a whole in ContactsService
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
   @IsIn(TAX_ID_TYPES as unknown as string[], { message: 'Tax ID type must be NPWP, NIK, PASSPORT or OTHER' })
@@ -197,7 +213,7 @@ export class CreateContactDto {
   @IsBoolean({ message: 'PKP status must be a boolean' })
   isPkp?: boolean;
 
-  // Credit limit & Partner Bank Accounts (Phase 18.4d)
+  // Credit limit & Partner Bank Accounts
   @IsOptional()
   @Type(() => Number)
   @IsNumber({}, { message: 'Credit limit must be a valid number' })

@@ -61,10 +61,6 @@ export class FollowUpsService {
 
   private readonly logger = new Logger(FollowUpsService.name);
 
-  // ---------------------------------------------------------------
-  // LEVELS
-  // ---------------------------------------------------------------
-
   async listLevels(actor: AccountingActor): Promise<DunningLevelDto[]> {
     const count = await this.prisma.dunningLevel.count({ where: { companyId: actor.companyId } });
     if (count === 0) {
@@ -205,10 +201,6 @@ export class FollowUpsService {
     return this.audit.log({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, action: `accounting.follow-up-level.${what}`, entity: 'DunningLevel', entityId: id, payload: { ...dto } });
   }
 
-  // ---------------------------------------------------------------
-  // OVERDUE CUSTOMERS
-  // ---------------------------------------------------------------
-
   async list(actor: AccountingActor, search?: string): Promise<FollowUpPartnerDto[]> {
     const [levels, invoices] = await Promise.all([this.listLevels(actor), this.overdueInvoices(actor)]);
     const active = levels.filter((l) => l.isActive);
@@ -257,10 +249,6 @@ export class FollowUpsService {
     }
     return rows.sort((a, b) => b.oldestDaysOverdue - a.oldestDaysOverdue);
   }
-
-  // ---------------------------------------------------------------
-  // SEND / RECORD A REMINDER
-  // ---------------------------------------------------------------
 
   async send(actor: AccountingActor, partnerId: string, dto: SendFollowUpDto): Promise<FollowUpLogDto> {
     const row = (await this.list(actor)).find((r) => r.partnerId === partnerId);
@@ -449,8 +437,6 @@ export class FollowUpsService {
     });
     return rows.map((r) => toLogDto(r, r.partner.name));
   }
-
-  // ---------------------------------------------------------------
 
   /** Posted customer invoices past their due date with an open balance (down-payment invoices included, credit notes excluded). */
   private async overdueInvoices(actor: AccountingActor) {

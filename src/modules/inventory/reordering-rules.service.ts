@@ -56,7 +56,7 @@ export class ReorderingRulesService {
     private readonly ledger: StockLedgerRepository,
     private readonly purchaseService: PurchaseService,
     private readonly taxes: TaxesService,
-  ) {}
+  ) { }
 
   async findAll(actor: InventoryActor, q: QueryReorderingRulesDto): Promise<PaginatedResult<ReorderingRuleDto>> {
     const { tenantId, companyId } = actor;
@@ -72,13 +72,13 @@ export class ReorderingRulesService {
       ...(q.isActive !== undefined ? { isActive: q.isActive } : {}),
       ...(q.search
         ? {
-            OR: [
-              { product: { name: { contains: q.search, mode: 'insensitive' } } },
-              { product: { internalReference: { contains: q.search, mode: 'insensitive' } } },
-              { location: { code: { contains: q.search, mode: 'insensitive' } } },
-              { vendor: { name: { contains: q.search, mode: 'insensitive' } } },
-            ],
-          }
+          OR: [
+            { product: { name: { contains: q.search, mode: 'insensitive' } } },
+            { product: { internalReference: { contains: q.search, mode: 'insensitive' } } },
+            { location: { code: { contains: q.search, mode: 'insensitive' } } },
+            { vendor: { name: { contains: q.search, mode: 'insensitive' } } },
+          ],
+        }
         : {}),
     };
 
@@ -435,10 +435,6 @@ export class ReorderingRulesService {
 
     return { generatedRfqs };
   }
-
-  // -------------------------------------------------------------
-  // Helpers
-  // -------------------------------------------------------------
 
   private async calculateStockMetrics(
     rule: { productId: string; locationId: string; warehouseId?: string | null },

@@ -27,11 +27,7 @@ export class AccountsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly ledger: LedgerService,
-  ) {}
-
-  // -------------------------------------------------------------
-  // CHART OF ACCOUNTS
-  // -------------------------------------------------------------
+  ) { }
 
   async list(actor: AccountingActor, q: QueryAccountsDto = {}): Promise<AccountDto[]> {
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
@@ -204,10 +200,6 @@ export class AccountsService {
     return { created, skipped };
   }
 
-  // -------------------------------------------------------------
-  // JOURNALS
-  // -------------------------------------------------------------
-
   async journals(actor: AccountingActor): Promise<JournalConfigDto[]> {
     await this.ledger.ensureDefaults(actor.tenantId, actor.companyId);
     const rows = await this.prisma.financialJournal.findMany({
@@ -256,10 +248,6 @@ export class AccountsService {
     await this.log(actor, 'accounting.journal.updated', id, { code: journal.code, changes: { ...dto } });
     return this.journals(actor);
   }
-
-  // -------------------------------------------------------------
-  // PERIODS
-  // -------------------------------------------------------------
 
   /** The lock dates of the company (Odoo 19): hard, fiscal year, tax, sales and purchase. */
   async lockDates(actor: AccountingActor): Promise<LockDatesDto> {
@@ -346,10 +334,6 @@ export class AccountsService {
     await this.log(actor, status === 'LOCKED' ? 'accounting.period.locked' : 'accounting.period.unlocked', id, reason ? { reason } : {});
     return this.periods(actor);
   }
-
-  // -------------------------------------------------------------
-  // HELPERS
-  // -------------------------------------------------------------
 
   private validGroup(type: FinancialAccountType, group?: string | null): string {
     if (!group) return DEFAULT_GROUP[type];

@@ -6,10 +6,8 @@ import type {
   StockOperationType,
 } from '@nusa-erp/core-manifest';
 
-// =============================================================
 // OPERATION DASHBOARD (Odoo 19 parity: stock.picking.type kanban)
 // Pure functions only — no Prisma access — so they stay easy to test and reuse.
-// =============================================================
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -62,10 +60,6 @@ export function scheduleBucketOf(date: Date, startToday: Date): OperationSchedul
   if (diffDays === 2) return 'day_2';
   return 'after';
 }
-
-// -------------------------------------------------------------
-// Card building
-// -------------------------------------------------------------
 
 export interface DashboardWarehouse {
   id: string | null;

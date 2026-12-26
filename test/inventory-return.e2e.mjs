@@ -75,7 +75,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth & Company Setup', async () => {
@@ -92,7 +91,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // 2. Fetch Master Lookups
   let baseUom;
   let warehouse;
   let internalLoc;
@@ -153,7 +151,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     ctx.contacts.push(vendorPartner.id);
   });
 
-  // 3. Create Goods Product & Seed Initial Stock
   let product;
   await t.test('Create Goods Product and Seed Stock (50 pcs)', async () => {
     product = await prisma.product.create({
@@ -190,13 +187,11 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     });
     ok(valRes, 'Validate initial receipt');
 
-    // Check stock summary
     const stockRes = await api('GET', `/inventory/products/${product.id}/stock-summary`, { token });
     ok(stockRes, 'Check stock summary');
     assert.equal(parseFloat(stockRes.data.onHand), 50, 'Initial on-hand should be 50 pcs');
   });
 
-  // 4. Customer Delivery & Customer Return Flow
   let deliveryOp;
   let deliveryLine;
   await t.test('Customer Delivery: Deliver 20 pcs', async () => {
@@ -222,13 +217,11 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     deliveryOp = valRes.data.operation;
     deliveryLine = deliveryOp.lines[0];
 
-    // Check on-hand stock is now 30
     const stockRes = await api('GET', `/inventory/products/${product.id}/stock-summary`, { token });
     assert.equal(parseFloat(stockRes.data.onHand), 30, 'On-hand should be 30 after delivering 20');
   });
 
   await t.test('Customer Return Validation: Rejects Invalid Quantities', async () => {
-    // Zero quantity
     const zeroRes = await api('POST', `/inventory/operations/${deliveryOp.id}/return`, {
       token,
       body: {
@@ -308,7 +301,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     ok(ret2Res, 'Second return for 4 pcs created');
     ctx.operations.push(ret2Res.data.id);
 
-    // Validate second return
     const val2Res = await api('POST', `/inventory/operations/${ret2Res.data.id}/validate`, {
       token,
       body: { version: ret2Res.data.version },
@@ -320,12 +312,10 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     assert.equal(parseFloat(stockRes.data.onHand), 42, 'On-hand should increase to 42 pcs');
   });
 
-  // 5. Vendor Receipt & Vendor Return Flow
   let vendorReceiptOp;
   let vendorReceiptLine;
   let vendorReturnOp;
   await t.test('Vendor Return: Return 10 pcs back to Supplier', async () => {
-    // 1. Receipt of 25 pcs
     const recRes = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -348,7 +338,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     vendorReceiptOp = valRes.data.operation;
     vendorReceiptLine = vendorReceiptOp.lines[0];
 
-    // 2. Return 10 pcs back to supplier
     const retRes = await api('POST', `/inventory/operations/${vendorReceiptOp.id}/return`, {
       token,
       body: {
@@ -365,7 +354,6 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     assert.equal(vendorReturnOp.destinationLocationId, supplierLoc.id, 'Destination is Supplier location');
     assert.equal(vendorReturnOp.returnOfId, vendorReceiptOp.id);
 
-    // 3. Validate vendor return
     const valRetRes = await api('POST', `/inventory/operations/${vendorReturnOp.id}/validate`, {
       token,
       body: { version: vendorReturnOp.version },
@@ -374,15 +362,12 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     assert.equal(valRetRes.data.operation.status, 'DONE');
   });
 
-  // 6. Smart Button & Bi-directional Linkage Verification
   await t.test('Bi-directional Linkage & Smart Buttons', async () => {
-    // 1. Check Original Delivery Operation shows returns list
     const origGet = await api('GET', `/inventory/operations/${deliveryOp.id}`, { token });
     ok(origGet, 'Get original delivery detail');
     assert.ok(origGet.data.returns, 'Has returns array');
     assert.equal(origGet.data.returns.length, 2, 'Has 2 return operations');
 
-    // 2. Check Customer Return Operation shows returnOf original transfer
     const retGet = await api('GET', `/inventory/operations/${customerReturnOp.id}`, { token });
     ok(retGet, 'Get return detail');
     assert.equal(retGet.data.returnOfId, deliveryOp.id);
@@ -391,9 +376,7 @@ test('Nusa ERP — Return Picking (Odoo 19 Functional Parity)', async (t) => {
     assert.equal(retGet.data.returnOf.documentNumber, deliveryOp.documentNumber);
   });
 
-  // 7. Ineligible Operations Rejection
   await t.test('Rejects Returning Unvalidated or Adjustment Operations', async () => {
-    // Create draft operation
     const draftRes = await api('POST', '/inventory/operations', {
       token,
       body: {

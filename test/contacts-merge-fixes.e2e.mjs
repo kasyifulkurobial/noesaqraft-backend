@@ -186,7 +186,7 @@ test('Contacts: merge and credit limit fixes', async (t) => {
     }
   });
 
-  // ---- contacts.financial: bank accounts and the credit limit ---------------------------------------------------------
+  // contacts.financial: bank accounts and the credit limit
   const staff = { token: '', companyId: '', tenantId: '' };
   const staffMake = async (body) => api('POST', '/contacts', { token: staff.token, body: { type: 'COMPANY', ...body } });
 

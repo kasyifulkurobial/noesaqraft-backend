@@ -70,7 +70,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     await prisma.$disconnect();
   });
 
-  // 1. Auth Setup
   let token;
   let user;
   await t.test('Auth Setup', async () => {
@@ -87,7 +86,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     assert.ok(user.activeCompanyId, 'Has active company ID');
   });
 
-  // 2. Lookups
   let baseUom;
   let warehouse;
   let internalLoc;
@@ -125,7 +123,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     });
     assert.ok(customerLoc, 'Customer location found');
 
-    // Create a product for operation tests
     testProduct = await prisma.product.create({
       data: {
         tenantId: user.tenantId,
@@ -141,7 +138,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     ctx.products.push(testProduct.id);
   });
 
-  // 3. GET /inventory/operation-types: Auto-seeds default configs
   let defaultReceiptType;
   let defaultDeliveryType;
 
@@ -167,7 +163,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     assert.equal(defaultReceiptType.showOnDashboard, true);
   });
 
-  // 4. POST /inventory/operation-types: Create custom operation type
   let customReturnsType;
   await t.test('POST /inventory/operation-types: Create custom operation type', async () => {
     const payload = {
@@ -196,7 +191,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     assert.equal(customReturnsType.defaultDestinationLocationId, internalLoc.id);
   });
 
-  // 5. Custom sequence prefix used on operation creation
   let createdReturnOp;
   await t.test('Operation creation uses custom type prefix when matched or configured', async () => {
     // When creating a RECEIPT specifying customerLoc -> internalLoc (which matches our customReturnsType default routes)
@@ -228,7 +222,7 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     );
   });
 
-  // 6. Backorder Policy: 'NEVER' suppresses backorders on partial validation
+  // Backorder Policy: 'NEVER' suppresses backorders on partial validation
   await t.test('BackorderPolicy: NEVER suppresses backorder creation on partial validation', async () => {
     // Validate with 6 done out of 10 and createBackorder: true in the DTO
     // Because the custom type has createBackorder = 'NEVER', no backorder document should be created!
@@ -250,7 +244,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     );
   });
 
-  // 7. PUT /inventory/operation-types/:id: Update configuration & policy to 'ALWAYS'
   await t.test('PUT /inventory/operation-types/:id: Update to ALWAYS policy', async () => {
     const updateRes = await api('PUT', `/inventory/operation-types/${customReturnsType.id}`, {
       token,
@@ -266,9 +259,8 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     assert.equal(updateRes.data.name, `Customer Returns Always BO ${TAG}`);
   });
 
-  // 8. Backorder Policy: 'ALWAYS' creates backorder even when DTO flag is false
+  // Backorder Policy: 'ALWAYS' creates backorder even when DTO flag is false
   await t.test('BackorderPolicy: ALWAYS forces backorder creation on partial validation', async () => {
-    // Create another operation matching this custom type
     const createRes = await api('POST', '/inventory/operations', {
       token,
       body: {
@@ -310,7 +302,6 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
     ctx.operations.push(validateRes.data.backorder.id);
   });
 
-  // 9. Overview Kanban reflects active OperationTypeConfig IDs
   await t.test('Overview Kanban populates operationTypeId from OperationTypeConfig', async () => {
     const overviewRes = await api('GET', '/inventory/overview', { token });
     ok(overviewRes, 'Fetch inventory overview');

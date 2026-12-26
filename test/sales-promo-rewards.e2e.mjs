@@ -1,4 +1,4 @@
-// U40: Discount & Loyalty programs on Sales orders (Odoo sale_loyalty): a reward is a negative order line the server owns.
+// Discount & Loyalty programs on Sales orders (Odoo sale_loyalty): a reward is a negative order line the server owns.
 // Run: DATABASE_URL=...nusa_erp_test API_URL=http://localhost:4115/api/v1 node --test test/sales-promo-rewards.e2e.mjs
 // Programs are created with the prefix "U40-" and deleted (or deactivated) at the end.
 import test from 'node:test';

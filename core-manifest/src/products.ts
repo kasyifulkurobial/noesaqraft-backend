@@ -51,11 +51,10 @@ export interface UomDto {
   categoryName?: string;
   name: string;
   symbol: string;
-  conversionFactor: string; // Serialized Decimal string e.g. "1.000000" or "0.001000"
-  roundingPrecision: string; // Serialized Decimal string e.g. "0.0010"
+  conversionFactor: string;
+  roundingPrecision: string;
   isBaseUnit: boolean;
   isActive: boolean;
-  /** DJP unit code used on e-Faktur (Phase 17.3) */
   coretaxUnitCode: string | null;
   createdAt: string;
   updatedAt: string;
@@ -84,7 +83,7 @@ export interface ProductListItemDto {
   id: string;
   companyId: string;
   name: string;
-  internalReference: string | null; // SKU
+  internalReference: string | null;
   barcode: string | null;
   description: string | null;
   productType: ProductType;
@@ -95,26 +94,21 @@ export interface ProductListItemDto {
   baseUomSymbol: string;
   purchaseUomId: string | null;
   purchaseUomSymbol: string | null;
-  salePrice: string; // Serialized Decimal string e.g. "1250000.00"
-  /** Serialized Decimal string e.g. "950000.00"; null for a user who may not see product costs (products.read only) */
+  salePrice: string;
   purchasePrice: string | null;
-  /** Serialized Decimal string per Base UoM (Phase 18.4b); null for a user who may not see product costs */
   averageCost?: string | null;
-  purchasePolicy?: PurchaseBillingPolicy; // ORDERED or RECEIVED (Phase 18.4d)
-  salesInvoicePolicy?: SalesInvoicePolicy; // ORDERED or DELIVERED (Odoo 19 sale.invoice_policy)
-  /** Landed cost product (Phase 18.10): its vendor bill lines can be spread over receipts */
+  purchasePolicy?: PurchaseBillingPolicy;
+  salesInvoicePolicy?: SalesInvoicePolicy;
   landedCostOk?: boolean;
   landedCostSplitMethod?: 'EQUAL' | 'BY_QUANTITY' | 'BY_CURRENT_COST' | 'BY_WEIGHT' | 'BY_VOLUME' | null;
-  /** Per base unit, for the By Weight / By Volume landed cost split */
   weight?: string;
   volume?: string;
-  trackingMethod?: TrackingMethod; // NONE, LOT, or SERIAL (Phase 18.5a)
+  trackingMethod?: TrackingMethod;
   useExpirationDate?: boolean;
   expirationTimeDays?: number | null;
   useTimeDays?: number | null;
   removalTimeDays?: number | null;
   alertTimeDays?: number | null;
-  /** Default PPN codes for new document lines (Phase 17.2) */
   saleTaxCodeId: string | null;
   purchaseTaxCodeId: string | null;
   avataxCategoryId?: string | null;
@@ -161,10 +155,6 @@ export interface PaginatedProductsResponse {
     totalPages: number;
   };
 }
-
-// -------------------------------------------------------------
-// PRODUCT PACKAGING (Phase 18.5d)
-// -------------------------------------------------------------
 
 export interface ProductPackagingDto {
   id: string;
@@ -213,10 +203,6 @@ export interface BarcodeLookupResultDto {
   packagingQuantity: string | null;
   matchedBarcode: string;
 }
-
-// -------------------------------------------------------------
-// PRODUCT PRICELISTS (independent of Retail/Sales/POS, Odoo product.pricelist)
-// -------------------------------------------------------------
 
 export type PriceListApplyOn = 'ALL' | 'CATEGORY' | 'TEMPLATE' | 'PRODUCT';
 export type PriceListComputePrice = 'FIXED' | 'DISCOUNT' | 'FORMULA';

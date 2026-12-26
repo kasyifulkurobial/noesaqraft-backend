@@ -53,7 +53,6 @@ export class HttpExceptionFilter implements ExceptionFilter {
         errorMessage = obj.message || obj.error || exception.message;
         errorCode = obj.error || this.mapStatusToErrorCode(status);
         if (Array.isArray(obj.message)) {
-          // Class-validator error array
           details = obj.message;
           errorMessage = obj.message[0] || 'Input validation failed';
         }
