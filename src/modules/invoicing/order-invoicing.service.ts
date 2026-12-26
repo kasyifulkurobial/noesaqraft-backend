@@ -256,7 +256,7 @@ export class OrderInvoicingService {
       const [invoiced, credited] = await Promise.all([open(documentType), open(documentType === 'CUSTOMER_INVOICE' ? 'CUSTOMER_CREDIT_NOTE' : 'VENDOR_CREDIT_NOTE')]);
       return invoiced.sub(credited);
     };
-    const [customerInvoices, vendorBills, payments, receivableDueGross, payableDueGross, contact] = await Promise.all([
+    const [customerInvoices, vendorBills, payments, receivableDueGross, payableDueGross, contact, invoicedByType] = await Promise.all([
       db.invoice.count({ where: { ...base, documentType: 'CUSTOMER_INVOICE' } }),
       db.invoice.count({ where: { ...base, documentType: 'VENDOR_BILL' } }),
       db.payment.count({ where: base }),
@@ -266,6 +266,7 @@ export class OrderInvoicingService {
         where: { id: contactId, tenantId: actor.tenantId, companyId: actor.companyId },
         select: { creditLimit: true },
       }),
+      db.invoice.groupBy({ by: ['documentType'], where: { ...base, documentType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] }, status: 'POSTED' }, _sum: { totalAmount: true }, _min: { invoiceDate: true } }),
     ]);
 
     // What the customer paid ahead or over is not owed: the credit limit works on the net balance (Odoo counts the open credits too)
@@ -280,7 +281,14 @@ export class OrderInvoicingService {
       : '0.00';
     const creditExceeded = creditLimitDec.gt(0) && receivableDueDec.gt(creditLimitDec);
 
+    const invoicedOf = (type: string) => invoicedByType.find((r) => r.documentType === type);
+    const totalInvoiced = (invoicedOf('CUSTOMER_INVOICE')?._sum.totalAmount ?? ZERO).sub(invoicedOf('CUSTOMER_CREDIT_NOTE')?._sum.totalAmount ?? ZERO);
+    const firstInvoice = invoicedOf('CUSTOMER_INVOICE')?._min.invoiceDate;
+    const daysSince = firstInvoice ? Math.max(0, Math.floor((Date.now() - firstInvoice.getTime()) / 86_400_000)) : 0;
+
     return {
+      totalInvoiced: totalInvoiced.toFixed(2),
+      daysSalesOutstanding: totalInvoiced.gt(0) && receivableDueDec.gt(0) ? receivableDueDec.div(totalInvoiced).mul(daysSince).round().toNumber() : 0,
       customerInvoices,
       vendorBills,
       payments,
@@ -492,11 +500,17 @@ export class OrderInvoicingService {
     }
 
     await assertActiveContactLocked(tx, actor.tenantId, actor.companyId, d.partner.id, 'Partner not found, inactive, or belongs to another company');
+    const so = d.salesOrderId ? await tx.salesOrder.findUniqueOrThrow({ where: { id: d.salesOrderId }, select: { customerReference: true, deliveryAddressSnapshot: true, deliveryDate: true, salespersonId: true } }) : null;
+    const salespersonId = so ? await this.invoices.salespersonOf(actor, so.salespersonId, d.partner.salespersonId, actor.userId) : null;
     const created = await tx.invoice.create({
       data: {
         tenantId: actor.tenantId,
         companyId: actor.companyId,
         documentType: d.documentType,
+        vendorReference: so?.customerReference,
+        deliveryAddress: (so ? so.deliveryAddressSnapshot : d.partner.deliveryAddress)?.slice(0, 500),
+        deliveryDate: so?.deliveryDate,
+        salespersonId,
         isDownPayment: d.isDownPayment ?? false,
         ...partnerSnapshot(d.partner),
         salesOrderId: d.salesOrderId,

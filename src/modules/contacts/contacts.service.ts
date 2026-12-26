@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { readImageUpload } from '../../common/uploads';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { AuditService, providedFields } from '../../core/audit/audit.service';
@@ -196,6 +197,7 @@ export class ContactsService {
       notes: c.notes,
       isActive: c.isActive,
       primaryCity: c.addresses[0]?.city || null,
+      imageUpdatedAt: c.image?.updatedAt.toISOString() ?? null,
       tags: c.tags.map((t) => t.tag),
       taxIdType: c.taxIdType,
       taxIdNumber: c.taxIdNumber,
@@ -240,7 +242,8 @@ export class ContactsService {
       isActive: contact.isActive,
       addresses: contact.addresses,
       tags: contact.tags.map((t) => t.tag),
-      subContacts: contact.subContacts,
+      subContacts: contact.subContacts.map(({ image, ...c }) => ({ ...c, imageUpdatedAt: image?.updatedAt.toISOString() ?? null })),
+      imageUpdatedAt: contact.image?.updatedAt.toISOString() ?? null,
       taxIdType: contact.taxIdType,
       taxIdNumber: contact.taxIdNumber,
       nitku: contact.nitku,
@@ -250,6 +253,30 @@ export class ContactsService {
       vendorPaymentTermId: contact.vendorPaymentTermId,
       vendorPaymentTermName: contact.vendorPaymentTerm?.name ?? null,
       vendorPaymentMethod: contact.vendorPaymentMethod,
+      fiscalPositionName: contact.fiscalPosition?.name ?? null,
+      jobPosition: contact.jobPosition,
+      industry: contact.industry,
+      companyRegistry: contact.companyRegistry,
+      salespersonId: contact.salespersonId,
+      salespersonName: contact.salesperson?.fullName ?? null,
+      customerPaymentTermId: contact.customerPaymentTermId,
+      customerPaymentTermName: contact.customerPaymentTerm?.name ?? null,
+      customerPaymentMethod: contact.customerPaymentMethod,
+      priceListId: contact.priceListId,
+      priceListName: contact.priceList?.name ?? null,
+      deliveryCarrierId: contact.deliveryCarrierId,
+      deliveryCarrierName: contact.deliveryCarrier?.name ?? null,
+      avalaraPartnerCode: contact.avalaraPartnerCode,
+      avalaraExemption: contact.avalaraExemption,
+      tax1099Box: contact.tax1099Box,
+      peppolScheme: contact.peppolScheme,
+      peppolId: contact.peppolId,
+      saleWarning: contact.saleWarning,
+      purchaseWarning: contact.purchaseWarning,
+      followUpMode: contact.followUpMode as 'AUTOMATIC' | 'MANUAL',
+      followUpUserId: contact.followUpUserId,
+      followUpUserName: contact.followUpUser?.fullName ?? null,
+      nextFollowUpDate: contact.nextFollowUpDate?.toISOString() ?? null,
       // Bank accounts and the credit limit are left out of the reply for a user without contacts.financial
       ...(financial
         ? {
@@ -269,7 +296,19 @@ export class ContactsService {
     };
   }
 
-  private async assertFiscalPosition(tenantId: string, companyId: string, id: string | null | undefined): Promise<void> {
+  /** Every record the request points at must be the company's own */
+  private async assertReferences(tenantId: string, companyId: string, dto: CreateContactDto | UpdateContactDto): Promise<void> {
+    await assertOwned(this.prisma, { tenantId, companyId }, {
+      tag: dto.tagIds,
+      paymentTerm: [dto.vendorPaymentTermId, dto.customerPaymentTermId],
+      priceList: [dto.priceListId],
+      user: [dto.salespersonId, dto.followUpUserId],
+    });
+    // A delivery method without a company is shared by all companies of the tenant
+    if (dto.deliveryCarrierId && !(await this.prisma.deliveryCarrier.count({ where: { id: dto.deliveryCarrierId, tenantId, OR: [{ companyId }, { companyId: null }] } }))) {
+      throw new BadRequestException('Delivery method not found');
+    }
+    const id = dto.fiscalPositionId;
     if (id && !(await this.prisma.fiscalPosition.findFirst({ where: { id, tenantId, companyId }, select: { id: true } }))) {
       throw new BadRequestException('Fiscal position not found');
     }
@@ -288,8 +327,7 @@ export class ContactsService {
     if (dto.parentContactId) {
       await this.validateParentContact(tenantId, companyId, dto.parentContactId);
     }
-    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds, paymentTerm: [dto.vendorPaymentTermId] });
-    await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
+    await this.assertReferences(tenantId, companyId, dto);
     const tax = this.checkTaxIdentity(dto);
 
     const contact = await this.contactsRepo.createWithAddress(
@@ -332,8 +370,7 @@ export class ContactsService {
     // The parent (archived, cycle) is checked inside the write transaction, under a per-company lock, so two concurrent changes cannot form a cycle
     const parentChanged = dto.parentContactId !== undefined && dto.parentContactId !== null && dto.parentContactId !== existing.parentContactId;
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { tag: dto.tagIds, paymentTerm: [dto.vendorPaymentTermId] });
-    await this.assertFiscalPosition(tenantId, companyId, dto.fiscalPositionId);
+    await this.assertReferences(tenantId, companyId, dto);
 
     // Tax identity is validated as a whole; stored values fill in the fields the request leaves out
     const taxTouched = dto.taxIdType !== undefined || dto.taxIdNumber !== undefined || dto.nitku !== undefined || dto.isPkp !== undefined;
@@ -441,5 +478,38 @@ export class ContactsService {
       message: `Contact "${contact.name}" restored.`,
       isActive: true,
     };
+  }
+
+  async getImage(tenantId: string, companyId: string, id: string) {
+    await this.assertModuleActive(tenantId);
+    const image = await this.prisma.contactImage.findFirst({ where: { contactId: id, tenantId, contact: { companyId } } });
+    if (!image) throw new NotFoundException('Contact image not found');
+    return image;
+  }
+
+  async setImage(tenantId: string, companyId: string, id: string, body: unknown, userId: string) {
+    await this.assertModuleActive(tenantId);
+    await this.assertOwnContact(tenantId, companyId, id);
+    const { mimeType, data } = await readImageUpload(body, 'contact image');
+    const image = await this.prisma.contactImage.upsert({
+      where: { contactId: id },
+      create: { contactId: id, tenantId, mimeType, data },
+      update: { mimeType, data },
+      select: { updatedAt: true },
+    });
+    await this.audit.log({ tenantId, companyId, userId, action: 'CONTACT_IMAGE_UPDATED', entity: 'Contact', entityId: id, payload: { mimeType, bytes: data.length } });
+    return { imageUpdatedAt: image.updatedAt.toISOString() };
+  }
+
+  async removeImage(tenantId: string, companyId: string, id: string, userId: string) {
+    await this.assertModuleActive(tenantId);
+    await this.assertOwnContact(tenantId, companyId, id);
+    const { count } = await this.prisma.contactImage.deleteMany({ where: { contactId: id, tenantId } });
+    if (count) await this.audit.log({ tenantId, companyId, userId, action: 'CONTACT_IMAGE_REMOVED', entity: 'Contact', entityId: id });
+    return { imageUpdatedAt: null };
+  }
+
+  private async assertOwnContact(tenantId: string, companyId: string, id: string): Promise<void> {
+    if (!(await this.prisma.contact.count({ where: { id, tenantId, companyId } }))) throw new NotFoundException('Contact not found');
   }
 }

@@ -21,6 +21,7 @@ import { CreditLimitGuardService } from './credit-limit-guard.service';
 import { OrderStatusListener } from './order-status.listener';
 import { BatchPaymentsService } from './batch-payments.service';
 import { AutoPostScheduler } from './auto-post.scheduler';
+import { DeferralsService } from './deferrals.service';
 
 // PrismaModule and AuditModule are global
 @Module({
@@ -37,6 +38,7 @@ import { AutoPostScheduler } from './auto-post.scheduler';
     PaymentsService,
     BatchPaymentsService,
     AutoPostScheduler,
+    DeferralsService,
     InvoicingReportsService,
     InvoicingPdfService,
     EfakturService,

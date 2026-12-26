@@ -114,6 +114,28 @@ test('invoicing reports', async (t) => {
       const plg = await get(`/accounting/reports/partner-ledger?dateFrom=2026-01-01&dateTo=2030-12-31&partnerIds=${customer.id}&unreconciled=true`);
       assert.ok(Array.isArray(plg.partners));
 
+      const aged = await get(`/accounting/reports/aged-balances?side=CUSTOMER&asOf=2030-12-31&basedOn=DUE_DATE&interval=15&partnerIds=${customer.id}`);
+      assert.deepEqual(aged.bucketLabels, ['At Date', '1-15', '16-30', '31-45', '46-60', 'Older']);
+      assert.ok(Array.isArray(aged.rows));
+
+      const txCmp = await get('/accounting/reports/tax?dateFrom=2026-01-01&dateTo=2030-12-31&compareFrom=2020-01-01&compareTo=2020-12-31');
+      assert.equal(txCmp.compareFrom, '2020-01-01');
+      assert.ok(typeof txCmp.compareNetVat === 'string');
+
+      const iaExt = await get('/accounting/reports/invoice-analysis?groupBy=STATUS&statusFilter=ALL&docKind=ALL');
+      assert.ok(Array.isArray(iaExt.rows));
+
+      const exCmp = await get('/accounting/reports/executive-summary?dateFrom=2026-01-01&dateTo=2030-12-31&compareFrom=2020-01-01&compareTo=2020-12-31');
+      assert.equal(exCmp.compareFrom, '2020-01-01');
+
+      const dash = await get('/invoicing/overview');
+      assert.ok(Array.isArray(dash.journals) && dash.journals.length >= 4, 'Odoo 19 journal kanban cards returned');
+      const salesCard = dash.journals.find((j) => j.type === 'SALES');
+      assert.ok(salesCard && salesCard.dueBuckets.length === 6, 'Sales card carries 6 weekly due buckets');
+      const bankCard = dash.journals.find((j) => j.type === 'BANK');
+      assert.ok(bankCard && bankCard.balanceTrend.length >= 2, 'Bank card carries 30-day running balance trend');
+      await get(`/invoicing/invoices?documentType=CUSTOMER_INVOICE&journalId=${salesCard.id}`);
+
       for (const ep of [
         '/accounting/reports/profit-loss/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&variant=us',
         '/accounting/reports/profit-loss/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31&variant=standard',
@@ -125,6 +147,14 @@ test('invoicing reports', async (t) => {
         '/accounting/reports/general-ledger/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
         '/accounting/reports/partner-ledger/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&unfoldAll=true',
         '/accounting/reports/partner-ledger/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/aged-balances/export?format=pdf&side=CUSTOMER&asOf=2030-12-31&unfoldAll=true&showAccount=true',
+        '/accounting/reports/aged-balances/export?format=xlsx&side=VENDOR&asOf=2030-12-31&interval=15',
+        '/accounting/reports/tax/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&grouping=tax_account&unfoldAll=true',
+        '/accounting/reports/tax/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31&grouping=account_tax&compareFrom=2020-01-01&compareTo=2020-12-31',
+        '/accounting/reports/invoice-analysis/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31&measure=margin',
+        '/accounting/reports/invoice-analysis/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31&measure=averagePrice',
+        '/accounting/reports/executive-summary/export?format=pdf&dateFrom=2026-01-01&dateTo=2030-12-31',
+        '/accounting/reports/executive-summary/export?format=xlsx&dateFrom=2026-01-01&dateTo=2030-12-31&compare=true&compareFrom=2020-01-01&compareTo=2020-12-31',
       ]) {
         const expRes = await fetch(`${API}${ep}`, { headers: { Authorization: `Bearer ${admin}` } });
         assert.equal(expRes.status, 200, ep);

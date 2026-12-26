@@ -50,7 +50,10 @@ export type AccountRole =
   | 'INVENTORY_REVALUATION'
   | 'CASH_ROUNDING'
   | 'CASH_DISCOUNT_LOSS'
-  | 'CASH_DISCOUNT_GAIN';
+  | 'CASH_DISCOUNT_GAIN'
+  | 'DEFERRED_EXPENSE'
+  | 'DEFERRED_REVENUE'
+  | 'PRIVATE_EXPENSE';
 
 /** Operational accounts created per company on first use. Codes are stable identifiers. */
 export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: string; type: FinancialAccountType; reportGroup: string; reconcilable: boolean }> = [
@@ -67,8 +70,12 @@ export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: st
   { role: 'PREPAID_TAX_23', code: '1420', name: 'PPh 23 Dibayar di Muka', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PREPAID_TAX_4_2', code: '1430', name: 'PPh Final 4(2) Dipotong Pihak Lain', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PREPAID_TAX_22', code: '1440', name: 'PPh 22 Dibayar di Muka', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
+  // Bill lines with a deferred date wait here and come back to the expense month by month
+  { role: 'DEFERRED_EXPENSE', code: '1450', name: 'Beban Dibayar di Muka', type: 'ASSET', reportGroup: 'CURRENT_ASSET', reconcilable: false },
   { role: 'PAYABLE', code: '2100', name: 'Utang Usaha', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'CUSTOMER_DOWN_PAYMENT', code: '2200', name: 'Uang Muka Pelanggan', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
+  // Invoice lines with a deferred date wait here and become revenue month by month
+  { role: 'DEFERRED_REVENUE', code: '2210', name: 'Pendapatan Diterima di Muka', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'VAT_OUTPUT', code: '2310', name: 'PPN Keluaran', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   // PPh Payable: withheld from vendor bills and settled to DJP via NTPN
   { role: 'WITHHOLDING_PAYABLE_23', code: '2320', name: 'Utang PPh Pasal 23', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
@@ -78,6 +85,8 @@ export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: st
   // Early payment discounts (Odoo cash discount write-off accounts)
   { role: 'CASH_DISCOUNT_GAIN', code: '4920', name: 'Potongan Pembelian (Bayar Lebih Awal)', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },
   { role: 'CASH_DISCOUNT_LOSS', code: '5500', name: 'Potongan Penjualan (Bayar Lebih Awal)', type: 'EXPENSE', reportGroup: 'OTHER_EXPENSE', reconcilable: false },
+  // The share of a bill line that is not a business expense ("Professional %" below 100), with its PPN
+  { role: 'PRIVATE_EXPENSE', code: '5600', name: 'Beban Bukan Usaha (Bagian Pribadi)', type: 'EXPENSE', reportGroup: 'OTHER_EXPENSE', reconcilable: false },
   { role: 'SALES_REVENUE', code: '4100', name: 'Pendapatan Penjualan', type: 'INCOME', reportGroup: 'OPERATING_REVENUE', reconcilable: false },
   // POS cash rounding differences: credit when rounded up, debit when rounded down
   { role: 'CASH_ROUNDING', code: '4910', name: 'Selisih Pembulatan Kas', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },

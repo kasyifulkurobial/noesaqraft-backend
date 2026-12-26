@@ -427,6 +427,10 @@ export class QueryReportExportDto extends QueryRangeDto {
   @IsOptional()
   @IsUUID('all')
   accountId?: string;
+
+  @IsOptional()
+  @IsIn(['generic', 'tax_account', 'account_tax'])
+  grouping?: 'generic' | 'tax_account' | 'account_tax';
 }
 
 export class QueryAsOfDto {

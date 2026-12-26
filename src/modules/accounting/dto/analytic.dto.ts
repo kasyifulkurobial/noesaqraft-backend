@@ -266,7 +266,34 @@ export class QueryInvoiceAnalysisDto {
   side?: 'CUSTOMER' | 'VENDOR';
 
   @IsOptional()
-  @IsIn(['PARTNER', 'PRODUCT', 'CATEGORY', 'SALESPERSON'])
-  groupBy?: 'PARTNER' | 'PRODUCT' | 'CATEGORY' | 'SALESPERSON';
+  @IsIn(['PARTNER', 'PRODUCT', 'CATEGORY', 'SALESPERSON', 'STATUS', 'JOURNAL'])
+  groupBy?: 'PARTNER' | 'PRODUCT' | 'CATEGORY' | 'SALESPERSON' | 'STATUS' | 'JOURNAL';
+
+  @IsOptional()
+  @IsIn(['POSTED', 'DRAFT', 'ALL'])
+  statusFilter?: 'POSTED' | 'DRAFT' | 'ALL';
+
+  @IsOptional()
+  @IsIn(['ALL', 'INVOICE', 'CREDIT_NOTE'])
+  docKind?: 'ALL' | 'INVOICE' | 'CREDIT_NOTE';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+}
+
+export class QueryInvoiceAnalysisExportDto extends QueryInvoiceAnalysisDto {
+  @IsOptional()
+  @IsIn(['pdf', 'xlsx'])
+  format?: 'pdf' | 'xlsx';
+
+  @IsOptional()
+  @IsIn(['untaxed', 'total', 'quantity', 'averagePrice', 'margin', 'inventoryValue', 'count'])
+  measure?: 'untaxed' | 'total' | 'quantity' | 'averagePrice' | 'margin' | 'inventoryValue' | 'count';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
 }
 

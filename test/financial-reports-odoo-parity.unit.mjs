@@ -3,14 +3,22 @@ import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { buildProfitLossTree } from '../core-manifest/dist/index.js';
 import {
+  buildAgedBalancesPdf,
+  buildAgedBalancesXlsx,
   buildCashFlowPdf,
   buildCashFlowXlsx,
+  buildExecutiveSummaryPdf,
+  buildExecutiveSummaryXlsx,
   buildGeneralLedgerPdf,
   buildGeneralLedgerXlsx,
+  buildInvoiceAnalysisPdf,
+  buildInvoiceAnalysisXlsx,
   buildPartnerLedgerPdf,
   buildPartnerLedgerXlsx,
   buildProfitLossPdf,
   buildProfitLossXlsx,
+  buildTaxReportPdf,
+  buildTaxReportXlsx,
   buildTrialBalancePdf,
   buildTrialBalanceXlsx,
 } from '../dist/modules/accounting/balance-sheet-export.js';
@@ -350,4 +358,283 @@ test('Unified PDF & XLSX exports produce valid documents for P&L, Cash Flow, Tri
   assert.ok(plgXml.includes('Total Partner Ledger'));
   assert.ok(plgXml.includes('PT Mitra Nusantara'));
   assert.ok(plgXml.includes('A1'));
+});
+
+test('Odoo 19 Aged Receivable/Payable, Tax Report (3 groupings), Invoices Analysis & Executive Summary exports', async () => {
+  // 1. Aged Receivable & Aged Payable (6 buckets, unfolded documents, negative credits, showAccount)
+  const sampleAgedAr = {
+    asOf: '2026-12-26',
+    side: 'CUSTOMER',
+    basedOn: 'DUE_DATE',
+    intervalDays: 30,
+    bucketLabels: ['At Date', '1-30', '31-60', '61-90', '91-120', 'Older'],
+    currencySymbol: 'Rp',
+    unpostedEntriesCount: 1,
+    rows: [
+      {
+        partnerId: 'p-acme',
+        partnerName: 'Acme Corporation',
+        side: 'CUSTOMER',
+        documentCount: 1,
+        amountDue: '46250.00',
+        overdueAmount: '46250.00',
+        period0: '0.00',
+        period1: '46250.00',
+        period2: '0.00',
+        period3: '0.00',
+        period4: '0.00',
+        period5: '0.00',
+        earliestDate: '2026-11-20',
+        lines: [
+          {
+            id: 'inv-acme-1',
+            kind: 'INVOICE',
+            documentNumber: 'INV/2026/0042',
+            reference: 'PO-ACME',
+            invoiceDate: '2026-11-20',
+            dueDate: '2026-12-05',
+            accountCode: '1100',
+            accountName: 'Piutang Usaha',
+            daysOverdue: 21,
+            bucketIndex: 1,
+            period0: '0.00',
+            period1: '46250.00',
+            period2: '0.00',
+            period3: '0.00',
+            period4: '0.00',
+            period5: '0.00',
+            total: '46250.00',
+          },
+        ],
+      },
+      {
+        partnerId: 'p-azure',
+        partnerName: 'Azure Interior',
+        side: 'CUSTOMER',
+        documentCount: 2,
+        amountDue: '0.00',
+        overdueAmount: '-31750.00',
+        period0: '31750.00',
+        period1: '-31750.00',
+        period2: '0.00',
+        period3: '0.00',
+        period4: '0.00',
+        period5: '0.00',
+        earliestDate: '2026-11-25',
+        lines: [],
+      },
+    ],
+    totals: {
+      current: '31750.00',
+      days1To30: '14500.00',
+      days31To60: '0.00',
+      days61To90: '0.00',
+      daysOver90: '0.00',
+      overdueAmount: '14500.00',
+      amountDue: '46250.00',
+      period0: '31750.00',
+      period1: '14500.00',
+      period2: '0.00',
+      period3: '0.00',
+      period4: '0.00',
+      period5: '0.00',
+    },
+  };
+  assertValidPdf(await buildAgedBalancesPdf(sampleAgedAr, companyHeader, { unfoldAll: true, showAccount: true }), 'Aged Receivable PDF');
+  const arXml = extractWorksheetXml(buildAgedBalancesXlsx(sampleAgedAr, companyHeader, { unfoldAll: true, showAccount: true }));
+  assert.ok(arXml.includes('Total Aged Receivable'));
+  assert.ok(arXml.includes('INV/2026/0042'));
+  assert.ok(arXml.includes('1100 Piutang Usaha'));
+  assert.ok(arXml.includes('91-120'));
+  assert.ok(arXml.includes('<v>-31750</v>'));
+
+  const sampleAgedAp = { ...sampleAgedAr, side: 'VENDOR', intervalDays: 15, bucketLabels: ['At Date', '1-15', '16-30', '31-45', '46-60', 'Older'] };
+  assertValidPdf(await buildAgedBalancesPdf(sampleAgedAp, companyHeader, { hideZero: true }), 'Aged Payable PDF');
+  const apXml = extractWorksheetXml(buildAgedBalancesXlsx(sampleAgedAp, companyHeader));
+  assert.ok(apXml.includes('Total Aged Payable'));
+  assert.ok(apXml.includes('16-30'));
+
+  // 2. Tax Report (Generic, Tax -> Account, Account -> Tax + comparison)
+  const sampleTax = {
+    dateFrom: '2026-12-01',
+    dateTo: '2026-12-31',
+    compareFrom: '2026-11-01',
+    compareTo: '2026-11-30',
+    currencySymbol: 'Rp',
+    unpostedEntriesCount: 0,
+    netVat: '770000.00',
+    compareNetVat: '550000.00',
+    netWithholding: '200000.00',
+    compareNetWithholding: '100000.00',
+    sections: [
+      {
+        key: 'SALES',
+        label: 'Sales (Output VAT)',
+        totalBase: '10000000.00',
+        totalTax: '1100000.00',
+        compareTotalBase: '5000000.00',
+        compareTotalTax: '550000.00',
+        rows: [
+          {
+            key: 'ppn11-out',
+            label: 'PPN 11% (Output)',
+            rate: '11.00',
+            documentCount: 3,
+            base: '10000000.00',
+            tax: '1100000.00',
+            compareBase: '5000000.00',
+            compareTax: '550000.00',
+            accounts: [
+              {
+                accountId: 'acc-4100',
+                code: '4100',
+                name: 'Pendapatan Jasa',
+                base: '10000000.00',
+                tax: '1100000.00',
+                compareBase: '5000000.00',
+                compareTax: '550000.00',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        key: 'PURCHASES',
+        label: 'Purchases (Input VAT)',
+        totalBase: '3000000.00',
+        totalTax: '330000.00',
+        compareTotalBase: '0.00',
+        compareTotalTax: '0.00',
+        rows: [
+          {
+            key: 'ppn11-in',
+            label: 'PPN 11% (Input)',
+            rate: '11.00',
+            documentCount: 1,
+            base: '3000000.00',
+            tax: '330000.00',
+            compareBase: '0.00',
+            compareTax: '0.00',
+            accounts: [
+              {
+                accountId: 'acc-5100',
+                code: '5100',
+                name: 'Beban Operasional',
+                base: '3000000.00',
+                tax: '330000.00',
+                compareBase: '0.00',
+                compareTax: '0.00',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  for (const grouping of ['generic', 'tax_account', 'account_tax']) {
+    assertValidPdf(await buildTaxReportPdf(sampleTax, companyHeader, { grouping, unfoldAll: true }), `Tax Report (${grouping}) PDF`);
+    const txXml = extractWorksheetXml(buildTaxReportXlsx(sampleTax, companyHeader, { grouping, unfoldAll: true }));
+    assert.ok(txXml.includes('Net VAT Payable / (Creditable)'));
+    if (grouping !== 'generic') assert.ok(txXml.includes('4100 Pendapatan Jasa'));
+  }
+
+  // 3. Invoices Analysis (signed credit-note months & true weighted averagePrice)
+  const sampleAnalysis = {
+    dateFrom: '2026-01-01',
+    dateTo: '2026-12-31',
+    side: 'CUSTOMER',
+    groupBy: 'CATEGORY',
+    statusFilter: 'POSTED',
+    docKind: 'ALL',
+    currencySymbol: 'Rp',
+    rows: [
+      {
+        key: 'cat-furniture',
+        label: 'Office Furniture',
+        month: '2026-11',
+        untaxed: -28475,
+        total: -31607.25,
+        quantity: -1,
+        margin: -20000,
+        inventoryValue: -8475,
+        averagePrice: 28475,
+        count: 1,
+      },
+      {
+        key: 'cat-furniture',
+        label: 'Office Furniture',
+        month: '2026-12',
+        untaxed: 76000,
+        total: 84360,
+        quantity: 5,
+        margin: 56000,
+        inventoryValue: 20000,
+        averagePrice: 15200,
+        count: 3,
+      },
+    ],
+  };
+  assertValidPdf(await buildInvoiceAnalysisPdf(sampleAnalysis, companyHeader, { measure: 'untaxed' }), 'Invoices Analysis PDF');
+  const iaUntaxedXml = extractWorksheetXml(buildInvoiceAnalysisXlsx(sampleAnalysis, companyHeader, { measure: 'untaxed' }));
+  assert.ok(iaUntaxedXml.includes('Office Furniture'));
+  assert.ok(iaUntaxedXml.includes('<v>-28475</v>'));
+  assert.ok(iaUntaxedXml.includes('<v>47525</v>'), 'net row total 76000 - 28475 = 47525');
+
+  // Weighted averagePrice across Nov (-28475 / -1) + Dec (76000 / 5) = 47525 / 4 = 11881.25
+  const iaAvgXml = extractWorksheetXml(buildInvoiceAnalysisXlsx(sampleAnalysis, companyHeader, { measure: 'averagePrice' }));
+  assert.ok(iaAvgXml.includes('<v>11881.25</v>'), 'weighted averagePrice total = sum(untaxed) / sum(qty)');
+
+  // 4. Executive Summary (5 Odoo 19 sections, single-period & comparison)
+  const sampleExec = {
+    dateFrom: '2026-01-01',
+    dateTo: '2026-12-31',
+    compareFrom: '2025-01-01',
+    compareTo: '2025-12-31',
+    currencySymbol: 'Rp',
+    unpostedEntriesCount: 1,
+    sections: [
+      {
+        label: 'Cash',
+        rows: [
+          { key: 'cashIn', label: 'Cash received', unit: 'money', value: '5545.20', previous: '4000.00', greenOnPositive: true, drillTarget: 'cash-flow' },
+          { key: 'cashOut', label: 'Cash spent', unit: 'money', value: '-3172.27', previous: '-2500.00', greenOnPositive: true, drillTarget: 'cash-flow' },
+          { key: 'cashSurplus', label: 'Cash surplus', unit: 'money', value: '2372.93', previous: '1500.00', greenOnPositive: true, drillTarget: 'cash-flow' },
+        ],
+      },
+      {
+        label: 'Profitability',
+        rows: [
+          { key: 'revenue', label: 'Income', unit: 'money', value: '50074.00', previous: '40000.00', greenOnPositive: true, drillTarget: 'profit-loss' },
+          { key: 'netProfit', label: 'Net Profit', unit: 'money', value: '49451.73', previous: '35000.00', greenOnPositive: true, drillTarget: 'profit-loss' },
+        ],
+      },
+      {
+        label: 'Balance Sheet',
+        rows: [
+          { key: 'receivables', label: 'Receivables', unit: 'money', value: '52074.00', previous: '30000.00', greenOnPositive: true, drillTarget: 'aged-receivable' },
+          { key: 'payables', label: 'Payables', unit: 'money', value: '-622.27', previous: '-500.00', greenOnPositive: true, drillTarget: 'aged-payable' },
+        ],
+      },
+      {
+        label: 'Performance',
+        rows: [
+          { key: 'netMargin', label: 'Net profit margin', unit: 'percent', value: '98.8', previous: '87.5', greenOnPositive: true },
+          { key: 'returnOnAssets', label: 'Return on investments (net profit / assets)', unit: 'percent', value: '90.6', previous: '75.0', greenOnPositive: true },
+        ],
+      },
+      {
+        label: 'Position',
+        rows: [
+          { key: 'dso', label: 'Average debtors days', unit: 'days', value: '379.6', previous: '273.8', greenOnPositive: false },
+          { key: 'currentRatio', label: 'Current assets to liabilities', unit: 'ratio', value: '10.7', previous: '8.4', greenOnPositive: true },
+        ],
+      },
+    ],
+  };
+  assertValidPdf(await buildExecutiveSummaryPdf(sampleExec, companyHeader, { showComparison: false }), 'Executive Summary (single) PDF');
+  assertValidPdf(await buildExecutiveSummaryPdf(sampleExec, companyHeader, { showComparison: true }), 'Executive Summary (comparison) PDF');
+  const exXml = extractWorksheetXml(buildExecutiveSummaryXlsx(sampleExec, companyHeader, { showComparison: true }));
+  assert.ok(exXml.includes('Return on investments (net profit / assets)'));
+  assert.ok(exXml.includes('Average debtors days'));
+  assert.ok(exXml.includes('98.8%'));
 });

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { assertCompanyUser } from '../modules/company-users';
-import { DATA_URI, MAX_FILE_DATA_LENGTH } from './chatter.service';
+import { packFile, readDataUri, unpackFile } from '../../common/uploads';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
@@ -12,6 +12,7 @@ import type {
   MailTemplateDto,
   UpdateMailTemplateInput,
 } from '@nusa-erp/core-manifest';
+import { UPLOAD_MAX_BYTES } from '@nusa-erp/core-manifest';
 
 /** `documentType` of template files in the attachment table. Not listed in collaboration-access, so the chatter endpoints refuse it. */
 export const MAIL_TEMPLATE_DOCUMENT = 'MAIL_TEMPLATE';
@@ -239,29 +240,24 @@ export class MailTemplatesService {
     await this.getById(actor, id);
     const file = await this.prisma.chatterAttachment.findFirst({
       where: { ...this.attachmentsOf(actor, id), id: attachmentId },
-      select: { id: true, fileName: true, fileSize: true, mimeType: true, fileData: true },
+      select: { id: true, fileName: true, fileSize: true, mimeType: true, fileData: true, content: true },
     });
     if (!file) throw new NotFoundException('Attachment not found');
-    return file;
+    const { content, fileData, ...rest } = file;
+    return { ...rest, fileData: `data:${file.mimeType};base64,${(await unpackFile({ content, fileData })).toString('base64')}` };
   }
 
   async addAttachment(actor: MailTemplateActor, id: string, dto: { fileName: string; fileData: string; fileSize?: number }): Promise<MailTemplateAttachmentDto> {
     assertMayChange(actor, (await this.getById(actor, id)).model);
     if (!actor.userId) throw new BadRequestException('No user in your session');
-    if (!DATA_URI.test(dto.fileData)) throw new BadRequestException('The file must be a document or an image (PDF, Office, PNG, JPG, …)');
-    const held = await this.prisma.chatterAttachment.findMany({ where: this.attachmentsOf(actor, id), select: { fileData: true } });
+    const file = await packFile({ fileName: dto.fileName, ...readDataUri(dto.fileData) });
+    const held = await this.prisma.chatterAttachment.aggregate({ where: this.attachmentsOf(actor, id), _sum: { fileSize: true } });
     // Everything goes into one email: keep the total within what mail servers accept
-    if (held.reduce((sum, f) => sum + f.fileData.length, dto.fileData.length) > MAX_FILE_DATA_LENGTH) {
-      throw new BadRequestException('The attachments of a template can be about 5 MB together');
-    }
+    if ((held._sum.fileSize ?? 0) + file.fileSize > UPLOAD_MAX_BYTES) throw new BadRequestException('The attachments of a template can be 5 MB together');
     const created = await this.prisma.chatterAttachment.create({
       data: {
         ...this.attachmentsOf(actor, id),
-        fileName: dto.fileName.trim().slice(0, 255),
-        fileSize: Math.max(0, Math.floor(dto.fileSize ?? 0)),
-        // The type is read from the file itself, not from what the client says
-        mimeType: dto.fileData.slice(5, dto.fileData.indexOf(';')),
-        fileData: dto.fileData,
+        ...file,
         uploadedById: actor.userId,
       },
       select: { id: true, fileName: true, fileSize: true, mimeType: true },

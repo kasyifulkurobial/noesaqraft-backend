@@ -23,11 +23,9 @@ import {
 } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
 import { currencyOf } from '../../common/currency';
-import { LOGO_MAX_SIDE, isSafeLogoImage } from '../../common/pdf/safe-logo';
+import { readImageUpload } from '../../common/uploads';
 import { PRODUCT_NAME_MAX } from './product-limits';
 import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
-
-const PRODUCT_IMAGE_MAX_BYTES = 512 * 1024;
 
 const PRODUCT_SORT: Record<string, string> = { name: 'name', createdAt: 'createdAt', salePrice: 'salePrice', internalReference: 'internalReference' };
 
@@ -1010,23 +1008,12 @@ export class ProductsService {
       select: { id: true },
     });
     if (!product) throw new NotFoundException('Product not found');
-    if (!Buffer.isBuffer(body) || body.length === 0) {
-      throw new BadRequestException('Upload the product image as a PNG or JPEG image');
-    }
-    if (body.length > PRODUCT_IMAGE_MAX_BYTES) {
-      throw new BadRequestException('The product image can be at most 512 KB');
-    }
-    const isJpeg = body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff;
-    const isPng = body.length >= 8 && body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47;
-    const mimeType = isJpeg ? 'image/jpeg' : isPng ? 'image/png' : null;
-    if (!mimeType || !isSafeLogoImage(body)) {
-      throw new BadRequestException(`The product image must be a valid PNG or JPEG (max ${LOGO_MAX_SIDE}x${LOGO_MAX_SIDE}px)`);
-    }
+    const { mimeType, data } = await readImageUpload(body, 'product image');
 
     const image = await this.prisma.productImage.upsert({
       where: { productId: id },
-      create: { productId: id, tenantId, mimeType, data: body },
-      update: { mimeType, data: body },
+      create: { productId: id, tenantId, mimeType, data },
+      update: { mimeType, data },
       select: { updatedAt: true },
     });
 
@@ -1037,7 +1024,7 @@ export class ProductsService {
       action: 'PRODUCT_IMAGE_UPDATED',
       entity: 'Product',
       entityId: id,
-      payload: { mimeType, bytes: body.length },
+      payload: { mimeType, bytes: data.length },
     });
     return { imageUpdatedAt: image.updatedAt.toISOString() };
   }

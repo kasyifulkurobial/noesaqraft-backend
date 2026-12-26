@@ -1,8 +1,12 @@
 import {
   Controller,
+  Delete,
   Get,
   Post,
   Patch,
+  Put,
+  Req,
+  Res,
   Param,
   Query,
   Body,
@@ -12,6 +16,7 @@ import {
   BadRequestException,
   ParseUUIDPipe,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { ContactsService } from './contacts.service';
 import { ContactMergeService } from './contact-merge.service';
@@ -123,6 +128,42 @@ export class ContactsController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.contactsService.update(user.tenantId, companyId, user.userId, id, dto, canSeeContactFinancials(user));
+  }
+
+  @Get(':id/image')
+  @RequirePermissions('contacts.read')
+  async getImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res() res: Response,
+  ) {
+    const image = await this.contactsService.getImage(user.tenantId, this.getActiveCompanyId(user), id);
+    res.set({
+      'Content-Type': image.mimeType,
+      'Cache-Control': 'private, max-age=300',
+      'Content-Length': String(image.data.length),
+      'Cross-Origin-Resource-Policy': 'same-site',
+    });
+    res.end(Buffer.from(image.data));
+  }
+
+  @Put(':id/image')
+  @RequirePermissions('contacts.update')
+  async setImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() req: Request,
+  ) {
+    return this.contactsService.setImage(user.tenantId, this.getActiveCompanyId(user), id, req.body, user.userId);
+  }
+
+  @Delete(':id/image')
+  @RequirePermissions('contacts.update')
+  async removeImage(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.contactsService.removeImage(user.tenantId, this.getActiveCompanyId(user), id, user.userId);
   }
 
   /**

@@ -48,8 +48,8 @@ Read `AGENTS.md` first; it is the product and architecture contract. This file o
   enforces PKP, scope and active state); lines store a tax snapshot, documents `taxTotal`; untaxed = totalAmount minus the
   tax when the price includes it (`lineUntaxed`). Tax postings use account roles `VAT_OUTPUT` (2310) / `VAT_INPUT` (1410).
 - e-Faktur (Phase 17.3, `modules/invoicing/efaktur.service.ts`, `coretax-xml.ts`): Nusa only builds the Coretax import XML (no DJP API); values come from the stored line snapshots, never recomputed. Reference codes (transaction codes 01–04, `UM.xxxx` units) live in `core-manifest/src/coretax.ts`; NSFP and export metadata never touch the ledger.
-- Binary uploads: `apiClient.putBinary(...)`; the API parses `image/png|jpeg` bodies as a Buffer (main.ts) and checks size
-  and file signature in the service. After changing `core-manifest`, restart Vite with `--force` (pre-bundled copy).
+- Binary uploads: `apiClient.putBinary(...)`; the API parses `image/png|jpeg` bodies as a Buffer (main.ts). Every stored
+  file goes through `common/uploads.ts` (5 MB limit, signature check, compression); never store an upload as it came. After changing `core-manifest`, restart Vite with `--force` (pre-bundled copy).
 - Never claim functionality is complete unless it was verified. Report failures with their output.
 
 ## Commands

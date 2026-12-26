@@ -44,8 +44,11 @@ export const invoicingManifest: ModuleManifest = {
       children: [
         { id: 'invoicing-customer-invoices', label: 'Invoices', icon: 'mdi-receipt-text-outline', path: '/invoicing/customer-invoices', order: 10, permissions: READ },
         { id: 'invoicing-credit-notes', label: 'Credit Notes', icon: 'mdi-file-undo-outline', path: '/invoicing/credit-notes', order: 20, permissions: READ },
-        { id: 'invoicing-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/invoicing/payments', order: 30, permissions: ['invoicing.payments.read'] },
-        { id: 'invoicing-follow-ups', label: 'Follow-ups', icon: 'mdi-bell-ring-outline', path: '/invoicing/follow-ups', order: 40, permissions: ['invoicing.reports.read', 'accounting.read'] },
+        { id: 'invoicing-customer-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/invoicing/customer-payments', order: 30, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-customer-batch-payments', label: 'Batch Payments', icon: 'mdi-bank-transfer-in', path: '/invoicing/customer-batch-payments', order: 40, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-customer-products', label: 'Products', icon: 'mdi-package-variant-closed', path: '/invoicing/customer-products', order: 50, permissions: ['products.read'], requiresModule: 'products' },
+        { id: 'invoicing-customers', label: 'Customers', icon: 'mdi-account-group-outline', path: '/invoicing/customers', order: 60, permissions: ['contacts.read'] },
+        { id: 'invoicing-follow-ups', label: 'Follow-ups', icon: 'mdi-bell-ring-outline', path: '/invoicing/follow-ups', order: 70, permissions: ['invoicing.reports.read', 'accounting.read'] },
       ],
     },
     {

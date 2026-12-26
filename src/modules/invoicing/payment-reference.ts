@@ -15,7 +15,8 @@ export function paymentReference(type: JournalReferenceType, model: JournalRefer
   if (model === 'EUROPEAN') return rfReference(source);
   if (model === 'NUMBER') {
     // A partner id has letters: spell it as digits so two partners do not collapse into the same few numbers
-    return type === 'PARTNER' ? String(parseInt(source, 16)) : source.replace(/\D/g, '');
+    // The journal code of INV/EXP/2026/000001 is spelled as digits too, or it would read like INV/2026/000001
+    return type === 'PARTNER' ? String(parseInt(source, 16)) : source.replace(/\/([^/]+)(?=\/\d{4}\/)/, (_, code) => `/${parseInt(code, 36)}`).replace(/\D/g, '');
   }
   return type === 'PARTNER' ? `CUST/${source}` : source;
 }

@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
+import { packFile, unpackFile } from '../../common/uploads';
 import { assertActorCompanyAccess } from '../../common/company-scope';
 import type { SalesActor } from './quotation-templates.service';
 import type {
@@ -28,19 +29,21 @@ function uniqueIds(values?: string[] | null): string[] {
   return Array.from(new Set(values.filter(Boolean)));
 }
 
-function assertPdfValidity(dto: { mimeType?: string | null; fileDataBase64?: string | null; fileName?: string | null }) {
-  if (dto.fileDataBase64 === undefined || dto.fileDataBase64 === null) return;
-  if (dto.fileDataBase64.trim() === '') {
-    throw new BadRequestException('Uploaded file is not a valid PDF document');
-  }
+type PdfInput = { mimeType?: string | null; fileDataBase64?: string | null; fileName?: string | null };
+
+/** The columns that change with the PDF: nothing when it was not sent, both empty when it is taken away */
+async function pdfColumns(dto: PdfInput) {
+  if (dto.fileDataBase64 === undefined) return {};
+  if (dto.fileDataBase64 === null) return { fileDataBase64: null, fileContent: null };
   if (dto.mimeType && !dto.mimeType.toLowerCase().includes('pdf')) {
     throw new BadRequestException('Only PDF documents can be used as header or footer');
   }
-  const raw = dto.fileDataBase64.replace(/^data:application\/pdf;base64,/, '');
-  const buf = Buffer.from(raw, 'base64');
-  if (buf.length < 5 || buf.subarray(0, 4).toString('ascii') !== '%PDF') {
+  const data = Buffer.from(dto.fileDataBase64.replace(/^data:application\/pdf;base64,/, ''), 'base64');
+  if (data.length < 5 || data.subarray(0, 4).toString('ascii') !== '%PDF') {
     throw new BadRequestException('Uploaded file is not a valid PDF document');
   }
+  const { content } = await packFile({ fileName: dto.fileName ?? '', mimeType: 'application/pdf', data });
+  return { fileDataBase64: null, fileContent: content };
 }
 
 @Injectable()
@@ -60,7 +63,7 @@ export class HeadersFootersService {
       addByDefault: Boolean(d.addByDefault),
       fileName: d.fileName ?? null,
       mimeType: d.mimeType ?? null,
-      hasPdf: Boolean(d.fileDataBase64),
+      hasPdf: Boolean(d.fileContent || d.fileDataBase64),
       htmlContent: d.htmlContent ?? null,
       quotationTemplateIds: templates.map((t: any) => t.id),
       quotationTemplates: templates,
@@ -138,12 +141,11 @@ export class HeadersFootersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { name: true, fileName: true, fileDataBase64: true },
+      select: { name: true, fileName: true, fileDataBase64: true, fileContent: true },
     });
-    if (!doc || !doc.fileDataBase64) throw new NotFoundException('PDF attachment not found');
-    const clean = doc.fileDataBase64.replace(/^data:application\/pdf;base64,/, '');
+    if (!doc || !(doc.fileContent || doc.fileDataBase64)) throw new NotFoundException('PDF attachment not found');
     return {
-      buffer: Buffer.from(clean, 'base64'),
+      buffer: await unpackFile({ content: doc.fileContent, fileData: doc.fileDataBase64 }),
       fileName: doc.fileName || `${doc.name}.pdf`,
     };
   }
@@ -151,7 +153,7 @@ export class HeadersFootersService {
   async create(actor: SalesActor, dto: CreateQuotationDocumentInput): Promise<QuotationDocumentDto> {
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('Document name is required');
-    assertPdfValidity(dto);
+    const pdf = await pdfColumns(dto);
 
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
     const templateIds = uniqueIds(dto.quotationTemplateIds);
@@ -172,7 +174,7 @@ export class HeadersFootersService {
           addByDefault: dto.addByDefault ?? false,
           fileName: dto.fileName?.trim() || null,
           mimeType: dto.mimeType?.trim() || null,
-          fileDataBase64: dto.fileDataBase64 || null,
+          ...pdf,
           htmlContent: dto.htmlContent?.trim() || null,
           templateLinks: templateIds.length ? { create: templateIds.map((templateId) => ({ templateId })) } : undefined,
         },
@@ -196,7 +198,7 @@ export class HeadersFootersService {
     if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
       throw new BadRequestException('Only a system administrator can modify a tenant-wide header or footer');
     }
-    assertPdfValidity(dto);
+    const pdf = await pdfColumns(dto);
 
     const templateIds = dto.quotationTemplateIds !== undefined ? uniqueIds(dto.quotationTemplateIds) : undefined;
     const targetCompanyId = dto.companyId !== undefined ? dto.companyId : existing.companyId;
@@ -224,7 +226,7 @@ export class HeadersFootersService {
           addByDefault: dto.addByDefault,
           fileName: dto.fileName !== undefined ? (dto.fileName?.trim() || null) : undefined,
           mimeType: dto.mimeType !== undefined ? (dto.mimeType?.trim() || null) : undefined,
-          fileDataBase64: dto.fileDataBase64,
+          ...pdf,
           htmlContent: dto.htmlContent !== undefined ? (dto.htmlContent?.trim() || null) : undefined,
           templateLinks: templateIds?.length ? { create: templateIds.map((templateId) => ({ templateId })) } : undefined,
         },

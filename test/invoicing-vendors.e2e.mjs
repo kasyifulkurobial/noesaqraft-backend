@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { createRequire } from 'node:module';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 const BASE_URL = process.env.API_URL || 'http://127.0.0.1:4100/api/v1';
 if (!/_test\b|_test\?/.test(process.env.DATABASE_URL || '')) throw new Error('invoicing-vendors.e2e.mjs refuses to run: DATABASE_URL must point to an isolated *_test database.');
@@ -105,7 +106,7 @@ test('Invoicing > Vendors', async (t) => {
     assert.equal((await get(r.id)).amountDue, '30000.00');
     const copy = await good('POST', `/invoicing/invoices/${r.id}/duplicate`);
     assert.equal(copy.documentType, 'VENDOR_CREDIT_NOTE');
-    await refused(409, /refund reference/, 'POST', '/invoicing/invoices', { documentType: 'VENDOR_CREDIT_NOTE', partnerId: c.v1.id, vendorReference: `v-${TAG}`.toLowerCase(), lines: [{ description: 'x', quantity: 1, unitPrice: 1 }] });
+    await refused(409, /Bill reference/, 'POST', '/invoicing/invoices', { documentType: 'VENDOR_CREDIT_NOTE', partnerId: c.v1.id, vendorReference: `v-${TAG}`.toLowerCase(), lines: [{ description: 'x', quantity: 1, unitPrice: 1 }] });
     const refund = await pay(after.id ? await get(r.id) : r);
     assert.equal(refund.direction, 'INBOUND', 'the vendor pays us back');
   });
@@ -275,7 +276,7 @@ test('Invoicing > Vendors', async (t) => {
     for (const [due, amount] of [['OVERDUE', '1000.00'], ['WEEK', '500.00'], ['LATER', '250.00'], ['OPEN', '1750.00']]) {
       assert.equal((await good('GET', `/invoicing/invoices?group=vendor&partnerId=${v.id}&due=${due}`)).totals.amountDue, amount, due);
     }
-    const s = await good('GET', '/invoicing/vendor-summary');
+    const s = await good('GET', '/invoicing/documents-summary?type=VENDOR_BILL');
     const open = await good('GET', '/invoicing/invoices?group=vendor&due=OPEN&limit=1');
     assert.equal(Number(s.overdue.amount) + Number(s.dueThisWeek.amount) + Number(s.dueLater.amount), Number(open.totals.amountDue));
     assert.ok(s.toReview.count > 0);
@@ -298,8 +299,90 @@ test('Invoicing > Vendors', async (t) => {
   await t.test('12. The scan of a bill can be attached, though larger than an ordinary request', async () => {
     const fileData = `data:application/pdf;base64,${Buffer.alloc(300_000, 'a').toString('base64')}`;
     await good('POST', '/chatter/attachments', { documentType: 'VENDOR_BILL', documentId: c.bill1.id, fileName: 'scan.pdf', mimeType: 'application/pdf', fileData });
+    const listed = (await good('GET', `/invoicing/invoices?documentType=VENDOR_BILL&partnerId=${c.v1.id}&limit=100`)).items;
+    assert.deepEqual(listed.filter((i) => i.hasFile).map((i) => i.id), [c.bill1.id]);
     const feed = await call('POST', '/invoicing/invoices', { documentType: 'VENDOR_BILL', partnerId: c.v1.id, notes: 'x'.repeat(200_000), lines: [] });
     assert.equal(feed.status, 413, 'other requests keep the small limit');
+  });
+
+  const firstOf = (offset) => { const d = new Date(`${day()}T00:00:00Z`); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + offset, 1)).toISOString().slice(0, 10); };
+  const lastOf = (offset) => new Date(new Date(`${firstOf(offset + 1)}T00:00:00Z`).getTime() - 86_400_000).toISOString().slice(0, 10);
+
+  await t.test('14. A bill can be a receipt, and a reviewer can tick a draft', async () => {
+    const r = await draft(c.v3, 2500, { isReceipt: true, reviewed: true, vendorReference: `RCP-${TAG}` });
+    assert.deepEqual([r.isReceipt, r.reviewed, (await draft(c.v3, 1)).reviewed], [true, true, false]);
+    const find = (receipt) => good('GET', `/invoicing/invoices?documentType=VENDOR_BILL&receipt=${receipt}&search=RCP-${TAG}`);
+    assert.deepEqual([(await find('true')).total, (await find('false')).total], [1, 0]);
+    assert.equal((await good('POST', `/invoicing/invoices/${r.id}/duplicate`)).isReceipt, true);
+    const refund = await good('POST', `/invoicing/invoices/${r.id}/switch-type`, { version: r.version });
+    assert.equal(refund.isReceipt, false, 'a refund is no receipt');
+    await refused(400, /receipt/, 'PUT', `/invoicing/invoices/${r.id}`, { version: refund.version, isReceipt: true });
+  });
+
+  await t.test('15. The private share leaves the expense, with its PPN', async () => {
+    const line = (deductiblePercent, extra = {}) => ({ description: 'Telepon', quantity: 1, unitPrice: 100000, deductiblePercent, ...extra });
+    await prisma.company.update({ where: { id: companyId }, data: { npwp: '0012345678901000', isPkp: true } });
+    const ppn = (await good('GET', '/taxes')).find((x) => x.isActive && Number(x.rate) > 0 && x.scope === 'PURCHASE' && !x.priceIncluded);
+    const b = await bill(c.v3, 0, { lines: [line(60, { taxCodeId: ppn?.id ?? null })] });
+    const tax = Number(b.taxAmount);
+    assert.ok(tax > 0, 'the check needs a purchase PPN');
+    assert.equal(net(b.journalEntries, '5100'), 60000);
+    assert.equal(net(b.journalEntries, '5600'), 40000 + tax * 0.4);
+    assert.equal(net(b.journalEntries, '1410'), tax * 0.6);
+    assert.equal(net(b.journalEntries, '2100'), -(100000 + tax), 'the vendor is owed the whole amount');
+    await refused(400, /between 0 and 100/, 'POST', '/invoicing/invoices', { documentType: 'VENDOR_BILL', partnerId: c.v3.id, lines: [line(101)] });
+    const goods = await good('POST', '/products', { name: `Barang ${TAG}`, productType: 'GOODS', baseUomId: (await prisma.uom.findFirst({ where: { tenantId } })).id });
+    await refused(400, /for expenses/, 'POST', '/invoicing/invoices', { documentType: 'VENDOR_BILL', partnerId: c.v3.id, lines: [line(50, { productId: goods.id })] });
+  });
+
+  await t.test('16. A deferred expense comes back month by month', async () => {
+    const lines = [{ description: 'Sewa', quantity: 1, unitPrice: 120000, deferredStartDate: firstOf(-2), deferredEndDate: lastOf(1) }];
+    const d = await draft(c.v3, 0, { invoiceDate: firstOf(-2), dueDate: firstOf(-2), lines });
+    assert.deepEqual(d.deferrals.map((m) => [m.date.slice(0, 10), m.amount, m.entryNumber]), [-2, -1, 0, 1].map((o) => [lastOf(o), '30000.00', null]));
+    const b = await post(d);
+    const due = [-2, -1, 0].filter((o) => lastOf(o) <= day()).length;
+    assert.equal(b.deferrals.filter((m) => m.entryNumber).length, due, 'the months that have ended are booked');
+    assert.equal(net(b.journalEntries, '5100'), 30000 * due);
+    assert.equal(net(b.journalEntries, '1450'), 120000 - 30000 * due);
+    // The timer takes the months that end later: move this one back in time
+    await prisma.invoiceLine.updateMany({ where: { invoiceId: b.id }, data: { deferredEndDate: new Date(lastOf(-1)) } });
+    const other = await post(await draft(c.v3, 0, { invoiceDate: firstOf(-2), dueDate: firstOf(-2), documentType: 'VENDOR_CREDIT_NOTE', lines: [{ ...lines[0], deferredEndDate: lastOf(3) }] }));
+    assert.equal(net(other.journalEntries, '5100'), -20000 * due, 'a refund gives the expense back the same way');
+    await prisma.invoiceLine.updateMany({ where: { invoiceId: other.id }, data: { deferredStartDate: new Date(firstOf(-8)), deferredEndDate: new Date(lastOf(-3)) } });
+    await prisma.invoice.update({ where: { id: other.id }, data: { deferralDue: new Date(lastOf(-8)) } });
+    for (let i = 0; i < 40 && (await prisma.invoice.findUnique({ where: { id: other.id } })).deferralDue; i++) await new Promise((r) => setTimeout(r, 300));
+    const caught = await get(other.id);
+    assert.equal(caught.deferrals.filter((m) => m.entryNumber).length, 6);
+    const cancelled = await good('POST', `/invoicing/invoices/${other.id}/cancel`, { version: caught.version, reason: 'salah' });
+    for (const code of ['5100', '1450', '2100']) assert.equal(net(cancelled.journalEntries, code), 0, `${code} is empty after the cancellation`);
+    for (const [bad, why] of [[{ deferredStartDate: day() }, /both/], [{ deferredStartDate: day(), deferredEndDate: day(-1) }, /before it starts/], [{ deferredStartDate: day(), deferredEndDate: '2060-01-01' }, /at most/]])
+      await refused(400, why, 'POST', '/invoicing/invoices', { documentType: 'VENDOR_BILL', partnerId: c.v3.id, lines: [{ description: 'x', quantity: 1, unitPrice: 1, ...bad }] });
+    const { deferralSchedule } = createRequire(import.meta.url)('../dist/modules/invoicing/deferral-schedule.js');
+    const plan = deferralSchedule(new Date('2026-01-15'), new Date('2026-03-20'), new Date('2026-01-15'), new Prisma.Decimal(1000)).map((p) => [p.date.toISOString().slice(0, 10), p.amount.toFixed(2)]);
+    assert.deepEqual(plan, [['2026-01-31', '242.42'], ['2026-02-28', '454.55'], ['2026-03-20', '303.03']], 'every month weighs 30 days');
+  });
+
+  await t.test('17. A contact keeps what its documents start with, and a photo', async () => {
+    const users = await prisma.membership.findFirst({ where: { tenantId, companyId, isActive: true } });
+    const terms = await prisma.paymentTerm.findFirst({ where: { companyId } });
+    const fields = { jobPosition: 'Direktur', industry: 'Percetakan', companyRegistry: '9120001', salespersonId: users.userId, customerPaymentTermId: terms.id, saleWarning: 'Minta DP', purchaseWarning: 'Cek harga', followUpMode: 'MANUAL', nextFollowUpDate: day(9), avalaraPartnerCode: 'AV-9', avalaraExemption: 'G', tax1099Box: 'MISC-01', peppolScheme: '0088', peppolId: '7300010000001' };
+    const saved = await good('PATCH', `/contacts/${c.v3.id}`, fields);
+    for (const [k, v] of Object.entries(fields)) assert.equal(k === 'nextFollowUpDate' ? saved[k].slice(0, 10) : saved[k], v, k);
+    const cleared = await good('PATCH', `/contacts/${c.v3.id}`, { salespersonId: null, saleWarning: '', nextFollowUpDate: null });
+    assert.deepEqual([cleared.salespersonId, cleared.saleWarning, cleared.nextFollowUpDate, cleared.purchaseWarning], [null, null, null, 'Cek harga']);
+    for (const k of ['salespersonId', 'priceListId', 'deliveryCarrierId', 'customerPaymentTermId']) await refused(400, null, 'PATCH', `/contacts/${c.v3.id}`, { [k]: randomUUID() });
+    for (const k of ['avalaraExemption', 'tax1099Box', 'peppolScheme']) await refused(400, null, 'PATCH', `/contacts/${c.v3.id}`, { [k]: '??' });
+    const image = (method, body, type = 'image/png') => fetch(`${BASE_URL}/contacts/${c.v3.id}/image`, { method, headers: { Authorization: `Bearer ${admin.token}`, ...(body ? { 'Content-Type': type } : {}) }, body });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    assert.equal((await image('PUT', Buffer.from('<svg onload=alert(1)>'))).status, 400, 'the content decides, not the header');
+    assert.equal((await image('PUT', png)).status, 200);
+    const got = await image('GET');
+    assert.deepEqual([got.status, got.headers.get('content-type')], [200, 'image/png']);
+    assert.ok((await good('GET', `/invoicing/vendors?search=${encodeURIComponent(c.v3.name)}`)).items[0].imageUpdatedAt);
+    assert.equal((await image('DELETE')).status, 200);
+    assert.equal((await image('GET')).status, 404);
+    const summary = await good('GET', `/invoicing/integrations/contacts/${c.v3.id}`);
+    assert.deepEqual([summary.totalInvoiced, summary.daysSalesOutstanding], ['0.00', 0]);
   });
 
   await t.test('13. Rights and companies', async () => {

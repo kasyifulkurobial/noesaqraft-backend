@@ -22,12 +22,13 @@ import {
   CREDIT_LIMIT_MAX,
   WEBSITE_MESSAGE,
   WEBSITE_PATTERN,
+  ContactProfileDto,
   ContactTypeEnum,
   CreateContactAddressDto,
   CreateContactBankAccountDto,
 } from './create-contact.dto';
 
-export class UpdateContactDto {
+export class UpdateContactDto extends ContactProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(200, { message: 'Contact name must be at most 200 characters' })

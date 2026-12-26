@@ -311,10 +311,13 @@ export class LedgerService {
     for (const row of rows) await tx.$queryRaw`SELECT id FROM mod_acc_journal_entries WHERE id = ${row.id} FOR UPDATE`;
   }
 
-  /** Post the exact mirror of every non-reversed entry with the given source prefix. */
+  /**
+   * Post the exact mirror of every non-reversed entry with the given source prefix. Without a `date` each mirror takes the day of its
+   * entry: the document starts over, so reports of a past day must not show what was taken back.
+   */
   async reverseEntries(
     tx: Prisma.TransactionClient,
-    params: { tenantId: string; companyId: string; where: Prisma.JournalEntryWhereInput; reason: string; createdById: string | null; date: Date },
+    params: { tenantId: string; companyId: string; where: Prisma.JournalEntryWhereInput; reason: string; createdById: string | null; date?: Date },
   ): Promise<number> {
     // Take the entry locks here, whatever the caller did: a bank match checks that the entry is not reversed under the same lock, so a
     // caller that reverses without it (the unmatch of a reconcile model) could leave a match on a reversed entry. A second lock of the
@@ -331,7 +334,7 @@ export class LedgerService {
         companyId: params.companyId,
         journalId: e.journalId,
         sourceKey: `${e.sourceKey}:reversal`,
-        date: params.date,
+        date: params.date ?? e.date,
         reference: `Pembalikan ${e.entryNumber}: ${params.reason}`,
         invoiceId: e.invoiceId ?? undefined,
         paymentId: e.paymentId ?? undefined,
@@ -355,7 +358,7 @@ export class LedgerService {
             entryLineId: (a.entryLineId && idBySeq.get(bySeq.get(a.entryLineId) ?? -1)) || null,
             invoiceId: a.invoiceId,
             partnerId: a.partnerId,
-            date: jakartaDay(params.date),
+            date: jakartaDay(params.date ?? e.date),
             label: `Pembalikan: ${a.label}`.slice(0, 255),
             kind: a.kind,
             percent: a.percent,

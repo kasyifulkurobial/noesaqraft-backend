@@ -18,6 +18,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { InvoiceDocumentType } from '@prisma/client';
 import type { Response } from 'express';
 import type { BulkPaymentResult } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -45,11 +46,13 @@ import {
   MarkSentDto,
   PaymentBlockDto,
   QueryBatchPaymentsDto,
-  QueryVendorsDto,
+  QueryPartnersDto,
   ReviewDto,
   UpdateBatchPaymentDto,
   UpdateDraftPaymentDto,
   CancelDto,
+  CreateCreditNoteDto,
+  SendInvoiceDto,
   CreateFromPurchaseOrderDto,
   CreateFromSalesOrderDto,
   CreateInvoiceDto,
@@ -58,7 +61,9 @@ import {
   QueryEfakturDto,
   UpdateEfakturDto,
   QueryInvoicesDto,
+  QueryInvoiceGraphDto,
   QueryPaymentsDto,
+  QueryPaymentGraphDto,
   RefundPaymentDto,
   RegisterPaymentDto,
   UpdateAccountDto,
@@ -103,7 +108,6 @@ function sendPdf(res: Response, file: { buffer: Buffer; filename: string }) {
 }
 
 const uuid = new ParseUUIDPipe();
-const VENDOR_TYPES = { VENDOR_BILL: 'VENDOR_BILL', VENDOR_CREDIT_NOTE: 'VENDOR_CREDIT_NOTE' } as const;
 
 @Controller('invoicing')
 @UseGuards(AuthGuard, PermissionsGuard, InvoicingActiveGuard)
@@ -129,13 +133,23 @@ export class InvoicingController {
   @Get('reports/partner-balances')
   @RequirePermissions('invoicing.reports.read')
   partnerBalances(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAgedBalancesDto) {
-    return this.reports.partnerBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf);
+    return this.reports.partnerBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf, {
+      basedOn: q.basedOn,
+      interval: q.interval,
+      partnerIds: q.partnerIds,
+      search: q.search,
+    });
   }
 
   @Get('reports/aged-balances')
   @RequirePermissions('invoicing.reports.read')
   agedBalances(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAgedBalancesDto) {
-    return this.reports.agedBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf);
+    return this.reports.agedBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf, {
+      basedOn: q.basedOn,
+      interval: q.interval,
+      partnerIds: q.partnerIds,
+      search: q.search,
+    });
   }
 
   @Get('reports/partner-ledger')
@@ -158,17 +172,31 @@ export class InvoicingController {
     return this.invoices.list(actor(user), q);
   }
 
-  @Get('vendor-summary')
+  @Get('invoices/graph')
   @RequirePermissions('invoicing.read')
-  vendorSummary(@CurrentUser() user: AuthenticatedRequestUser, @Query('type', new ParseEnumPipe(VENDOR_TYPES, { optional: true })) type?: 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE') {
-    return this.invoices.vendorSummary(actor(user), type ?? 'VENDOR_BILL');
+  invoiceGraph(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryInvoiceGraphDto) {
+    const a = actor(user);
+    return this.repo.invoiceGraph(a.tenantId, a.companyId, q, q.groupBy);
+  }
+
+  @Get('documents-summary')
+  @RequirePermissions('invoicing.read')
+  documentsSummary(@CurrentUser() user: AuthenticatedRequestUser, @Query('type', new ParseEnumPipe(InvoiceDocumentType)) type: InvoiceDocumentType) {
+    return this.invoices.documentsSummary(actor(user), type);
+  }
+
+  @Get('customers')
+  @RequirePermissions('invoicing.read', 'contacts.read')
+  customers(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPartnersDto) {
+    const a = actor(user);
+    return this.repo.partners(a.tenantId, a.companyId, 'CUSTOMER', q);
   }
 
   @Get('vendors')
   @RequirePermissions('invoicing.read', 'contacts.read')
-  vendors(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryVendorsDto) {
+  vendors(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPartnersDto) {
     const a = actor(user);
-    return this.repo.vendors(a.tenantId, a.companyId, q);
+    return this.repo.partners(a.tenantId, a.companyId, 'VENDOR', q);
   }
 
   @Get('invoices/:id')
@@ -203,8 +231,14 @@ export class InvoicingController {
 
   @Post('invoices/:id/credit-note')
   @RequirePermissions('invoicing.create')
-  creditNote(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
-    return this.invoices.createCreditNote(actor(user), id);
+  creditNote(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CreateCreditNoteDto) {
+    return this.invoices.createCreditNote(actor(user), id, dto ?? {});
+  }
+
+  @Post('invoices/:id/send')
+  @RequirePermissions('invoicing.update')
+  send(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: SendInvoiceDto) {
+    return this.pdf.sendInvoice(actor(user), id, dto);
   }
 
   @Delete('invoices/:id')
@@ -223,6 +257,13 @@ export class InvoicingController {
   @RequirePermissions('invoicing.cancel')
   resetToDraft(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: OptionalVersionDto) {
     return this.invoices.resetToDraft(actor(user), id, dto?.version);
+  }
+
+  /** A posted document: cancelled with reversal entries, its content goes on in a new draft */
+  @Post('invoices/:id/redraft')
+  @RequirePermissions('invoicing.cancel', 'invoicing.create')
+  redraft(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.invoices.redraft(actor(user), id, dto.version);
   }
 
   @Post('invoices/:id/switch-type')
@@ -311,6 +352,13 @@ export class InvoicingController {
     return this.payments.list(actor(user), q);
   }
 
+  @Get('payments/graph')
+  @RequirePermissions('invoicing.payments.read')
+  paymentGraph(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryPaymentGraphDto) {
+    const a = actor(user);
+    return this.repo.paymentGraph(a.tenantId, a.companyId, q, q.groupBy);
+  }
+
   @Get('payments/:id')
   @RequirePermissions('invoicing.payments.read')
   getPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
@@ -365,6 +413,12 @@ export class InvoicingController {
   @RequirePermissions('invoicing.cancel', 'invoicing.payments.register')
   cancelPayment(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CancelPaymentDto) {
     return this.payments.cancel(actor(user), id, dto);
+  }
+
+  @Post('payments/:id/reset-to-draft')
+  @RequirePermissions('invoicing.cancel', 'invoicing.payments.register')
+  resetPaymentToDraft(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: VersionDto) {
+    return this.payments.resetToDraft(actor(user), id, dto.version);
   }
 
   @Get('payments/:id/pdf')

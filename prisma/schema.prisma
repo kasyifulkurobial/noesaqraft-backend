@@ -455,6 +455,8 @@ model User {
   salesOrdersCreated       SalesOrder[]        @relation("SalesOrderCreator")
   salesOrdersUpdated       SalesOrder[]        @relation("SalesOrderUpdater")
   salesOrdersAssigned      SalesOrder[]        @relation("SalesOrderSalesperson")
+  contactsAssigned         Contact[]           @relation("ContactSalesperson")
+  contactsFollowedUp       Contact[]           @relation("ContactFollowUpUser")
   salesOrdersLocked        SalesOrder[]        @relation("SalesOrderLocker")
   mailLogsCreated          MailLog[]           @relation("MailLogCreator")
   purchaseOrdersCreated    PurchaseOrder[]     @relation("PurchaseOrderCreator")
@@ -462,6 +464,7 @@ model User {
   stockOperationsCreated   StockOperation[]    @relation("StockOperationCreator")
   stockOperationsValidated StockOperation[]    @relation("StockOperationValidator")
   invoicesCreated          Invoice[]           @relation("InvoiceCreator")
+  invoicesAssigned         Invoice[]           @relation("InvoiceSalesperson")
   paymentsCreated          Payment[]           @relation("PaymentCreator")
   batchPaymentsCreated     BatchPayment[]      @relation("BatchPaymentCreator")
   manualEntriesCreated     ManualEntry[]       @relation("ManualEntryCreator")
@@ -710,7 +713,37 @@ model Contact {
   internalReference   String?  @db.VarChar(50)
   vendorPaymentTermId String?
   vendorPaymentMethod String?  @db.VarChar(60)
+  jobPosition         String?  @db.VarChar(100)
+  industry            String?  @db.VarChar(80)
+  /// Company registration number (NIB), when it differs from the tax number
+  companyRegistry     String?  @db.VarChar(60)
+  /// What a new quotation or invoice of this customer starts with
+  salespersonId         String?
+  customerPaymentTermId String?
+  customerPaymentMethod String? @db.VarChar(60)
+  priceListId           String?
+  deliveryCarrierId     String?
+  /// Codes for AvaTax, the US form 1099 and Peppol (lists in core-manifest partner-codes)
+  avalaraPartnerCode  String?  @db.VarChar(50)
+  avalaraExemption    String?  @db.VarChar(2)
+  tax1099Box          String?  @db.VarChar(10)
+  peppolScheme        String?  @db.VarChar(4)
+  peppolId            String?  @db.VarChar(50)
+  /// Shown to whoever picks the contact on a document
+  saleWarning         String?  @db.VarChar(500)
+  purchaseWarning     String?  @db.VarChar(500)
+  /// AUTOMATIC | MANUAL: whether the automatic follow-up levels write to this customer
+  followUpMode        String   @default("AUTOMATIC") @db.VarChar(10)
+  followUpUserId      String?
+  /// No automatic reminder before this day
+  nextFollowUpDate    DateTime? @db.Date
 
+  image                   ContactImage?
+  salesperson             User?                    @relation("ContactSalesperson", fields: [salespersonId], references: [id], onDelete: SetNull)
+  followUpUser            User?                    @relation("ContactFollowUpUser", fields: [followUpUserId], references: [id], onDelete: SetNull)
+  customerPaymentTerm     PaymentTerm?             @relation("CustomerPaymentTerm", fields: [customerPaymentTermId], references: [id], onDelete: SetNull)
+  priceList               PriceList?               @relation(fields: [priceListId], references: [id], onDelete: SetNull)
+  deliveryCarrier         DeliveryCarrier?         @relation(fields: [deliveryCarrierId], references: [id], onDelete: SetNull)
   fiscalPosition          FiscalPosition?          @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
   vendorPaymentTerm       PaymentTerm?             @relation("VendorPaymentTerm", fields: [vendorPaymentTermId], references: [id], onDelete: SetNull)
   tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1077,6 +1110,20 @@ model Product {
   @@map("mod_products")
 }
 
+/// Photo or logo of a contact, stored apart like the product photo
+model ContactImage {
+  contactId String   @id
+  tenantId  String
+  mimeType  String   @db.VarChar(50)
+  data      Bytes
+  updatedAt DateTime @updatedAt
+
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("mod_contact_images")
+}
+
 /// Product photo (PNG/JPEG, stored apart so product lists never load image bytes)
 model ProductImage {
   productId String   @id
@@ -1141,6 +1188,7 @@ model PriceList {
   register    PosRegister?    @relation(fields: [registerId], references: [id], onDelete: Restrict)
   items       PriceListItem[]
   salesOrders SalesOrder[]
+  contacts    Contact[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -2490,6 +2538,7 @@ model FinancialJournal {
   company        Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   defaultAccount FinancialAccount?   @relation(fields: [defaultAccountId], references: [id], onDelete: Restrict)
   entries        JournalEntry[]
+  invoices       Invoice[]
   payments       Payment[]
   batchPayments  BatchPayment[]
   manualEntries  ManualEntry[]
@@ -2596,6 +2645,7 @@ model Invoice {
   taxTransactionCode       String?             @db.VarChar(2)
   taxInvoiceNumber         String?             @db.VarChar(17)
   efakturExportedAt        DateTime?
+  /// The number the vendor or the customer gave it
   vendorReference          String?             @db.VarChar(100)
   /// What the customer quotes when paying, frozen at posting
   paymentReference         String?             @db.VarChar(60)
@@ -2615,6 +2665,10 @@ model Invoice {
   cashRoundingId           String?
   cashRoundingStrategy     String?             @db.VarChar(20)
   cashRoundingAmount       Decimal             @default(0) @db.Decimal(15, 2)
+  /// The sales or purchase journal it is booked in; null = the default one of its type
+  journalId                String?
+  /// Customer documents: who made the sale
+  salespersonId            String?
   /// Early payment discount, frozen at posting
   earlyDiscountDate        DateTime?
   earlyDiscountAmount      Decimal?            @db.Decimal(15, 2)
@@ -2633,13 +2687,20 @@ model Invoice {
   fiscalPositionId         String?
   incoterm                 String?             @db.VarChar(3)
   incotermLocation         String?             @db.VarChar(100)
+  /// Customer documents: where and when the goods or services were delivered
+  deliveryAddress          String?             @db.VarChar(500)
+  deliveryDate             DateTime?           @db.Date
+  /// A vendor bill that is a purchase receipt; it books like a bill
+  isReceipt                Boolean             @default(false)
+  /// The next month end on which a part of the deferred expense is booked (null = nothing left)
+  deferralDue              DateTime?           @db.Date
   /// no | at_date | monthly | quarterly | yearly: a draft that posts itself on its accounting date, and may repeat
   autoPost                 String              @default("no") @db.VarChar(10)
   autoPostUntil            DateTime?
   /// Why the last automatic posting failed
   autoPostError            String?             @db.VarChar(500)
-  /// Set at posting: false when someone who may not review (or the timer) posted it, until a reviewer checks it
-  reviewed                 Boolean             @default(true)
+  /// Checked by someone who may review: ticked on the draft, set when a reviewer posts it, or marked afterwards
+  reviewed                 Boolean             @default(false)
   /// No payment can be registered until it is unblocked
   paymentBlocked           Boolean             @default(false)
   reversedInvoiceId        String?
@@ -2666,6 +2727,8 @@ model Invoice {
   partnerBankAccount      ContactBankAccount?      @relation(fields: [partnerBankAccountId], references: [id], onDelete: SetNull)
   fiscalPosition          FiscalPosition?          @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
   cashRounding            CashRounding?            @relation(fields: [cashRoundingId], references: [id], onDelete: Restrict)
+  journal                 FinancialJournal?        @relation(fields: [journalId], references: [id], onDelete: Restrict)
+  salesperson             User?                    @relation("InvoiceSalesperson", fields: [salespersonId], references: [id], onDelete: SetNull)
   lines                   InvoiceLine[]
   deductedBy              InvoiceLine[]            @relation("DownPaymentDeduction")
   entries                 JournalEntry[]
@@ -2685,6 +2748,9 @@ model Invoice {
   @@index([paymentTermId])
   @@index([reversedInvoiceId])
   @@index([status, autoPost])
+  @@index([deferralDue])
+  @@index([journalId])
+  @@index([salespersonId])
   @@map("mod_invoicing_invoices")
 }
 
@@ -2724,6 +2790,10 @@ model InvoiceLine {
   taxAmount            Decimal         @default(0) @db.Decimal(15, 2)
   /// Analytic distribution: { analyticAccountId: percent }, at most 100 per plan
   analyticDistribution Json?
+  /// The days the expense or revenue is spread over; vendor expense lines: the share that is a business expense
+  deferredStartDate    DateTime?       @db.Date
+  deferredEndDate      DateTime?       @db.Date
+  deductiblePercent    Decimal         @default(100) @db.Decimal(5, 2)
 
   tenant                     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company                    Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -2778,7 +2848,7 @@ model Payment {
   refundOfId     String?
   /// What was received above the documents and written off to the difference account instead of kept open as a credit
   writtenOffAmount Decimal         @default(0) @db.Decimal(15, 2)
-  /// What a draft will register when it is confirmed (the validated request)
+  /// What a draft will register when it is confirmed (the validated request); kept afterwards, so that the payment can go back to draft
   draftRequest   Json?
   /// Outgoing: the vendor's account the money goes to
   partnerBankAccountId String?
@@ -4312,6 +4382,7 @@ model PaymentTerm {
   company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   lines          PaymentTermLine[]
   vendors        Contact[]         @relation("VendorPaymentTerm")
+  customers      Contact[]         @relation("CustomerPaymentTerm")
   salesOrders    SalesOrder[]
   purchaseOrders PurchaseOrder[]
   invoices       Invoice[]
@@ -4486,6 +4557,7 @@ model DeliveryCarrier {
   priceRules   DeliveryPriceRule[]
   mustHaveTags DeliveryCarrierMustHaveTag[]
   excludedTags DeliveryCarrierExcludedTag[]
+  contacts     Contact[]
 
   @@index([tenantId, companyId, isActive])
   @@index([productId])
@@ -4623,7 +4695,9 @@ model QuotationDocument {
   addByDefault   Boolean  @default(false)
   fileName       String?  @db.VarChar(255)
   mimeType       String?  @db.VarChar(100)
+  // Files from before compression; new ones are gzip data in fileContent
   fileDataBase64 String?
+  fileContent    Bytes?
   htmlContent    String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -4819,7 +4893,9 @@ model ChatterAttachment {
   fileName     String   @db.VarChar(255)
   fileSize     Int
   mimeType     String   @db.VarChar(100)
-  fileData     String   @db.Text
+  // A data URI from before compression; new files are gzip data in content
+  fileData     String?  @db.Text
+  content      Bytes?
   uploadedById String
   createdAt    DateTime @default(now())
 

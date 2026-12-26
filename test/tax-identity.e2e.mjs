@@ -155,23 +155,25 @@ test('Nusa ERP — Tax identity and company profile E2E (Phase 17.1)', async (t)
   await t.test('logo accepts PNG/JPEG only', async () => {
     const put = (raw, type, token = ctx.admin) => api('PUT', `/companies/${ctx.hq}/logo`, { token, raw, type });
     rejects(await put(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png'), /PNG or JPEG/, 'SVG disguised as PNG');
-    rejects(await put(Buffer.concat([PNG, Buffer.alloc(300 * 1024)]), 'image/png'), /256 KB/, 'oversized logo');
+    rejects(await put(Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]), 'image/png'), /5 MB/, 'oversized logo');
     // C: a PNG whose header claims a huge image, or whose data is corrupt, is refused before a PDF could decode it
     const bigHeader = Buffer.from(PNG); bigHeader.writeUInt32BE(60000, 16); bigHeader.writeUInt32BE(60000, 20);
     assert.equal((await put(bigHeader, 'image/png')).status, 400, 'oversized dimensions');
     const corrupt = Buffer.from(PNG); corrupt.fill(0xaa, 41, 45);
     assert.equal((await put(corrupt, 'image/png')).status, 400, 'corrupt image data');
+    const { crc32, deflateSync } = await import('node:zlib');
     // the decoder of the PDF library rejects a filter byte above 4 and re-reads a second IHDR, in a callback nobody can catch
-    const chunk = (type, body) => { const b = Buffer.alloc(12 + body.length); b.writeUInt32BE(body.length, 0); b.write(type, 4, 'latin1'); body.copy(b, 8); return b; };
+    const chunk = (type, body) => { const b = Buffer.alloc(12 + body.length); b.writeUInt32BE(body.length, 0); b.write(type, 4, 'latin1'); body.copy(b, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + body.length)), 8 + body.length); return b; };
     const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const ihdr = (w, h, colorType = 6, interlace = 0) => { const b = Buffer.alloc(13); b.writeUInt32BE(w, 0); b.writeUInt32BE(h, 4); b[8] = 8; b[9] = colorType; b[12] = interlace; return chunk('IHDR', b); };
-    const { deflateSync } = await import('node:zlib');
     const png = (parts) => Buffer.concat([sig, ...parts, chunk('IEND', Buffer.alloc(0))]);
     const idat = (raw) => chunk('IDAT', deflateSync(Buffer.from(raw)));
     assert.equal((await put(png([ihdr(1, 1), idat([9, 0, 0, 0, 0])]), 'image/png')).status, 400, 'a filter byte above 4');
     assert.equal((await put(png([ihdr(1, 1), ihdr(30000, 30000), idat([0, 0, 0, 0, 0])]), 'image/png')).status, 400, 'a second IHDR');
-    assert.equal((await put(png([ihdr(1, 1, 6, 1), idat([0, 0, 0, 0, 0])]), 'image/png')).status, 400, 'an interlaced image');
-    assert.equal((await put(png([ihdr(1, 1), idat([0, 0, 0, 0, 0, 0, 0])]), 'image/png')).status, 400, 'more data than the header implies');
+    assert.equal((await put(png([ihdr(1, 1, 6, 1), idat([0, 0, 0, 0, 0])]), 'image/png')).status, 200, 'an interlaced image is stored without interlacing');
+    assert.equal((await put(png([ihdr(1, 1), idat([0, 0, 0, 0, 0, 0, 0])]), 'image/png')).status, 200, 'data beyond the image is dropped');
+    const { isSafeLogoImage } = (await import('node:module')).createRequire(import.meta.url)('../dist/common/pdf/safe-logo.js');
+    assert.ok(isSafeLogoImage((await api('GET', `/companies/${ctx.hq}/logo`, { token: ctx.admin })).data), 'what is stored is safe for the PDF');
     assert.equal((await put(png([ihdr(1, 1), idat([0, 255, 0, 0, 255])]), 'image/png')).status, 200, 'a well-formed RGBA pixel is accepted');
     assert.equal((await put(PNG, 'image/png', ctx.staff)).status, 403, 'staff cannot upload');
     const r = await put(PNG, 'image/png');
@@ -181,7 +183,7 @@ test('Nusa ERP — Tax identity and company profile E2E (Phase 17.1)', async (t)
     const g = await api('GET', `/companies/${ctx.hq}/logo`, { token: ctx.admin });
     assert.equal(g.status, 200);
     assert.match(g.type, /image\/png/);
-    assert.ok(Buffer.compare(g.data, PNG) === 0, 'same bytes back');
+    assert.ok(g.data.subarray(1, 4).toString() === 'PNG', 'a transparent logo stays a PNG');
     assert.equal((await api('GET', `/companies/${ctx.hq}/logo`, { token: ctx.staff })).status, 404, 'the logo of another company is not readable');
     const profile = await api('GET', `/companies/${ctx.hq}`, { token: ctx.admin });
     assert.equal(profile.data.logoUpdatedAt, r.data.logoUpdatedAt);

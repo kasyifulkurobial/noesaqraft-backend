@@ -1,10 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DunningLevelDto, FollowUpInvoiceDto, FollowUpLogDto, FollowUpOptionsDto, FollowUpPartnerDto } from '@nusa-erp/core-manifest';
+import { jakartaDay } from '../../common/date-range';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { MailService } from '../../common/mail/mail.service';
 import { PdfService } from '../../common/pdf/pdf.service';
+import { unpackFile } from '../../common/uploads';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { assertCompanyUser, companyUsers } from '../../core/modules/company-users';
 import { ActivitiesService } from '../../core/collaboration/activities.service';
@@ -268,7 +270,10 @@ export class FollowUpsService {
   async runAutomatic(actor: AccountingActor): Promise<number> {
     const levels = await this.listLevels(actor);
     let sent = 0;
+    // Customers reminded by hand, or not before a later day
+    const skipped = new Set((await this.prisma.contact.findMany({ where: { tenantId: actor.tenantId, companyId: actor.companyId, OR: [{ followUpMode: 'MANUAL' }, { nextFollowUpDate: { gt: jakartaDay() } }] }, select: { id: true } })).map((c) => c.id));
     for (const row of await this.list(actor)) {
+      if (skipped.has(row.partnerId)) continue;
       const level = levels.find((l) => l.id === row.suggestedLevel?.id);
       if (!level?.isAutomatic) continue;
       if (level.sendEmail && (!row.email || !this.mail.isConfigured())) continue;
@@ -327,7 +332,7 @@ export class FollowUpsService {
         const files = level.mailTemplateId
           ? await this.prisma.chatterAttachment.findMany({
               where: { tenantId: actor.tenantId, companyId: actor.companyId, documentType: MAIL_TEMPLATE_DOCUMENT, documentId: level.mailTemplateId },
-              select: { fileName: true, mimeType: true, fileData: true },
+              select: { fileName: true, mimeType: true, fileData: true, content: true },
             })
           : [];
         // shortcut: the 20 oldest invoices are attached, so that the mail stays within what mail servers accept
@@ -346,7 +351,7 @@ export class FollowUpsService {
             documentId: partnerId,
             documentNumber: `FU-L${level.sequence}`,
             attachment: level.printLetter ? { buffer: letter, filename: letterName(level.sequence, row.partnerName) } : null,
-            extraAttachments: [...invoices, ...files.map((f) => ({ filename: f.fileName, contentType: f.mimeType, buffer: Buffer.from(f.fileData.slice(f.fileData.indexOf(',') + 1), 'base64') }))],
+            extraAttachments: [...invoices, ...(await Promise.all(files.map(async (f) => ({ filename: f.fileName, contentType: f.mimeType, buffer: await unpackFile(f) }))))],
             cc: followers.map((u) => u.email),
           },
         );
@@ -372,7 +377,7 @@ export class FollowUpsService {
   /** The reminder is already out: a problem here is logged, not reported as a failed reminder */
   private async scheduleActivity(actor: AccountingActor, row: FollowUpPartnerDto, level: DunningLevelDto) {
     try {
-      let assignee = level.activityUserId;
+      let assignee = (await this.prisma.contact.findUnique({ where: { id: row.partnerId }, select: { followUpUserId: true } }))?.followUpUserId ?? level.activityUserId;
       if (!assignee) {
         const invoice = await this.prisma.invoice.findUnique({ where: { id: row.invoices[0]!.id }, select: { createdById: true, salesOrder: { select: { salespersonId: true } } } });
         assignee = invoice?.salesOrder?.salespersonId ?? invoice?.createdById ?? actor.userId;

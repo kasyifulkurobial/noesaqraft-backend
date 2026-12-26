@@ -469,7 +469,7 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     const full = await nav(ctx.admin);
     const group = (id) => full.find((n) => n.id === id);
     const labels = (id) => group(id)?.children?.map((c) => c.label);
-    assert.deepEqual(labels('invoicing-customers-group'), ['Invoices', 'Credit Notes', 'Payments', 'Follow-ups']);
+    assert.deepEqual(labels('invoicing-customers-group'), ['Invoices', 'Credit Notes', 'Payments', 'Batch Payments', 'Products', 'Customers', 'Follow-ups']);
     assert.deepEqual(labels('invoicing-vendors-group'), ['Bills', 'Refunds', 'Payments', 'Batch Payments', 'Products', 'Vendors']);
     assert.deepEqual(labels('invoicing-tax-reporting-group'), ['Statement Reports', 'Ledgers', 'Partner Reports', 'Taxes & Fiscal', 'Management']);
     assert.deepEqual(labels('invoicing-configuration-group'), ['Accounting', 'Invoicing', 'Online Payments']);
@@ -480,7 +480,7 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     // all former paths survive
     const pathsOf = (n) => [n.path, ...(n.children ?? []).flatMap(pathsOf)];
     const paths = full.flatMap(pathsOf);
-    for (const p of ['/invoicing/customer-invoices', '/invoicing/vendor-bills', '/invoicing/payments', '/invoicing/credit-notes', '/invoicing/efaktur', '/invoicing/bukti-potong', '/invoicing/reports/balance-sheet', '/invoicing/reports/tax', '/invoicing/reports/executive-summary', '/invoicing/taxes', '/invoicing/journals', '/invoicing/configuration', '/invoicing/payment-terms', '/invoicing/follow-ups', '/invoicing/follow-up-levels', '/accounting/entries', '/accounting/accounts', '/accounting/ledger', '/accounting/bank', '/accounting/reconciliation', '/accounting/matching', '/accounting/reports', '/accounting/analytic', '/accounting/analytic/report', '/accounting/follow-ups', '/accounting/periods', '/accounting/configuration']) {
+    for (const p of ['/invoicing/customer-invoices', '/invoicing/vendor-bills', '/invoicing/customer-payments', '/invoicing/credit-notes', '/invoicing/efaktur', '/invoicing/bukti-potong', '/invoicing/reports/balance-sheet', '/invoicing/reports/tax', '/invoicing/reports/executive-summary', '/invoicing/taxes', '/invoicing/journals', '/invoicing/configuration', '/invoicing/payment-terms', '/invoicing/follow-ups', '/invoicing/follow-up-levels', '/accounting/entries', '/accounting/accounts', '/accounting/ledger', '/accounting/bank', '/accounting/reconciliation', '/accounting/matching', '/accounting/reports', '/accounting/analytic', '/accounting/analytic/report', '/accounting/follow-ups', '/accounting/periods', '/accounting/configuration']) {
       assert.ok(paths.includes(p), `${p} is still reachable`);
     }
     // a reader of invoices only does not see the Payments or Reporting entries
@@ -488,7 +488,7 @@ test('Invoicing and Accounting audit fixes (wave 1)', async (t) => {
     const leaves = (n) => (n.children?.length ? n.children.flatMap(leaves) : [n.id]);
     const readerChildren = reader.filter((n) => n.id.startsWith('invoicing-')).flatMap(leaves);
     assert.ok(readerChildren.includes('invoicing-customer-invoices'));
-    assert.ok(!readerChildren.includes('invoicing-payments'), 'payments need invoicing.payments.read');
+    assert.ok(!readerChildren.includes('invoicing-customer-payments'), 'payments need invoicing.payments.read');
     assert.ok(readerChildren.includes('invoicing-efaktur') && !readerChildren.includes('invoicing-report-balance-sheet'), 'reports need a reports permission');
     assert.ok(!readerChildren.includes('invoicing-follow-ups'), 'balances need invoicing.reports.read or accounting.read');
     assert.ok(!reader.some((n) => n.id === 'accounting-accounting-group'), 'accounting needs accounting.read');

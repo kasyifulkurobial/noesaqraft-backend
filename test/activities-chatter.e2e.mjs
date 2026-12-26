@@ -248,7 +248,7 @@ test('Phase 18.3 — Activities & Chatter E2E Suite', async (t) => {
     assert.equal(res.status, 201, 'Should upload attachment');
     const att = await res.json();
     assert.equal(att.fileName, 'kebutuhan_integrasi.pdf');
-    assert.equal(att.fileSize, 10240);
+    assert.equal(att.fileSize, 9, 'the size of the file itself, not what the client says');
     attachmentId = att.id;
 
     const getRes = await fetch(`${BASE_URL}/chatter/attachments/${attachmentId}`, {

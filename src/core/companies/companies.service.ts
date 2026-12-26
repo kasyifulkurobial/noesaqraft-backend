@@ -5,11 +5,11 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Company, Prisma } from '@prisma/client';
-import { COMPANY_LOGO_MAX_BYTES, CompanyProfileDto, validateTaxIdentity } from '@nusa-erp/core-manifest';
+import { CompanyProfileDto, validateTaxIdentity } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, providedFields, changesOf } from '../audit/audit.service';
 import { EntitlementsService } from '../licensing/entitlements.service';
-import { LOGO_MAX_SIDE, isSafeLogoImage } from '../../common/pdf/safe-logo';
+import { readImageUpload } from '../../common/uploads';
 import { CreateCompanyDto } from './dto/create-company.dto';
 import { UpdateCompanyDto } from './dto/update-company.dto';
 
@@ -221,16 +221,12 @@ export class CompaniesService {
 
   async setLogo(tenantId: string, id: string, body: unknown, actorId: string) {
     await this.assertCompany(tenantId, id);
-    if (!Buffer.isBuffer(body) || body.length === 0) throw new BadRequestException('Upload the logo as a PNG or JPEG image');
-    if (body.length > COMPANY_LOGO_MAX_BYTES) throw new BadRequestException('The logo can be at most 256 KB');
-    const mimeType = imageType(body);
-    if (!mimeType) throw new BadRequestException('The logo must be a PNG or JPEG image');
-    if (!isSafeLogoImage(body)) throw new BadRequestException(`The logo is not a valid image or is larger than ${LOGO_MAX_SIDE} x ${LOGO_MAX_SIDE} pixels`);
+    const { mimeType, data } = await readImageUpload(body, 'logo');
 
     const logo = await this.prisma.companyLogo.upsert({
       where: { companyId: id },
-      create: { companyId: id, tenantId, mimeType, data: body },
-      update: { mimeType, data: body },
+      create: { companyId: id, tenantId, mimeType, data },
+      update: { mimeType, data },
       select: { updatedAt: true },
     });
     await this.auditService.log({
@@ -240,7 +236,7 @@ export class CompaniesService {
       action: 'COMPANY_LOGO_UPDATED',
       entity: 'Company',
       entityId: id,
-      payload: { mimeType, bytes: body.length },
+      payload: { mimeType, bytes: data.length },
     });
     return { logoUpdatedAt: logo.updatedAt.toISOString() };
   }
@@ -270,12 +266,6 @@ export class CompaniesService {
 const TEXT_FIELDS = ['legalName', 'street', 'street2', 'city', 'province', 'postalCode', 'phone', 'website', 'receiptHeader', 'receiptFooter'] as const;
 
 /** PNG and JPEG file signatures; anything else (SVG, GIF, HTML…) is rejected. */
-function imageType(buf: Buffer): 'image/png' | 'image/jpeg' | null {
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  return null;
-}
-
 export function toProfile(c: Company, logoUpdatedAt: Date | null): CompanyProfileDto {
   return {
     id: c.id,

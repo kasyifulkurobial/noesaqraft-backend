@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../../common/mail/mail.service';
+import { packFile, readDataUri, unpackFile } from '../../common/uploads';
 import { ActivitiesService, CollaborationActor } from './activities.service';
 import { assertDocumentAccess } from './collaboration-access';
 import type {
@@ -14,15 +15,8 @@ import type {
 
 /** Most rows of one kind a document feed returns */
 const FEED_LIMIT = 200;
-/** Most files one document keeps, and the largest stored file (the base64 text of a data URI) */
+/** Most files one document keeps */
 const MAX_ATTACHMENTS_PER_DOCUMENT = 100;
-export const MAX_FILE_DATA_LENGTH = 7_000_000;
-const SAFE_ATTACHMENT_MIME =
-  '(image\\/(?:png|jpe?g|gif|webp|bmp)|application\\/pdf|text\\/(?:plain|csv)|application\\/(?:msword|zip|x-zip-compressed|vnd\\.openxmlformats-officedocument\\.[a-z0-9.-]+|vnd\\.ms-(?:excel|powerpoint)))';
-export const DATA_URI = new RegExp(
-  `^data:${SAFE_ATTACHMENT_MIME}(;[a-z0-9-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/]*={0,2}$`,
-  'i',
-);
 
 @Injectable()
 export class ChatterService {
@@ -294,13 +288,7 @@ export class ChatterService {
     if (!dto.fileData) {
       throw new BadRequestException('fileData is required');
     }
-    // The file is kept as a base64 data URI and the browser downloads it through that text: nothing else (a javascript: or http: URL,
-    // or active HTML/SVG content) may be stored, and the size is that of the stored text, not what the client says
-    if (typeof dto.fileData !== 'string' || dto.fileData.length > MAX_FILE_DATA_LENGTH || !DATA_URI.test(dto.fileData)) {
-      throw new BadRequestException(
-        'The file must be a base64 data URI of an allowed document or image type (max ~5 MB)',
-      );
-    }
+    const file = readDataUri(dto.fileData);
     const heldFiles = await this.prisma.chatterAttachment.count({ where: { tenantId: actor.tenantId, companyId: actor.companyId, documentType: dto.documentType, documentId: dto.documentId } });
     if (heldFiles >= MAX_ATTACHMENTS_PER_DOCUMENT) throw new BadRequestException(`A document keeps at most ${MAX_ATTACHMENTS_PER_DOCUMENT} files`);
     if (dto.messageId) {
@@ -315,10 +303,7 @@ export class ChatterService {
         documentType: dto.documentType,
         documentId: dto.documentId,
         messageId: dto.messageId || null,
-        fileName: dto.fileName.trim().slice(0, 255),
-        fileSize: Math.max(0, Math.min(Math.floor(Number(dto.fileSize) || 0), MAX_FILE_DATA_LENGTH)),
-        mimeType: dto.mimeType || 'application/octet-stream',
-        fileData: dto.fileData,
+        ...(await packFile({ fileName: dto.fileName, ...file })),
         uploadedById: actor.userId,
       },
       include: {
@@ -358,7 +343,7 @@ export class ChatterService {
       fileName: a.fileName,
       fileSize: a.fileSize,
       mimeType: a.mimeType,
-      fileData: a.fileData,
+      fileData: `data:${a.mimeType};base64,${(await unpackFile(a)).toString('base64')}`,
       uploadedById: a.uploadedById,
       uploadedByName: a.uploadedBy?.fullName || 'User',
       createdAt: a.createdAt.toISOString(),

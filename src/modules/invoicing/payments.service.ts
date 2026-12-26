@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, FinancialJournal, Invoice } from '@prisma/client';
+import { DocumentAllocation, Prisma, FinancialJournal, Invoice, Payment } from '@prisma/client';
 import { taxPostings } from '../../core/taxes/tax-distribution';
 import type { BulkPaymentResult, PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
@@ -35,6 +35,42 @@ function methodOf(journal: FinancialJournal, direction: 'INBOUND' | 'OUTBOUND', 
   const found = wanted ? lines.find((l) => l === wanted) : lines[0];
   if (!found) throw new BadRequestException(`Journal ${journal.code} has no ${wanted ? `payment method "${wanted}"` : 'payment method'} for ${direction === 'INBOUND' ? 'incoming' : 'outgoing'} payments`);
   return found;
+}
+
+type PaymentRequest = Omit<RegisterPaymentDto, 'idempotencyKey' | 'draft'>;
+
+/** What a payment that goes back to draft will register again: its own fields, and the documents it paid when it was posted or cancelled */
+function requestOf(p: Payment & { allocations: DocumentAllocation[] }): PaymentRequest {
+  const stored = p.draftRequest as unknown as PaymentRequest | null;
+  // An advance, or a draft that was cancelled: nothing was applied since, so the request says it all
+  if (stored && p.allocations.length === 0) return stored;
+  // Cancelling a payment releases its documents in the same transaction; what was taken off before that stays off
+  const cancelling = (p.cancelledAt?.getTime() ?? 0) - TX_OPTIONS.timeout;
+  const applied = new Map<string, Prisma.Decimal>();
+  for (const a of p.allocations) {
+    if (p.status === 'POSTED' ? a.status === 'ACTIVE' : a.updatedAt.getTime() >= cancelling) applied.set(a.invoiceId, a.amount.add(applied.get(a.invoiceId) ?? 0));
+  }
+  const allocated = sum([...applied.values()]);
+  const settled = stored?.differenceHandling && stored.differenceHandling !== 'OPEN' && allocated.eq(sum((stored.allocations ?? []).map((a) => money(a.amount)))) ? stored : null;
+  if (!settled && (p.writtenOffAmount.gt(0) || p.amount.lt(allocated))) {
+    throw new BadRequestException('How this payment settled its difference is not known any more. Cancel it and register a new payment instead.');
+  }
+  if (applied.size === 0 && (p.partnerType === 'CUSTOMER') !== (p.direction === 'INBOUND')) {
+    throw new BadRequestException('This payment gave money back for documents it no longer belongs to. Cancel it and register a new payment instead.');
+  }
+  return {
+    journalId: p.journalId,
+    method: p.method as PaymentRequest['method'],
+    methodLine: p.methodLine ?? undefined,
+    paymentDate: p.paymentDate.toISOString(),
+    reference: p.reference ?? undefined,
+    partnerBankAccountId: p.partnerBankAccountId ?? undefined,
+    partnerId: p.partnerId,
+    partnerType: p.partnerType as PaymentRequest['partnerType'],
+    ...(applied.size > 0 && p.amount.eq(allocated) ? {} : { amount: Number(p.amount) }),
+    allocations: [...applied].map(([invoiceId, amount]) => ({ invoiceId, amount: Number(amount) })),
+    ...(settled ? { differenceHandling: settled.differenceHandling, writeoffAccountId: settled.writeoffAccountId, writeoffLabel: settled.writeoffLabel } : {}),
+  };
 }
 
 @Injectable()
@@ -98,16 +134,17 @@ export class PaymentsService {
     const draft = await this.prisma.payment.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { status: true, draftRequest: true, idempotencyKey: true } });
     if (!draft) throw new NotFoundException('Payment not found');
     if (draft.status !== 'DRAFT' || !draft.draftRequest) throw new ConflictException('Only a draft payment can be confirmed');
-    const request = draft.draftRequest as unknown as Omit<RegisterPaymentDto, 'idempotencyKey' | 'draft'>;
+    const request = draft.draftRequest as unknown as PaymentRequest;
     return this.write(actor, { ...request, idempotencyKey: draft.idempotencyKey, draft: false }, null, { id, version });
   }
 
-  /** A draft booked nothing, so it is simply removed */
+  /** A draft that was never confirmed booked nothing, so it is simply removed */
   async deleteDraft(actor: InvoicingActor, id: string): Promise<{ id: string; deleted: true }> {
     await this.prisma.$transaction(async (tx) => {
-      const draft = await tx.payment.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { amount: true, partnerId: true } });
+      const draft = await tx.payment.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { status: true, amount: true, partnerId: true, paymentNumber: true } });
       if (!draft) throw new NotFoundException('Payment not found');
-      const res = await tx.payment.deleteMany({ where: { id, companyId: actor.companyId, status: 'DRAFT' } });
+      if (draft.status === 'DRAFT' && draft.paymentNumber) throw new BadRequestException(`${draft.paymentNumber} was confirmed before and has journal entries. Cancel it instead of deleting it.`);
+      const res = await tx.payment.deleteMany({ where: { id, companyId: actor.companyId, status: 'DRAFT', paymentNumber: null } });
       if (res.count === 0) throw new BadRequestException('Only a draft payment can be deleted. Cancel a confirmed payment instead.');
       await this.logIn(tx, actor, 'invoicing.payment.draft_deleted', id, { amount: draft.amount.toFixed(2), partnerId: draft.partnerId });
     }, TX_OPTIONS);
@@ -194,12 +231,14 @@ export class PaymentsService {
         if ((await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, ids)) !== ids.length) {
           throw new BadRequestException('Document not found or belongs to another company');
         }
+        let numbered: string | null = null;
         if (draft) {
-          const rows = await tx.$queryRaw<Array<{ status: string; version: number }>>`
-            SELECT status::text AS status, version FROM mod_invoicing_payments WHERE id = ${draft.id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
+          const rows = await tx.$queryRaw<Array<{ status: string; version: number; paymentNumber: string | null }>>`
+            SELECT status::text AS status, version, "paymentNumber" FROM mod_invoicing_payments WHERE id = ${draft.id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
           if (!rows[0]) throw new NotFoundException('Payment not found');
           if (rows[0].status !== 'DRAFT') throw new ConflictException('This payment is not a draft any more');
           if (rows[0].version !== draft.version) throw new ConflictException(CONCURRENCY_MESSAGE);
+          numbered = rows[0].paymentNumber;
         } else {
           // A concurrent retry with the same key may have committed while this request waited on the lock
           const duplicate = await tx.payment.findUnique({
@@ -298,20 +337,22 @@ export class PaymentsService {
           partnerBankAccountId: dto.partnerBankAccountId ?? null,
         };
         const identity = { tenantId: actor.tenantId, companyId: actor.companyId, idempotencyKey: dto.idempotencyKey, requestHash: hash, createdById: actor.userId };
+        const { idempotencyKey: _key, draft: _draft, version: _version, ...request } = dto as RegisterPaymentDto & { version?: number };
+        // The day it is confirmed is not the day it was drafted: the date is part of what is kept
+        const draftRequest = { ...request, methodLine, paymentDate: paymentDate.toISOString() } as unknown as Prisma.InputJsonValue;
         if (dto.draft) {
-          const { idempotencyKey: _key, draft: _draft, version: _version, ...request } = dto as RegisterPaymentDto & { version?: number };
-          // The day it is confirmed is not the day it was drafted: the date is part of what is kept
-          const data = { ...header, draftRequest: { ...request, methodLine, paymentDate: paymentDate.toISOString() } as unknown as Prisma.InputJsonValue };
+          const data = { ...header, draftRequest };
           const saved = draft
             ? await tx.payment.update({ where: { id: draft.id }, data: { ...data, version: { increment: 1 } } })
             : await tx.payment.create({ data: { ...identity, ...data, status: 'DRAFT' } });
           await this.logIn(tx, actor, draft ? 'invoicing.payment.draft_updated' : 'invoicing.payment.drafted', saved.id, { amount: total.toFixed(2), documents: ids });
           return saved.id;
         }
-        const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate);
+        const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate, numbered);
 
         const posted = {
           ...header,
+          draftRequest,
           paymentNumber,
           writtenOffAmount: writeOff && difference.gt(0) ? difference : new Prisma.Decimal(0),
           allocations: {
@@ -319,7 +360,7 @@ export class PaymentsService {
           },
         };
         const payment = draft
-          ? await tx.payment.update({ where: { id: draft.id }, data: { ...posted, status: 'POSTED', draftRequest: Prisma.DbNull, postedAt: new Date(), version: { increment: 1 } } })
+          ? await tx.payment.update({ where: { id: draft.id }, data: { ...posted, status: 'POSTED', postedAt: new Date(), version: { increment: 1 } } })
           : await tx.payment.create({ data: { ...identity, ...posted } });
         for (const a of allocations) await this.invoices.adjustPaid(tx, a.doc.id, a.amount, { userId: actor.userId, date: paymentDate });
 
@@ -327,11 +368,13 @@ export class PaymentsService {
         const partnerAccount = await this.ledger.accountByRole(tx, actor.companyId, meta.side === 'CUSTOMER' ? 'RECEIVABLE' : 'PAYABLE');
         const inbound = direction === 'INBOUND';
         const discountLines = await this.earlyDiscountLines(tx, actor.companyId, meta.side, inbound, discounted.map((a) => a.doc));
+        // A payment that went back to draft was posted before: every posting has a key of its own
+        const before = numbered ? await tx.journalEntry.count({ where: { paymentId: payment.id, reversalOfId: null } }) : 0;
         await this.ledger.post(tx, {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           journalId: journal.id,
-          sourceKey: `payment:${payment.id}:post`,
+          sourceKey: `payment:${payment.id}:post${before ? `:${before + 1}` : ''}`,
           date: paymentDate,
           reference: `${paymentNumber} · ${partner.name}`,
           paymentId: payment.id,
@@ -518,49 +561,91 @@ export class PaymentsService {
   }
 
   /** A journal with its own payment sequence numbers its payments apart from the rest (Odoo "Dedicated Payment Sequence") */
-  private paymentNumber(tx: Prisma.TransactionClient, actor: InvoicingActor, journal: FinancialJournal, direction: 'INBOUND' | 'OUTBOUND', date: Date): Promise<string> {
+  private async paymentNumber(tx: Prisma.TransactionClient, actor: InvoicingActor, journal: FinancialJournal, direction: 'INBOUND' | 'OUTBOUND', date: Date, current: string | null = null): Promise<string> {
     const [sequenceType, prefix] = journal.paymentSequence ? [`PAY:${journal.id}`, `P${journal.code}`] : [`PAYMENT_${direction}`, direction === 'INBOUND' ? 'PAY/IN' : 'PAY/OUT'];
+    // Confirmed again after "Reset to draft": the number stays while the journal, direction and year do
+    if (current?.startsWith(`${prefix}/${jakartaDay(date).getUTCFullYear()}/`)) return current;
     return this.repo.generateNumber(tx, actor.tenantId, actor.companyId, sequenceType, prefix, date);
   }
 
   async cancel(actor: InvoicingActor, id: string, dto: CancelPaymentDto): Promise<PaymentDetailDto> {
     const reason = dto.reason.trim();
-    const paymentNumber = await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM mod_invoicing_payments WHERE id = ${id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
-      if (rows.length === 0) throw new NotFoundException('Payment not found');
-      const payment = await tx.payment.findUniqueOrThrow({ where: { id }, include: { allocations: { where: { status: 'ACTIVE' } } } });
-      if (payment.status !== 'POSTED') throw new ConflictException(payment.status === 'DRAFT' ? 'A draft payment is deleted, not cancelled' : 'The payment is already cancelled');
+    await this.prisma.$transaction(async (tx) => {
+      const payment = await this.lockPayment(tx, actor, id);
+      if (payment.status === 'CANCELLED') throw new ConflictException('The payment is already cancelled');
+      if (payment.status === 'DRAFT' && !payment.paymentNumber) throw new ConflictException('A draft payment is deleted, not cancelled');
       if (dto.rejected && !payment.sentAt) throw new BadRequestException('Only a payment that was sent to the bank can be rejected');
       if (payment.version !== dto.version) throw new ConflictException(CONCURRENCY_MESSAGE);
-      // A payment whose credit was given back is cancelled after the refund
-      const refunds = await tx.payment.count({ where: { refundOfId: id, status: 'POSTED' } });
-      if (refunds > 0) throw new BadRequestException('Part of this payment was refunded. Cancel the refund payments first.');
-
-      // A payment matched with a bank statement line must be unmatched first, or the line would stay reconciled against a reversed entry.
-      // The entries are locked first: a match that is being made right now either finishes before this count or waits and sees the reversal.
-      await this.ledger.lockEntries(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id } });
-      const matched = await tx.bankReconciliationMatch.count({ where: { status: 'ACTIVE', entryLine: { entry: { paymentId: id } } } });
-      if (matched > 0) throw new BadRequestException('This payment is reconciled with a bank statement line. Remove the match first.');
-      await this.ledger.assertOriginalsInOpenPeriod(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id }, what: 'This payment' });
-
-      const invoiceIds = payment.allocations.map((a) => a.invoiceId);
-      await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, invoiceIds);
-      for (const a of payment.allocations) await this.invoices.reverseAllocation(tx, a.id, a.invoiceId, null, a.amount, actor.userId);
-      // The documents are due again: posted credit notes that settled nothing while they were paid settle them now
-      await this.invoices.reapplyCreditNotes(tx, actor, invoiceIds);
-      await this.ledger.reverseEntries(tx, { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: id }, reason, createdById: actor.userId, date: jakartaDay() });
+      if (payment.status === 'POSTED') await this.undo(tx, actor, payment, reason);
 
       const res = await tx.payment.updateMany({
-        where: { id, version: dto.version, status: 'POSTED' },
+        where: { id, version: dto.version, status: payment.status },
         data: { status: 'CANCELLED', rejected: dto.rejected ?? false, cancelledAt: new Date(), cancelReason: reason, version: { increment: 1 } },
       });
       if (res.count === 0) throw new ConflictException(CONCURRENCY_MESSAGE);
       await this.logIn(tx, actor, dto.rejected ? 'invoicing.payment.rejected' : 'invoicing.payment.cancelled', id, { paymentNumber: payment.paymentNumber, amount: payment.amount.toFixed(2), reason });
-      return payment.paymentNumber;
     }, TX_OPTIONS);
 
     return this.get(actor, id);
+  }
+
+  /**
+   * Odoo's "Reset to draft": the documents are due again, the entries are reversed on their own day, and the same payment becomes a
+   * draft that can be changed and confirmed again. It keeps its number.
+   */
+  async resetToDraft(actor: InvoicingActor, id: string, version: number): Promise<PaymentDetailDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const payment = await this.lockPayment(tx, actor, id);
+      if (payment.status === 'DRAFT') throw new ConflictException('This payment is already a draft');
+      if (payment.version !== version) throw new ConflictException(CONCURRENCY_MESSAGE);
+      if (payment.refundOfId) throw new BadRequestException('A refund gives back the credit of another payment and cannot go back to draft. Cancel it and make the refund again.');
+      if (payment.status === 'POSTED' && payment.batchId) throw new BadRequestException('This payment is in a batch payment. Take it out of the batch first.');
+      const draftRequest = requestOf(payment) as unknown as Prisma.InputJsonValue;
+      if (payment.status === 'POSTED') await this.undo(tx, actor, payment, 'Reset to draft', true);
+      // A draft has paid nothing: the reports would still count what is only marked as reversed
+      await tx.documentAllocation.deleteMany({ where: { paymentId: id } });
+      await tx.payment.update({
+        where: { id },
+        data: { status: 'DRAFT', draftRequest, writtenOffAmount: 0, sentAt: null, batchId: null, rejected: false, cancelledAt: null, cancelReason: null, version: { increment: 1 } },
+      });
+      await this.logIn(tx, actor, 'invoicing.payment.reset_to_draft', id, {
+        paymentNumber: payment.paymentNumber,
+        amount: payment.amount.toFixed(2),
+        from: payment.status,
+        documents: payment.allocations.map((a) => ({ invoiceId: a.invoiceId, amount: a.amount.toFixed(2), status: a.status })),
+      });
+    }, TX_OPTIONS);
+    return this.get(actor, id);
+  }
+
+  private async lockPayment(tx: Prisma.TransactionClient, actor: InvoicingActor, id: string) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM mod_invoicing_payments WHERE id = ${id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
+    if (rows.length === 0) throw new NotFoundException('Payment not found');
+    return tx.payment.findUniqueOrThrow({ where: { id }, include: { allocations: true } });
+  }
+
+  /** Take a posted payment out of the documents and the ledger. `startsOver`: it goes back to draft, so it is undone on its own day instead of today. */
+  private async undo(tx: Prisma.TransactionClient, actor: InvoicingActor, payment: Payment & { allocations: DocumentAllocation[] }, reason: string, startsOver = false): Promise<void> {
+    const entries = { tenantId: actor.tenantId, companyId: actor.companyId, where: { paymentId: payment.id } };
+    // A payment whose credit was given back is undone after the refund
+    const refunds = await tx.payment.count({ where: { refundOfId: payment.id, status: 'POSTED' } });
+    if (refunds > 0) throw new BadRequestException('Part of this payment was refunded. Cancel the refund payments first.');
+
+    // A payment matched with a bank statement line must be unmatched first, or the line would stay reconciled against a reversed entry.
+    // The entries are locked first: a match that is being made right now either finishes before this count or waits and sees the reversal.
+    await this.ledger.lockEntries(tx, entries);
+    const matched = await tx.bankReconciliationMatch.count({ where: { status: 'ACTIVE', entryLine: { entry: { paymentId: payment.id } } } });
+    if (matched > 0) throw new BadRequestException('This payment is reconciled with a bank statement line. Remove the match first.');
+    await this.ledger.assertOriginalsInOpenPeriod(tx, { ...entries, what: 'This payment' });
+
+    const active = payment.allocations.filter((a) => a.status === 'ACTIVE');
+    const invoiceIds = active.map((a) => a.invoiceId);
+    await this.repo.lockInvoices(tx, actor.tenantId, actor.companyId, invoiceIds);
+    for (const a of active) await this.invoices.reverseAllocation(tx, a.id, a.invoiceId, null, a.amount, actor.userId, startsOver ? payment.paymentDate : undefined);
+    // The documents are due again: posted credit notes that settled nothing while they were paid settle them now
+    await this.invoices.reapplyCreditNotes(tx, actor, invoiceIds);
+    await this.ledger.reverseEntries(tx, { ...entries, reason, createdById: actor.userId, date: startsOver ? undefined : jakartaDay() });
   }
 
   private async byKey(actor: InvoicingActor, idempotencyKey: string, hash: string): Promise<PaymentDetailDto | null> {

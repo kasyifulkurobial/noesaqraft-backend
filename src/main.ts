@@ -32,11 +32,11 @@ async function bootstrap() {
 
   app.use(cookieParser());
 
-  // Image bodies (company logo upload) arrive as a Buffer; size and file signature are checked in CompaniesService
-  app.useBodyParser('raw', { type: ['image/png', 'image/jpeg'], limit: '1mb' });
+  // Pictures arrive as a Buffer. The limit is above the 5 MB of UPLOAD_MAX_BYTES, so that a file just over it gets a clear answer.
+  app.useBodyParser('raw', { type: ['image/png', 'image/jpeg'], limit: '6mb' });
   // Attachments (email templates, documents) arrive as base64 JSON, larger than the default limit of 100 kB. The second line keeps
   // that default for every other route (registering one JSON parser stops Nest from adding its own).
-  app.useBodyParser('json', { limit: '8mb', type: (req: { url?: string }) => /^\/api\/v1\/(mail-templates|chatter\/attachments)/.test(req.url ?? '') });
+  app.useBodyParser('json', { limit: '8mb', type: (req: { url?: string }) => /^\/api\/v1\/(mail-templates|chatter\/attachments|sales\/headers-footers)/.test(req.url ?? '') });
   app.useBodyParser('json');
 
   // Strict CORS configuration with environment-based allowed origins

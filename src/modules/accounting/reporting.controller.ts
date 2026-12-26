@@ -10,9 +10,14 @@ import type { AccountingActor } from './accounts.service';
 import { ReportsService } from './reports.service';
 import { CashFlowService } from './cash-flow.service';
 import { ManagementReportsService } from './management-reports.service';
-import { QueryAgedBalancesDto, QueryPartnerLedgerDto, QueryPartnerLedgerExportDto } from '../invoicing/dto/invoicing.dto';
+import {
+  QueryAgedBalancesDto,
+  QueryAgedBalancesExportDto,
+  QueryPartnerLedgerDto,
+  QueryPartnerLedgerExportDto,
+} from '../invoicing/dto/invoicing.dto';
 import { QueryAsOfDto, QueryBalanceSheetExportDto, QueryLedgerDto, QueryRangeDto, QueryReportExportDto } from './dto/accounting.dto';
-import { QueryCashFlowDto, QueryInvoiceAnalysisDto } from './dto/analytic.dto';
+import { QueryCashFlowDto, QueryInvoiceAnalysisDto, QueryInvoiceAnalysisExportDto } from './dto/analytic.dto';
 
 function actor(user: AuthenticatedRequestUser): AccountingActor {
   if (!user?.activeCompanyId) throw new BadRequestException('No active company was found in your session.');
@@ -164,7 +169,35 @@ export class ReportingController {
   @Get('reports/aged-balances')
   @RequireAnyPermission(...REPORTS)
   agedBalances(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAgedBalancesDto) {
-    return this.invoicingReports.agedBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf);
+    return this.invoicingReports.agedBalances(actor(user), q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf, {
+      basedOn: q.basedOn,
+      interval: q.interval,
+      partnerIds: q.partnerIds,
+      search: q.search,
+    });
+  }
+
+  @Get('reports/aged-balances/export')
+  @RequireAnyPermission(...REPORTS)
+  async agedBalancesExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAgedBalancesExportDto, @Res() res: Response) {
+    const a = actor(user);
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const dto = await this.invoicingReports.agedBalances(a, q.side === 'VENDOR' ? 'VENDOR' : 'CUSTOMER', q.asOf, {
+      basedOn: q.basedOn,
+      interval: q.interval,
+      partnerIds: q.partnerIds,
+      search: q.search,
+    });
+    const out = await this.management.exportAgedBalances(a, format, dto, {
+      rounding: q.rounding,
+      unfoldAll: q.unfoldAll,
+      showAccount: q.showAccount,
+      hideZero: q.hideZero,
+      unfolded,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 
   @Get('reports/partner-ledger')
@@ -244,7 +277,32 @@ export class ReportingController {
   @Get('reports/tax')
   @RequireAnyPermission(...REPORTS)
   taxReport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.management.taxReport(actor(user), q.dateFrom, q.dateTo);
+    return this.management.taxReport(actor(user), q.dateFrom, q.dateTo, {
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+    });
+  }
+
+  @Get('reports/tax/export')
+  @RequireAnyPermission(...REPORTS)
+  async taxReportExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryReportExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const unfolded = (q.unfolded ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const out = await this.management.exportTaxReport(actor(user), format, {
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      grouping: q.grouping,
+      periodOrder: q.periodOrder,
+      rounding: q.rounding,
+      unfoldAll: q.unfoldAll,
+      hideZero: q.hideZero,
+      unfolded,
+      search: q.search,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 
   @Get('reports/invoice-analysis')
@@ -253,9 +311,43 @@ export class ReportingController {
     return this.management.invoiceAnalysis(actor(user), q);
   }
 
+  @Get('reports/invoice-analysis/export')
+  @RequireAnyPermission(...REPORTS)
+  async invoiceAnalysisExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryInvoiceAnalysisExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const out = await this.management.exportInvoiceAnalysis(actor(user), format, {
+      ...q,
+      measure: q.measure,
+      rounding: q.rounding,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
+  }
+
   @Get('reports/executive-summary')
   @RequireAnyPermission(...REPORTS)
   executiveSummary(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryRangeDto) {
-    return this.management.executiveSummary(actor(user), q.dateFrom, q.dateTo);
+    return this.management.executiveSummary(actor(user), q.dateFrom, q.dateTo, {
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+    });
+  }
+
+  @Get('reports/executive-summary/export')
+  @RequireAnyPermission(...REPORTS)
+  async executiveSummaryExport(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryReportExportDto, @Res() res: Response) {
+    const format = q.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const out = await this.management.exportExecutiveSummary(actor(user), format, {
+      dateFrom: q.dateFrom,
+      dateTo: q.dateTo,
+      compareFrom: q.compareFrom,
+      compareTo: q.compareTo,
+      showComparison: Boolean(q.compare || (q.compareFrom && q.compareTo)),
+      periodOrder: q.periodOrder,
+      rounding: q.rounding,
+      hideZero: q.hideZero,
+    });
+    res.set({ 'Content-Type': out.contentType, 'Content-Disposition': `attachment; filename="${out.filename}"` });
+    res.end(out.buffer);
   }
 }

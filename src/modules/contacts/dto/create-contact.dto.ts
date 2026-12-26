@@ -1,5 +1,6 @@
 import {
   IsString,
+  IsDateString,
   IsNotEmpty,
   IsOptional,
   IsEnum,
@@ -17,6 +18,7 @@ import {
   ArrayMaxSize,
   Matches,
 } from 'class-validator';
+import { AVALARA_EXEMPTIONS, PEPPOL_SCHEMES, TAX_1099_BOXES } from '@nusa-erp/core-manifest';
 import { Type } from 'class-transformer';
 import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 
@@ -105,7 +107,90 @@ export class CreateContactBankAccountDto {
   isPrimary?: boolean;
 }
 
-export class CreateContactDto {
+/** What a contact carries besides its address and tax identity; the same on create and update (null empties a field) */
+export class ContactProfileDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  jobPosition?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  industry?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  companyRegistry?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid salesperson' })
+  salespersonId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid payment term' })
+  customerPaymentTermId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  customerPaymentMethod?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid price list' })
+  priceListId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid delivery method' })
+  deliveryCarrierId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  avalaraPartnerCode?: string | null;
+
+  @IsOptional()
+  @IsIn(AVALARA_EXEMPTIONS.map((e) => e.value), { message: 'Unknown Avalara exemption' })
+  avalaraExemption?: string | null;
+
+  @IsOptional()
+  @IsIn(TAX_1099_BOXES.map((b) => b.value), { message: 'Unknown 1099 box' })
+  tax1099Box?: string | null;
+
+  @IsOptional()
+  @IsIn(PEPPOL_SCHEMES.map((s) => s.value), { message: 'Unknown Peppol scheme' })
+  peppolScheme?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  peppolId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  saleWarning?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  purchaseWarning?: string | null;
+
+  @IsOptional()
+  @IsIn(['AUTOMATIC', 'MANUAL'], { message: 'Reminders must be AUTOMATIC or MANUAL' })
+  followUpMode?: 'AUTOMATIC' | 'MANUAL';
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid follow-up responsible' })
+  followUpUserId?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid next reminder date' })
+  nextFollowUpDate?: string | null;
+}
+
+export class CreateContactDto extends ContactProfileDto {
   @IsString()
   @IsNotEmpty({ message: 'Contact name is required' })
   @MaxLength(200, { message: 'Contact name must be at most 200 characters' })

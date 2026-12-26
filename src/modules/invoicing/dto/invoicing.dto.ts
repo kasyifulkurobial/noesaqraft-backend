@@ -6,6 +6,8 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsEmail,
+  IsEnum,
   IsIn,
   IsInt,
   IsNumber,
@@ -21,7 +23,9 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { INCOTERMS, type AutoPostMode, type PaymentState } from '@nusa-erp/core-manifest';
+import { FinancialJournalType } from '@prisma/client';
+import { INCOTERMS, type AutoPostMode, type DocumentGraphGroup, type PaymentGraphGroup, type PaymentState } from '@nusa-erp/core-manifest';
+import { PAYMENT_JOURNAL_TYPES } from '../../../common/journal-settings';
 import { ToNumber } from '../../../common/to-number';
 
 const MONEY = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
@@ -82,10 +86,36 @@ export class InvoiceLineDto {
   @IsOptional()
   @IsObject({ message: 'Invalid analytic distribution' })
   analyticDistribution?: Record<string, number> | null;
+
+  /** The period the expense or the revenue is spread over (both or neither) */
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid deferral start date' })
+  deferredStartDate?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid deferral end date' })
+  deferredEndDate?: string | null;
+
+  /** Vendor expense lines: the share that is a business expense */
+  @IsOptional()
+  @ToNumber()
+  @IsNumber(MONEY, { message: 'Professional % must be a number (max. 2 decimals)' })
+  @Min(0, { message: 'Professional % must be between 0 and 100' })
+  @Max(100, { message: 'Professional % must be between 0 and 100' })
+  deductiblePercent?: number;
 }
 
-/** Fields of bills and vendor refunds; ignored on customer documents */
-export class VendorDocumentDto {
+/** What a side does not have is ignored there: see InvoicesService.otherInfo */
+export class DocumentOtherInfoDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  deliveryAddress?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid delivery date format' })
+  deliveryDate?: string | null;
+
   @IsOptional()
   @IsDateString({}, { message: 'Invalid accounting date format' })
   accountingDate?: string | null;
@@ -124,11 +154,29 @@ export class VendorDocumentDto {
   @IsOptional()
   @IsDateString({}, { message: 'Invalid auto-post end date format' })
   autoPostUntil?: string | null;
+
+  /** A bill that is a purchase receipt */
+  @IsOptional()
+  @IsBoolean({ message: 'isReceipt must be true or false' })
+  isReceipt?: boolean;
+
+  /** Ticked on a draft by someone who may review; ignored from anybody else */
+  @IsOptional()
+  @IsBoolean({ message: 'reviewed must be true or false' })
+  reviewed?: boolean;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid journal' })
+  journalId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid salesperson' })
+  salespersonId?: string | null;
 }
 
-export class CreateInvoiceDto extends VendorDocumentDto {
-  @IsIn(['CUSTOMER_INVOICE', 'VENDOR_BILL', 'VENDOR_CREDIT_NOTE'], { message: 'Invalid document type' })
-  documentType: 'CUSTOMER_INVOICE' | 'VENDOR_BILL' | 'VENDOR_CREDIT_NOTE';
+export class CreateInvoiceDto extends DocumentOtherInfoDto {
+  @IsIn(DOCUMENT_TYPES, { message: 'Invalid document type' })
+  documentType: (typeof DOCUMENT_TYPES)[number];
 
   @IsUUID('all', { message: 'A partner is required' })
   partnerId: string;
@@ -167,7 +215,7 @@ export class CreateInvoiceDto extends VendorDocumentDto {
   lines: InvoiceLineDto[];
 }
 
-export class UpdateInvoiceDto extends VendorDocumentDto {
+export class UpdateInvoiceDto extends DocumentOtherInfoDto {
   @ToNumber()
   @IsInt({ message: 'The document version is required' })
   version: number;
@@ -217,6 +265,8 @@ export class VersionDto {
   version: number;
 }
 
+const toIntOrUndef = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
+
 /** `asOf` of the aged balances / partner balances reports */
 export class QueryAgedBalancesDto {
   @IsOptional()
@@ -226,10 +276,59 @@ export class QueryAgedBalancesDto {
   @IsOptional()
   @IsDateString({ strict: true }, { message: 'asOf must be a valid ISO date (YYYY-MM-DD)' })
   asOf?: string;
+
+  @IsOptional()
+  @IsIn(['DUE_DATE', 'INVOICE_DATE'])
+  basedOn?: 'DUE_DATE' | 'INVOICE_DATE';
+
+  @IsOptional()
+  @Transform(toIntOrUndef)
+  @IsIn([15, 30, 60, 90])
+  interval?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  partnerIds?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
 }
 
 const toBool = ({ value }: { value: unknown }) =>
   value === undefined || value === '' ? undefined : value === true || value === 'true' ? true : value === false || value === 'false' ? false : value;
+
+export class QueryAgedBalancesExportDto extends QueryAgedBalancesDto {
+  @IsOptional()
+  @IsIn(['pdf', 'xlsx'])
+  format?: 'pdf' | 'xlsx';
+
+  @IsOptional()
+  @IsIn(['decimals', 'units', 'thousands', 'millions'])
+  rounding?: 'decimals' | 'units' | 'thousands' | 'millions';
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  unfoldAll?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  showAccount?: boolean;
+
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  hideZero?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  unfolded?: string;
+}
 
 export class QueryPartnerLedgerDto {
   @IsOptional()
@@ -317,6 +416,52 @@ export class CancelDto extends VersionDto {
   @MinLength(3, { message: 'The cancellation reason needs at least 3 characters' })
   @MaxLength(500)
   reason: string;
+}
+
+export class CreateCreditNoteDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500, { message: 'The reason is too long' })
+  reason?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid credit note date' })
+  date?: string;
+
+  @IsOptional()
+  @IsBoolean({ message: 'reinvoice must be true or false' })
+  reinvoice?: boolean;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid journal' })
+  journalId?: string;
+}
+
+export class SendInvoiceDto {
+  @IsEmail({}, { message: 'Recipient email is not a valid email address' })
+  @MaxLength(255)
+  recipientEmail: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  @Matches(/^[^\r\n]*$/, { message: 'Recipient name must be a single line' })
+  recipientName?: string;
+
+  @IsString()
+  @MinLength(1, { message: 'Subject is required' })
+  @MaxLength(255)
+  @Matches(/^[^\r\n]*$/, { message: 'Subject must be a single line' })
+  subject: string;
+
+  @IsString()
+  @MinLength(1, { message: 'Email body is required' })
+  @MaxLength(5000)
+  bodyText: string;
+
+  @IsOptional()
+  @IsBoolean()
+  attachPdf?: boolean;
 }
 
 export class CreateFromSalesOrderDto {
@@ -633,11 +778,11 @@ export class CreatePaymentJournalDto {
   @MaxLength(120)
   name: string;
 
-  @IsIn(['CASH', 'BANK', 'CREDIT', 'GENERAL'], { message: 'The journal type must be CASH, BANK, CREDIT or GENERAL' })
-  type: 'CASH' | 'BANK' | 'CREDIT' | 'GENERAL';
+  @IsEnum(FinancialJournalType, { message: 'Invalid journal type' })
+  type: FinancialJournalType;
 
-  /** Bank, cash and credit card journals get their own account; a miscellaneous journal has none */
-  @ValidateIf((o) => o.type !== 'GENERAL')
+  /** Bank, cash and credit card journals get their own account; the others have none */
+  @ValidateIf((o) => PAYMENT_JOURNAL_TYPES.includes(o.type))
   @Matches(/^[0-9]{3,10}$/, { message: 'Account code: 3–10 digits' })
   accountCode?: string;
 }
@@ -666,6 +811,11 @@ export class QueryInvoicesDto {
   @IsOptional()
   @IsIn(['true', 'false'])
   reviewed?: 'true' | 'false';
+
+  /** Vendor bills: receipts only, or bills only */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  receipt?: 'true' | 'false';
 
   @IsOptional()
   @IsIn(['true', 'false'])
@@ -708,6 +858,19 @@ export class QueryInvoicesDto {
   @IsOptional()
   @IsUUID('all')
   originInvoiceId?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  journalId?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  salespersonId?: string;
+
+  /** 'true': only documents with a planned activity */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  activity?: 'true' | 'false';
 
   @IsOptional()
   @IsString()
@@ -776,6 +939,11 @@ export class QueryPaymentsDto {
   @IsIn(['true', 'false'])
   unallocated?: 'true' | 'false';
 
+  /** 'true': only payments with a planned activity */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  activity?: 'true' | 'false';
+
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -793,6 +961,16 @@ export class QueryPaymentsDto {
   @Min(1)
   @Max(200)
   limit?: number;
+}
+
+export class QueryInvoiceGraphDto extends QueryInvoicesDto {
+  @IsIn(['month', 'partner', 'salesperson', 'status'], { message: 'Invalid grouping' })
+  groupBy: DocumentGraphGroup;
+}
+
+export class QueryPaymentGraphDto extends QueryPaymentsDto {
+  @IsIn(['month', 'partner', 'journal', 'method', 'status'], { message: 'Invalid grouping' })
+  groupBy: PaymentGraphGroup;
 }
 
 export class QueryBatchPaymentsDto {
@@ -824,13 +1002,13 @@ export class QueryBatchPaymentsDto {
   limit?: number;
 }
 
-export class QueryVendorsDto {
+export class QueryPartnersDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
   search?: string;
 
-  /** DUE: we owe them something; OVERDUE: part of it is late */
+  /** DUE: something is open; OVERDUE: part of it is late */
   @IsOptional()
   @IsIn(['DUE', 'OVERDUE'])
   balance?: 'DUE' | 'OVERDUE';

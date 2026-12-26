@@ -4,20 +4,28 @@ import PDFDocument = require('pdfkit');
 import {
   buildBalanceSheetTree,
   buildProfitLossTree,
+  computeBalanceSheetGrowth,
   formatBalanceSheetAmount,
   roundingUnitLabel,
   scaleBalanceSheetNumber,
+  type AgedPartnerBalanceDto,
   type BalanceSheetDto,
   type BalanceSheetPeriodOrder,
   type BalanceSheetRounding,
   type BalanceSheetTreeRow,
   type BalanceSheetVariant,
   type CashFlowReportDto,
+  type ExecutiveSummaryDto,
+  type ExecutiveSummaryRowDto,
+  type InvoiceAnalysisDto,
+  type InvoiceAnalysisMeasure,
   type LedgerLineDto,
   type PartnerLedgerDto,
   type ProfitLossDto,
   type ProfitLossTreeRow,
   type ProfitLossVariant,
+  type TaxReportDto,
+  type TaxReportGrouping,
   type TrialBalanceDto,
   type TrialBalanceRowDto,
 } from '@nusa-erp/core-manifest';
@@ -1344,3 +1352,530 @@ export const buildPartnerLedgerXlsx = (dto: PartnerLedgerDto, company: CompanyDo
   buildTabularReportXlsx(partnerLedgerSpec(dto, opts), company);
 export const buildPartnerLedgerPdf = (dto: PartnerLedgerDto, company: CompanyDocumentHeader, opts?: PartnerLedgerExportOptions) =>
   buildTabularReportPdf(partnerLedgerSpec(dto, opts), company);
+
+// 6. Aged Receivable & Aged Payable Adapter
+export interface AgedBalancesExportOptions {
+  rounding?: BalanceSheetRounding;
+  unfoldAll?: boolean;
+  showAccount?: boolean;
+  hideZero?: boolean;
+  unfolded?: string[];
+}
+
+function agedBalancesSpec(dto: AgedPartnerBalanceDto, opts: AgedBalancesExportOptions = {}): TabularReportSpec {
+  const isAr = dto.side === 'CUSTOMER';
+  const title = isAr ? 'Aged Receivable' : 'Aged Payable';
+  const labels = dto.bucketLabels ?? ['At Date', '1-30', '31-60', '61-90', '91-120', 'Older'];
+  const unfoldedSet = new Set(opts.unfolded ?? []);
+  const unfoldAll = Boolean(opts.unfoldAll);
+  const showAcc = Boolean(opts.showAccount);
+
+  const columns: TabularColumnSpec[] = [
+    { header: title, xlsxWidth: 34 },
+    { header: 'Invoice Date', xlsxWidth: 13, pdfWidth: 58 },
+    ...(showAcc ? [{ header: 'Account', xlsxWidth: 20, pdfWidth: 74 }] : []),
+    ...labels.map((lbl) => ({ header: lbl, align: 'right' as const, xlsxWidth: 15, pdfWidth: showAcc ? 66 : 74 })),
+    { header: 'Total', align: 'right', xlsxWidth: 17, pdfWidth: 78 },
+  ];
+
+  const rows: TabularRowSpec[] = [];
+  const totals = [0, 0, 0, 0, 0, 0];
+  let grandTotal = 0;
+
+  for (const r of dto.rows) {
+    const pVals = [
+      Number(r.period0 ?? r.current ?? 0),
+      Number(r.period1 ?? r.days1To30 ?? 0),
+      Number(r.period2 ?? r.days31To60 ?? 0),
+      Number(r.period3 ?? r.days61To90 ?? 0),
+      Number(r.period4 ?? r.daysOver90 ?? 0),
+      Number(r.period5 ?? 0),
+    ];
+    const rowTot = Number(r.amountDue);
+    if (opts.hideZero && Math.abs(rowTot) < 0.005 && pVals.every((v) => Math.abs(v) < 0.005)) continue;
+
+    pVals.forEach((v, idx) => {
+      totals[idx] = (totals[idx] ?? 0) + v;
+    });
+    grandTotal += rowTot;
+
+    const isOpen = (unfoldAll || unfoldedSet.has(r.partnerId)) && (r.lines?.length ?? 0) > 0;
+    rows.push({
+      kind: 'group',
+      level: 0,
+      cells: [
+        { kind: 'text', text: r.partnerName },
+        { kind: 'text', text: '' },
+        ...(showAcc ? [{ kind: 'text' as const, text: '' }] : []),
+        ...pVals.map((v) => ({ kind: 'money' as const, amount: v })),
+        { kind: 'money', amount: rowTot },
+      ],
+    });
+
+    if (isOpen && r.lines) {
+      for (const l of r.lines) {
+        const lVals = [Number(l.period0), Number(l.period1), Number(l.period2), Number(l.period3), Number(l.period4), Number(l.period5)];
+        rows.push({
+          kind: 'item',
+          level: 1,
+          cells: [
+            { kind: 'text', text: l.reference && l.reference !== l.documentNumber ? `${l.documentNumber} · ${l.reference}` : l.documentNumber },
+            { kind: 'text', text: fmtDate(l.invoiceDate) },
+            ...(showAcc ? [{ kind: 'text' as const, text: `${l.accountCode} ${l.accountName}` }] : []),
+            ...lVals.map((v) => ({ kind: 'money' as const, amount: v, blankZero: true })),
+            { kind: 'money', amount: null },
+          ],
+        });
+      }
+    }
+  }
+
+  rows.push({
+    kind: 'major_total',
+    level: 0,
+    cells: [
+      { kind: 'text', text: `Total ${title}` },
+      { kind: 'text', text: '' },
+      ...(showAcc ? [{ kind: 'text' as const, text: '' }] : []),
+      ...totals.map((v) => ({ kind: 'money' as const, amount: v })),
+      { kind: 'money', amount: grandTotal },
+    ],
+  });
+
+  const basisLabel = dto.basedOn === 'INVOICE_DATE' ? 'Based on Invoice Date' : 'Based on Due Date';
+  return {
+    sheetName: title,
+    title,
+    periodMeta: `As of ${fmtDate(dto.asOf)} · ${basisLabel}`,
+    journalLabel: `${dto.intervalDays ?? 30}-Day Intervals`,
+    currencySymbol: dto.currencySymbol,
+    rounding: opts.rounding,
+    unpostedEntriesCount: dto.unpostedEntriesCount,
+    columns,
+    rows,
+  };
+}
+
+export const buildAgedBalancesXlsx = (dto: AgedPartnerBalanceDto, company: CompanyDocumentHeader, opts?: AgedBalancesExportOptions) =>
+  buildTabularReportXlsx(agedBalancesSpec(dto, opts), company);
+export const buildAgedBalancesPdf = (dto: AgedPartnerBalanceDto, company: CompanyDocumentHeader, opts?: AgedBalancesExportOptions) =>
+  buildTabularReportPdf(agedBalancesSpec(dto, opts), company);
+
+// 7. Tax Report Adapter (Generic, Tax -> Account, Account -> Tax)
+export interface TaxReportExportOptions {
+  grouping?: TaxReportGrouping;
+  periodOrder?: BalanceSheetPeriodOrder;
+  rounding?: BalanceSheetRounding;
+  unfoldAll?: boolean;
+  hideZero?: boolean;
+  unfolded?: string[];
+  search?: string;
+}
+
+function taxReportSpec(dto: TaxReportDto, opts: TaxReportExportOptions = {}): TabularReportSpec {
+  const grouping = opts.grouping ?? 'generic';
+  const order = opts.periodOrder ?? 'descending';
+  const hasComp = Boolean(dto.compareFrom && dto.compareTo);
+  const unfoldAll = Boolean(opts.unfoldAll);
+  const unfoldedSet = new Set(opts.unfolded ?? []);
+  const term = (opts.search ?? '').trim().toLowerCase();
+
+  const mainLabel = `${fmtDate(dto.dateFrom)} – ${fmtDate(dto.dateTo)}`;
+  const cmpLabel = hasComp && dto.compareFrom && dto.compareTo ? `${fmtDate(dto.compareFrom)} – ${fmtDate(dto.compareTo)}` : '';
+  const periods = [
+    { key: 'cur' as const, date: dto.dateFrom, label: mainLabel },
+    ...(hasComp && dto.compareFrom ? [{ key: 'cmp' as const, date: dto.compareFrom, label: cmpLabel }] : []),
+  ];
+  if (periods.length > 1) {
+    periods.sort((a, b) => (order === 'ascending' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
+  }
+
+  const columns: TabularColumnSpec[] = [{ header: 'Tax / Account', xlsxWidth: 44 }];
+  for (const p of periods) {
+    columns.push(
+      { header: p.label, subHeader: 'Net (DPP)', align: 'right', xlsxWidth: 18, pdfWidth: hasComp ? 82 : 112 },
+      { header: p.label, subHeader: 'Tax', align: 'right', xlsxWidth: 18, pdfWidth: hasComp ? 82 : 112 },
+    );
+  }
+  if (hasComp) {
+    columns.push({ header: '%', subHeader: 'Tax Growth', align: 'right', xlsxWidth: 12, pdfWidth: 54 });
+  }
+
+  const makeCells = (label: string, curBase: number | null, curTax: number | null, cmpBase: number | null, cmpTax: number | null): TabularCellValue[] => {
+    const out: TabularCellValue[] = [{ kind: 'text', text: label }];
+    for (const p of periods) {
+      if (p.key === 'cur') {
+        out.push({ kind: 'money', amount: curBase }, { kind: 'money', amount: curTax });
+      } else {
+        out.push({ kind: 'money', amount: cmpBase }, { kind: 'money', amount: cmpTax });
+      }
+    }
+    if (hasComp) {
+      const g = curTax !== null && cmpTax !== null ? computeBalanceSheetGrowth(curTax, cmpTax, true) : null;
+      out.push({
+        kind: 'text',
+        text: g?.text ?? '',
+        tone: g?.tone === 'positive' ? 'positive' : g?.tone === 'negative' ? 'negative' : 'muted',
+      });
+    }
+    return out;
+  };
+
+  const rows: TabularRowSpec[] = [];
+  for (const sec of dto.sections) {
+    const sBase = Number(sec.totalBase);
+    const sTax = Number(sec.totalTax);
+    const sCmpBase = hasComp ? Number(sec.compareTotalBase ?? 0) : null;
+    const sCmpTax = hasComp ? Number(sec.compareTotalTax ?? 0) : null;
+    if (opts.hideZero && sec.rows.length === 0 && Math.abs(sTax) < 0.005 && Math.abs(sCmpTax ?? 0) < 0.005) continue;
+
+    rows.push({
+      kind: 'subbanner',
+      level: 0,
+      cells: makeCells(sec.label, sBase, sTax, sCmpBase, sCmpTax),
+    });
+
+    if (grouping === 'account_tax') {
+      const byAcc = new Map<
+        string,
+        {
+          code: string;
+          name: string;
+          base: number;
+          tax: number;
+          cmpBase: number;
+          cmpTax: number;
+          taxes: Array<{ label: string; base: number; tax: number; cmpBase: number; cmpTax: number }>;
+        }
+      >();
+      for (const r of sec.rows) {
+        const accs = r.accounts?.length
+          ? r.accounts
+          : [{ accountId: null, code: '', name: 'Unassigned Account', base: r.base, tax: r.tax, compareBase: r.compareBase ?? null, compareTax: r.compareTax ?? null }];
+        for (const a of accs) {
+          const k = `${a.code}|${a.name}`;
+          const cur = byAcc.get(k) ?? { code: a.code, name: a.name, base: 0, tax: 0, cmpBase: 0, cmpTax: 0, taxes: [] };
+          cur.base += Number(a.base);
+          cur.tax += Number(a.tax);
+          cur.cmpBase += Number(a.compareBase ?? 0);
+          cur.cmpTax += Number(a.compareTax ?? 0);
+          cur.taxes.push({
+            label: r.label,
+            base: Number(a.base),
+            tax: Number(a.tax),
+            cmpBase: Number(a.compareBase ?? 0),
+            cmpTax: Number(a.compareTax ?? 0),
+          });
+          byAcc.set(k, cur);
+        }
+      }
+      for (const [accKey, acc] of byAcc) {
+        const accTitle = [acc.code, acc.name].filter(Boolean).join(' ');
+        if (term && !accTitle.toLowerCase().includes(term) && !acc.taxes.some((t) => t.label.toLowerCase().includes(term))) continue;
+        const rowId = `${sec.key}:acc:${accKey}`;
+        const isOpen = unfoldAll || Boolean(term) || unfoldedSet.has(rowId);
+        rows.push({
+          kind: 'group',
+          level: 1,
+          cells: makeCells(accTitle, acc.base, acc.tax, hasComp ? acc.cmpBase : null, hasComp ? acc.cmpTax : null),
+        });
+        if (isOpen) {
+          for (const t of acc.taxes) {
+            rows.push({
+              kind: 'item',
+              level: 2,
+              cells: makeCells(t.label, t.base, t.tax, hasComp ? t.cmpBase : null, hasComp ? t.cmpTax : null),
+            });
+          }
+        }
+      }
+    } else {
+      for (const r of sec.rows) {
+        const rBase = Number(r.base);
+        const rTax = Number(r.tax);
+        const rCmpBase = hasComp ? Number(r.compareBase ?? 0) : null;
+        const rCmpTax = hasComp ? Number(r.compareTax ?? 0) : null;
+        if (opts.hideZero && Math.abs(rBase) < 0.005 && Math.abs(rTax) < 0.005 && Math.abs(rCmpTax ?? 0) < 0.005) continue;
+        const accMatches = (r.accounts ?? []).filter((a) => !term || `${a.code} ${a.name}`.toLowerCase().includes(term));
+        if (term && !r.label.toLowerCase().includes(term) && accMatches.length === 0) continue;
+
+        const rowId = `${sec.key}:${r.key}`;
+        const canExpand = grouping === 'tax_account' && (r.accounts?.length ?? 0) > 0;
+        const isOpen = canExpand && (unfoldAll || Boolean(term) || unfoldedSet.has(rowId));
+        rows.push({
+          kind: canExpand ? 'group' : 'item',
+          level: 1,
+          cells: makeCells(r.label, rBase, rTax, rCmpBase, rCmpTax),
+        });
+        if (isOpen && r.accounts) {
+          for (const a of term && !r.label.toLowerCase().includes(term) ? accMatches : r.accounts) {
+            rows.push({
+              kind: 'item',
+              level: 2,
+              cells: makeCells(
+                [a.code, a.name].filter(Boolean).join(' '),
+                Number(a.base),
+                Number(a.tax),
+                hasComp ? Number(a.compareBase ?? 0) : null,
+                hasComp ? Number(a.compareTax ?? 0) : null,
+              ),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  rows.push({
+    kind: 'major_total',
+    level: 0,
+    cells: makeCells(
+      'Net VAT Payable / (Creditable)',
+      null,
+      Number(dto.netVat),
+      null,
+      hasComp ? Number(dto.compareNetVat ?? 0) : null,
+    ),
+  });
+
+  if (dto.netWithholding !== undefined && (Math.abs(Number(dto.netWithholding)) >= 0.005 || Math.abs(Number(dto.compareNetWithholding ?? 0)) >= 0.005)) {
+    rows.push({
+      kind: 'total',
+      level: 0,
+      cells: makeCells(
+        'Net PPh Withholding (Outbound − Inbound)',
+        null,
+        Number(dto.netWithholding),
+        null,
+        hasComp ? Number(dto.compareNetWithholding ?? 0) : null,
+      ),
+    });
+  }
+
+  const titleMap: Record<TaxReportGrouping, string> = {
+    generic: 'Tax Report',
+    tax_account: 'Tax Report (Tax -> Account)',
+    account_tax: 'Tax Report (Account -> Tax)',
+  };
+
+  return {
+    sheetName: 'Tax Report',
+    title: titleMap[grouping],
+    periodMeta: mainLabel,
+    journalLabel: 'Sales & Purchase Taxes',
+    currencySymbol: dto.currencySymbol,
+    rounding: opts.rounding,
+    unpostedEntriesCount: dto.unpostedEntriesCount,
+    columns,
+    rows,
+  };
+}
+
+export const buildTaxReportXlsx = (dto: TaxReportDto, company: CompanyDocumentHeader, opts?: TaxReportExportOptions) =>
+  buildTabularReportXlsx(taxReportSpec(dto, opts), company);
+export const buildTaxReportPdf = (dto: TaxReportDto, company: CompanyDocumentHeader, opts?: TaxReportExportOptions) =>
+  buildTabularReportPdf(taxReportSpec(dto, opts), company);
+
+// 8. Invoices Analysis Pivot Adapter
+export interface InvoiceAnalysisExportOptions {
+  measure?: InvoiceAnalysisMeasure;
+  rounding?: BalanceSheetRounding;
+}
+
+const ANALYSIS_MEASURE_TITLES: Record<InvoiceAnalysisMeasure, string> = {
+  untaxed: 'Untaxed Amount',
+  total: 'Total',
+  quantity: 'Product Quantity',
+  averagePrice: 'Average Price',
+  margin: 'Margin',
+  inventoryValue: 'Inventory Value',
+  count: 'Document Count',
+};
+
+function invoiceAnalysisSpec(dto: InvoiceAnalysisDto, opts: InvoiceAnalysisExportOptions = {}): TabularReportSpec {
+  const measure = opts.measure ?? 'untaxed';
+  const isMoney = measure !== 'quantity' && measure !== 'count';
+  const rounding: BalanceSheetRounding = isMoney ? (opts.rounding ?? 'decimals') : 'decimals';
+  const months = [...new Set(dto.rows.map((r) => r.month))].sort();
+  const monthLabel = (m: string) =>
+    new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+  const pickVal = (r: InvoiceAnalysisDto['rows'][number]): number => Number(r[measure] ?? 0);
+
+  const byGroup = new Map<string, { label: string; byMonth: Map<string, { val: number; qty: number; untaxed: number }> }>();
+  for (const r of dto.rows) {
+    const g = byGroup.get(r.key) ?? { label: r.label, byMonth: new Map() };
+    g.byMonth.set(r.month, { val: pickVal(r), qty: r.quantity, untaxed: r.untaxed });
+    byGroup.set(r.key, g);
+  }
+
+  const groupAgg = (g: { byMonth: Map<string, { val: number; qty: number; untaxed: number }> }) => {
+    if (measure === 'averagePrice') {
+      const totUntaxed = [...g.byMonth.values()].reduce((s, x) => s + x.untaxed, 0);
+      const totQty = [...g.byMonth.values()].reduce((s, x) => s + x.qty, 0);
+      return Math.abs(totQty) > 1e-6 ? totUntaxed / totQty : 0;
+    }
+    return [...g.byMonth.values()].reduce((s, x) => s + x.val, 0);
+  };
+
+  const sortedGroups = [...byGroup.entries()].sort((a, b) => groupAgg(b[1]) - groupAgg(a[1]));
+  const columns: TabularColumnSpec[] = [
+    { header: dto.groupBy.charAt(0) + dto.groupBy.slice(1).toLowerCase(), xlsxWidth: 34 },
+    ...months.map((m) => ({ header: monthLabel(m), subHeader: ANALYSIS_MEASURE_TITLES[measure], align: 'right' as const, xlsxWidth: 16, pdfWidth: 74 })),
+    { header: 'Total', subHeader: ANALYSIS_MEASURE_TITLES[measure], align: 'right', xlsxWidth: 18, pdfWidth: 84 },
+  ];
+
+  const fmtCell = (val: number): TabularCellValue =>
+    measure === 'count'
+      ? { kind: 'text', text: String(Math.round(val)) }
+      : { kind: 'money', amount: val };
+
+  const rows: TabularRowSpec[] = sortedGroups.map(([, g]) => ({
+    kind: 'item',
+    level: 0,
+    cells: [
+      { kind: 'text', text: g.label },
+      ...months.map((m) => fmtCell(g.byMonth.get(m)?.val ?? 0)),
+      fmtCell(groupAgg(g)),
+    ],
+  }));
+
+  const colAgg = (m: string) => {
+    if (measure === 'averagePrice') {
+      let u = 0;
+      let q = 0;
+      for (const [, g] of sortedGroups) {
+        const cell = g.byMonth.get(m);
+        if (cell) {
+          u += cell.untaxed;
+          q += cell.qty;
+        }
+      }
+      return Math.abs(q) > 1e-6 ? u / q : 0;
+    }
+    return sortedGroups.reduce((s, [, g]) => s + (g.byMonth.get(m)?.val ?? 0), 0);
+  };
+  const grand =
+    measure === 'averagePrice'
+      ? (() => {
+          const u = dto.rows.reduce((s, r) => s + r.untaxed, 0);
+          const q = dto.rows.reduce((s, r) => s + r.quantity, 0);
+          return Math.abs(q) > 1e-6 ? u / q : 0;
+        })()
+      : sortedGroups.reduce((s, [, g]) => s + groupAgg(g), 0);
+
+  rows.push({
+    kind: 'major_total',
+    level: 0,
+    cells: [{ kind: 'text', text: 'Total' }, ...months.map((m) => fmtCell(colAgg(m))), fmtCell(grand)],
+  });
+
+  const title = dto.side === 'VENDOR' ? 'Bills Analysis' : 'Invoices Analysis';
+  return {
+    sheetName: title,
+    title: `${title} — ${ANALYSIS_MEASURE_TITLES[measure]}`,
+    periodMeta: `${fmtDate(dto.dateFrom)} – ${fmtDate(dto.dateTo)}`,
+    journalLabel: dto.side === 'VENDOR' ? 'Vendors' : 'Customers',
+    currencySymbol: dto.currencySymbol,
+    rounding,
+    columns,
+    rows,
+  };
+}
+
+export const buildInvoiceAnalysisXlsx = (dto: InvoiceAnalysisDto, company: CompanyDocumentHeader, opts?: InvoiceAnalysisExportOptions) =>
+  buildTabularReportXlsx(invoiceAnalysisSpec(dto, opts), company);
+export const buildInvoiceAnalysisPdf = (dto: InvoiceAnalysisDto, company: CompanyDocumentHeader, opts?: InvoiceAnalysisExportOptions) =>
+  buildTabularReportPdf(invoiceAnalysisSpec(dto, opts), company);
+
+// 9. Executive Summary Adapter
+export interface ExecutiveSummaryExportOptions {
+  showComparison?: boolean;
+  periodOrder?: BalanceSheetPeriodOrder;
+  rounding?: BalanceSheetRounding;
+  hideZero?: boolean;
+}
+
+function formatExecCell(val: string | null, unit: ExecutiveSummaryRowDto['unit'], sym: string, rounding: BalanceSheetRounding): TabularCellValue {
+  if (val === null || val === undefined) return { kind: 'text', text: 'n/a', tone: 'muted' };
+  const n = Number(val);
+  if (unit === 'money') {
+    const formatted = `${sym} ${formatBalanceSheetAmount(n, rounding)}`;
+    return { kind: 'text', text: formatted, tone: n < -0.004 ? 'negative' : Math.abs(n) < 0.005 ? 'muted' : 'default' };
+  }
+  if (unit === 'percent') {
+    return { kind: 'text', text: `${n.toFixed(1)}%`, tone: n < -0.04 ? 'negative' : 'default' };
+  }
+  return { kind: 'text', text: n.toFixed(1), tone: n < -0.04 ? 'negative' : 'default' };
+}
+
+function executiveSummarySpec(dto: ExecutiveSummaryDto, opts: ExecutiveSummaryExportOptions = {}): TabularReportSpec {
+  const showComp = Boolean(opts.showComparison);
+  const order = opts.periodOrder ?? 'descending';
+  const rounding = opts.rounding ?? 'decimals';
+  const sym = dto.currencySymbol ?? 'Rp';
+  const mainLabel = `${fmtDate(dto.dateFrom)} – ${fmtDate(dto.dateTo)}`;
+  const cmpLabel = `${fmtDate(dto.compareFrom)} – ${fmtDate(dto.compareTo)}`;
+
+  const periods = [
+    { key: 'cur' as const, date: dto.dateFrom, label: mainLabel },
+    ...(showComp ? [{ key: 'cmp' as const, date: dto.compareFrom, label: cmpLabel }] : []),
+  ];
+  if (periods.length > 1) {
+    periods.sort((a, b) => (order === 'ascending' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
+  }
+
+  const columns: TabularColumnSpec[] = [
+    { header: 'KPI / Figure', xlsxWidth: 50 },
+    ...periods.map((p) => ({ header: p.label, subHeader: 'Balance', align: 'right' as const, xlsxWidth: 22, pdfWidth: showComp ? 108 : 132 })),
+    ...(showComp ? [{ header: '%', subHeader: 'Change', align: 'right' as const, xlsxWidth: 12, pdfWidth: 54 }] : []),
+  ];
+
+  const rows: TabularRowSpec[] = [];
+  for (const sec of dto.sections) {
+    const secRows: TabularRowSpec[] = [];
+    for (const r of sec.rows) {
+      const curN = r.value !== null ? Number(r.value) : null;
+      const cmpN = r.previous !== null ? Number(r.previous) : null;
+      if (opts.hideZero && (curN === null || Math.abs(curN) < 0.005) && (!showComp || cmpN === null || Math.abs(cmpN) < 0.005)) {
+        continue;
+      }
+      const cells: TabularCellValue[] = [{ kind: 'text', text: r.label }];
+      for (const p of periods) {
+        cells.push(formatExecCell(p.key === 'cur' ? r.value : r.previous, r.unit, sym, rounding));
+      }
+      if (showComp) {
+        const g =
+          curN !== null && cmpN !== null
+            ? computeBalanceSheetGrowth(curN, cmpN, r.greenOnPositive ?? true)
+            : { text: 'n/a', tone: 'muted' as const };
+        cells.push({
+          kind: 'text',
+          text: g.text,
+          tone: g.tone === 'positive' ? 'positive' : g.tone === 'negative' ? 'negative' : 'muted',
+        });
+      }
+      secRows.push({ kind: 'item', level: 1, cells });
+    }
+    if (!secRows.length) continue;
+    rows.push({ kind: 'banner', level: 0, cells: [{ kind: 'text', text: sec.label }] });
+    rows.push(...secRows);
+  }
+
+  return {
+    sheetName: 'Executive Summary',
+    title: 'Executive Summary',
+    periodMeta: mainLabel,
+    journalLabel: 'All Posted Entries',
+    currencySymbol: sym,
+    rounding,
+    unpostedEntriesCount: dto.unpostedEntriesCount,
+    columns,
+    rows,
+  };
+}
+
+export const buildExecutiveSummaryXlsx = (dto: ExecutiveSummaryDto, company: CompanyDocumentHeader, opts?: ExecutiveSummaryExportOptions) =>
+  buildTabularReportXlsx(executiveSummarySpec(dto, opts), company);
+export const buildExecutiveSummaryPdf = (dto: ExecutiveSummaryDto, company: CompanyDocumentHeader, opts?: ExecutiveSummaryExportOptions) =>
+  buildTabularReportPdf(executiveSummarySpec(dto, opts), company);

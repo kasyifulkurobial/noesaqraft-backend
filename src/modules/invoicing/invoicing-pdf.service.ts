@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { MailService } from '../../common/mail/mail.service';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { PdfService, taxRowsFor } from '../../common/pdf/pdf.service';
 import { InvoicesService, InvoicingActor } from './invoices.service';
@@ -7,6 +8,7 @@ import { BatchPaymentsService } from './batch-payments.service';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
 import { computePaymentSchedule, describeTaxId, type PaymentTermDelayType } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
+import { SendInvoiceDto } from './dto/invoicing.dto';
 import { formatIdr } from './invoicing.constants';
 import { TaxesService } from '../../core/taxes/taxes.service';
 
@@ -32,7 +34,38 @@ export class InvoicingPdfService {
     private readonly batches: BatchPaymentsService,
     private readonly companyProfile: CompanyProfileService,
     private readonly taxes: TaxesService,
+    private readonly mail: MailService,
   ) {}
+
+  /** Mail a posted document with its PDF; the history of the document shows who sent it to whom */
+  async sendInvoice(actor: InvoicingActor, id: string, dto: SendInvoiceDto): Promise<{ sentAt: string }> {
+    const inv = await this.invoices.get(actor, id);
+    if (inv.status !== 'POSTED' || !inv.documentType.startsWith('CUSTOMER')) throw new BadRequestException('Only a posted invoice or credit note can be sent to the customer');
+    const attachment = dto.attachPdf === false ? null : await this.invoicePdf(actor, id);
+    const recipientName = dto.recipientName || inv.partnerName;
+    const result = await this.mail.sendDocumentEmail(actor, {
+      recipientEmail: dto.recipientEmail,
+      recipientName,
+      subject: dto.subject,
+      bodyText: dto.bodyText,
+      documentType: 'INVOICE',
+      documentId: id,
+      documentNumber: inv.documentNumber!,
+      attachment,
+    });
+    await this.prisma.chatterMessage.create({
+      data: {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        documentType: 'INVOICE',
+        documentId: id,
+        messageType: 'MESSAGE',
+        body: `Sent by email to ${recipientName} <${dto.recipientEmail}>\nSubject: ${dto.subject}${attachment ? `\nAttachment: ${attachment.filename}` : ''}`,
+        authorId: actor.userId,
+      },
+    });
+    return { sentAt: result.sentAt };
+  }
 
   async invoicePdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {
     const inv = await this.invoices.get(actor, id);
@@ -41,7 +74,7 @@ export class InvoicingPdfService {
     const number = inv.documentNumber ?? 'DRAF';
     const buffer = await this.pdf.generateCommercialDocumentPdf({
       documentType: inv.documentType,
-      documentTitle: inv.isDownPayment && inv.documentType === 'CUSTOMER_INVOICE' ? 'FAKTUR UANG MUKA' : TITLES[inv.documentType],
+      documentTitle: inv.isDownPayment && inv.documentType === 'CUSTOMER_INVOICE' ? 'FAKTUR UANG MUKA' : inv.isReceipt ? 'KUITANSI PEMBELIAN' : TITLES[inv.documentType],
       documentNumber: inv.status === 'DRAFT' ? `${number} (BELUM DIPOSTING)` : inv.status === 'CANCELLED' ? `${number} (DIBATALKAN)` : number,
       date: idDate(inv.invoiceDate),
       validOrArrivalDateLabel: 'Jatuh Tempo',
@@ -79,7 +112,7 @@ export class InvoicingPdfService {
               { label: 'SISA TAGIHAN:', amount: Number(inv.amountDue), bold: true },
             ]
           : [],
-      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.paymentReference ? `Referensi pembayaran: ${inv.paymentReference}` : null, inv.notes, ...(await this.termNotes(actor, inv)), ...(await this.legalNotes(actor, inv.lines)), ...(isCustomer ? await this.positionNotes(actor, inv.partnerId) : [])].filter(Boolean).join('\n') || null,
+      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.paymentReference ? `Referensi pembayaran: ${inv.paymentReference}` : null, inv.deliveryAddress ? `Alamat pengiriman: ${inv.deliveryAddress}` : null, inv.deliveryDate ? `Tanggal pengiriman: ${idDate(inv.deliveryDate)}` : null, inv.incoterm ? `Incoterm: ${[inv.incoterm, inv.incotermLocation].filter(Boolean).join(' ')}` : null, inv.notes, ...(await this.termNotes(actor, inv)), ...(await this.legalNotes(actor, inv.lines)), ...(isCustomer ? await this.positionNotes(actor, inv) : [])].filter(Boolean).join('\n') || null,
       footerNote: NOT_TAX_DOCUMENT,
     });
     return { buffer, filename: `${number.replace(/\//g, '-')}.pdf` };
@@ -113,10 +146,12 @@ export class InvoicingPdfService {
     return [...new Set(codes.map((c) => c.legalNotes!))];
   }
 
-  /** Foreign tax ID and legal note of the customer's fiscal position */
+  /** Foreign tax ID and legal note of the fiscal position of the document, or else of the customer */
   // shortcut: read from the current position like the tax legal notes, snapshot on posting if a reprint must never change
-  private async positionNotes(actor: InvoicingActor, partnerId: string): Promise<string[]> {
-    const { position } = await this.taxes.fiscalMapper(actor.tenantId, actor.companyId, partnerId);
+  private async positionNotes(actor: InvoicingActor, inv: { partnerId: string; fiscalPositionId: string | null }): Promise<string[]> {
+    const position = inv.fiscalPositionId
+      ? await this.prisma.fiscalPosition.findFirst({ where: { id: inv.fiscalPositionId, companyId: actor.companyId } })
+      : (await this.taxes.fiscalMapper(actor.tenantId, actor.companyId, inv.partnerId)).position;
     return [position?.foreignVat ? `ID Pajak: ${position.foreignVat}` : null, position?.note ?? null].filter((n): n is string => Boolean(n));
   }
 

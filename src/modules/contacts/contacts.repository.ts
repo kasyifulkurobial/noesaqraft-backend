@@ -1,8 +1,9 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import type { TaxIdentity } from '@nusa-erp/core-manifest';
 import { Prisma } from '@prisma/client';
+import { documentDateOf } from '../../common/document-date';
 import { PrismaService } from '../../core/prisma/prisma.service';
-import { CreateContactBankAccountDto, CreateContactDto } from './dto/create-contact.dto';
+import { ContactProfileDto, CreateContactBankAccountDto, CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
 
 export interface FindContactsOptions {
@@ -12,6 +13,32 @@ export interface FindContactsOptions {
   take: number;
   where: Prisma.ContactWhereInput;
   orderBy: Prisma.ContactOrderByWithRelationInput;
+}
+
+/** Columns of the shared profile fields; what the request leaves out stays undefined, an empty text or null empties the column */
+function profileColumns(dto: ContactProfileDto) {
+  const text = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() || null);
+  const ref = (v: string | null | undefined) => (v === undefined ? undefined : v || null);
+  return {
+    jobPosition: text(dto.jobPosition),
+    industry: text(dto.industry),
+    companyRegistry: text(dto.companyRegistry),
+    salespersonId: ref(dto.salespersonId),
+    customerPaymentTermId: ref(dto.customerPaymentTermId),
+    customerPaymentMethod: text(dto.customerPaymentMethod),
+    priceListId: ref(dto.priceListId),
+    deliveryCarrierId: ref(dto.deliveryCarrierId),
+    avalaraPartnerCode: text(dto.avalaraPartnerCode),
+    avalaraExemption: ref(dto.avalaraExemption),
+    tax1099Box: ref(dto.tax1099Box),
+    peppolScheme: ref(dto.peppolScheme),
+    peppolId: text(dto.peppolId),
+    saleWarning: text(dto.saleWarning),
+    purchaseWarning: text(dto.purchaseWarning),
+    followUpMode: dto.followUpMode,
+    followUpUserId: ref(dto.followUpUserId),
+    nextFollowUpDate: dto.nextFollowUpDate ? documentDateOf(dto.nextFollowUpDate.slice(0, 10), 'next reminder date') : dto.nextFollowUpDate === undefined ? undefined : null,
+  };
 }
 
 function normalizeBankAccounts(items: CreateContactBankAccountDto[]) {
@@ -65,6 +92,7 @@ export class ContactsRepository {
           select: { city: true, province: true, street: true },
         },
         tags: { select: { tag: { select: { id: true, name: true, colorHex: true } } } },
+        image: { select: { updatedAt: true } },
       },
     });
   }
@@ -84,6 +112,13 @@ export class ContactsRepository {
           orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
         },
         vendorPaymentTerm: { select: { name: true } },
+        customerPaymentTerm: { select: { name: true } },
+        priceList: { select: { name: true } },
+        deliveryCarrier: { select: { name: true } },
+        fiscalPosition: { select: { name: true } },
+        salesperson: { select: { fullName: true } },
+        followUpUser: { select: { fullName: true } },
+        image: { select: { updatedAt: true } },
         parentContact: {
           select: { id: true, name: true, type: true, email: true, phone: true },
         },
@@ -97,8 +132,11 @@ export class ContactsRepository {
             email: true,
             phone: true,
             mobile: true,
+            jobPosition: true,
             isActive: true,
+            image: { select: { updatedAt: true } },
           },
+          orderBy: { name: 'asc' },
         },
       },
     });
@@ -154,6 +192,7 @@ export class ContactsRepository {
           vendorPaymentMethod: dto.vendorPaymentMethod?.trim() || null,
           // A credit limit belongs to a customer
           creditLimit: new Prisma.Decimal(dto.isCustomer ? (dto.creditLimit ?? 0) : 0),
+          ...profileColumns(dto),
           ...tax,
           isActive: true,
           createdById: userId,
@@ -239,8 +278,9 @@ export class ContactsRepository {
       if (guard) {
         await guard(tx);
       }
-      const updateData: Prisma.ContactUpdateInput = {
+      const updateData: Prisma.ContactUncheckedUpdateInput = {
         updatedById: userId,
+        ...profileColumns(dto),
       };
 
       if (dto.type !== undefined) updateData.type = dto.type;
@@ -249,15 +289,15 @@ export class ContactsRepository {
       if (dto.phone !== undefined) updateData.phone = dto.phone ? dto.phone.trim() : null;
       if (dto.mobile !== undefined) updateData.mobile = dto.mobile ? dto.mobile.trim() : null;
       if (dto.website !== undefined) updateData.website = dto.website ? dto.website.trim() : null;
-      if (dto.parentContactId !== undefined) updateData.parentContact = dto.parentContactId ? { connect: { id: dto.parentContactId } } : { disconnect: true };
+      if (dto.parentContactId !== undefined) updateData.parentContactId = dto.parentContactId || null;
       if (dto.isCustomer !== undefined) updateData.isCustomer = dto.isCustomer;
       if (dto.isVendor !== undefined) updateData.isVendor = dto.isVendor;
       if (dto.notes !== undefined) updateData.notes = dto.notes ? dto.notes.trim() : null;
       if (dto.creditLimit !== undefined) updateData.creditLimit = new Prisma.Decimal(dto.creditLimit);
       if (dto.internalReference !== undefined) updateData.internalReference = dto.internalReference?.trim() || null;
       if (dto.vendorPaymentMethod !== undefined) updateData.vendorPaymentMethod = dto.vendorPaymentMethod?.trim() || null;
-      if (dto.vendorPaymentTermId !== undefined) updateData.vendorPaymentTerm = dto.vendorPaymentTermId ? { connect: { id: dto.vendorPaymentTermId } } : { disconnect: true };
-      if (dto.fiscalPositionId !== undefined) updateData.fiscalPosition = dto.fiscalPositionId ? { connect: { id: dto.fiscalPositionId } } : { disconnect: true };
+      if (dto.vendorPaymentTermId !== undefined) updateData.vendorPaymentTermId = dto.vendorPaymentTermId || null;
+      if (dto.fiscalPositionId !== undefined) updateData.fiscalPositionId = dto.fiscalPositionId || null;
       if (tax) Object.assign(updateData, tax);
 
       const updated = await tx.contact.update({

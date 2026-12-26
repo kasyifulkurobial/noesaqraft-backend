@@ -29,7 +29,7 @@ PKP (VAT-registered) businesses. It is delivered in three steps; each step ships
 ### Data model
 - `Company`: `legalName`, `npwp`, `nitku`, `isPkp`, `pkpSince`, address (`street`, `street2`, `city`, `province`,
   `postalCode`), `phone`, `email`, `website`, `receiptHeader`, `receiptFooter`.
-- `CompanyLogo` (1:1, separate table so company lists never load image bytes): `data` (PNG/JPEG, ≤ 256 KB, type checked
+- `CompanyLogo` (1:1, separate table so company lists never load image bytes): `data` (PNG/JPEG, upload ≤ 5 MB, stored compressed, type checked
   by file signature; SVG is rejected), `mimeType`, `updatedAt`.
 - `Contact`: `taxIdType` (`NPWP | NIK | PASSPORT | OTHER`, the buyer document types Coretax uses), `taxIdNumber`,
   `nitku`, `isPkp`.

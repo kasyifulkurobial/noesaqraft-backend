@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import { addressList } from '../../common/journal-settings';
+import { UPLOAD_MAX_BYTES } from '@nusa-erp/core-manifest';
 import { MailService } from '../../common/mail/mail.service';
+import { packFile } from '../../common/uploads';
 import { DomainEventsService, type OrderLifecycleEvent } from '../../core/events/domain-events.service';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { aliasesOf, incomingMailDomain } from './incoming-mail';
@@ -12,7 +14,6 @@ import { InvoicesService } from './invoices.service';
 
 /** Larger messages are left in the mailbox; larger or other attachments are not stored */
 const MAX_MESSAGE_BYTES = 20_000_000;
-const MAX_ATTACHMENT_BYTES = 5_000_000;
 const ATTACHMENT_TYPES = /^(application\/pdf|image\/(png|jpe?g|gif|webp))$/;
 
 const addressesOf = (value: AddressObject | AddressObject[] | undefined): string[] =>
@@ -55,10 +56,10 @@ export class JournalMailService implements OnModuleInit, OnModuleDestroy {
 
   private async sendPostedCopy({ tenantId, companyId, userId, orderId }: OrderLifecycleEvent): Promise<void> {
     const actor = { tenantId, companyId, userId };
-    const doc = await this.prisma.invoice.findFirst({ where: { id: orderId, tenantId, companyId }, select: { documentType: true, documentNumber: true } });
+    const doc = await this.prisma.invoice.findFirst({ where: { id: orderId, tenantId, companyId }, select: { documentType: true, documentNumber: true, journal: { select: { copyTo: true } } } });
     if (!doc) return;
     const customer = doc.documentType.startsWith('CUSTOMER');
-    const journal = await this.prisma.financialJournal.findFirst({ where: { companyId, code: customer ? 'INV' : 'BILL' }, select: { copyTo: true } });
+    const journal = doc.journal ?? (await this.prisma.financialJournal.findFirst({ where: { companyId, code: customer ? 'INV' : 'BILL' }, select: { copyTo: true } }));
     const recipients = addressList(journal?.copyTo);
     if (!recipients.length) return;
     const { buffer, filename } = await this.pdf.invoicePdf(actor, orderId);
@@ -179,23 +180,20 @@ export class JournalMailService implements OnModuleInit, OnModuleDestroy {
     const existing = await this.prisma.invoice.findUnique({ where: { companyId_requestKey: { companyId: actor.companyId, requestKey } }, select: { id: true } });
     const billId =
       existing?.id ??
-      (await this.invoices.create(actor, { documentType: 'VENDOR_BILL', partnerId: vendor.id, lines: [], notes: `Received by email from ${sender}: ${message.subject ?? '(no subject)'}`.slice(0, 1000) }, requestKey)).id;
+      (await this.invoices.create(actor, { documentType: 'VENDOR_BILL', partnerId: vendor.id, journalId: journal.id, lines: [], notes: `Received by email from ${sender}: ${message.subject ?? '(no subject)'}`.slice(0, 1000) }, requestKey)).id;
 
-    const files = message.attachments.filter((a) => ATTACHMENT_TYPES.test(a.contentType) && a.size <= MAX_ATTACHMENT_BYTES).slice(0, 10);
+    const files = message.attachments.filter((a) => ATTACHMENT_TYPES.test(a.contentType) && a.size <= UPLOAD_MAX_BYTES).slice(0, 10);
     const stored = await this.prisma.chatterAttachment.count({ where: { companyId: actor.companyId, documentType: 'VENDOR_BILL', documentId: billId } });
     if (!stored && files.length) {
       await this.prisma.chatterAttachment.createMany({
-        data: files.map((f, i) => ({
+        data: await Promise.all(files.map(async (f, i) => ({
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           documentType: 'VENDOR_BILL',
           documentId: billId,
-          fileName: (f.filename ?? `attachment-${i + 1}`).slice(0, 255),
-          fileSize: f.size,
-          mimeType: f.contentType,
-          fileData: `data:${f.contentType};base64,${f.content.toString('base64')}`,
+          ...(await packFile({ fileName: f.filename ?? `attachment-${i + 1}`, mimeType: f.contentType, data: f.content })),
           uploadedById: actor.userId,
-        })),
+        }))),
       });
     }
     if (!existing) {
