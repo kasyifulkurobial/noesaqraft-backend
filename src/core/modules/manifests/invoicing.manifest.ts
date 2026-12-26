@@ -43,6 +43,7 @@ export const invoicingManifest: ModuleManifest = {
         { id: 'invoicing-customer-invoices', label: 'Invoices', icon: 'mdi-receipt-text-outline', path: '/invoicing/customer-invoices', order: 10, permissions: READ },
         { id: 'invoicing-credit-notes', label: 'Credit Notes', icon: 'mdi-file-undo-outline', path: '/invoicing/credit-notes', order: 20, permissions: READ },
         { id: 'invoicing-payments', label: 'Payments', icon: 'mdi-cash-multiple', path: '/invoicing/payments', order: 30, permissions: ['invoicing.payments.read'] },
+        { id: 'invoicing-follow-ups', label: 'Follow-ups', icon: 'mdi-bell-ring-outline', path: '/invoicing/follow-ups', order: 40, permissions: ['invoicing.reports.read', 'accounting.read'] },
       ],
     },
     {
@@ -84,6 +85,8 @@ export const invoicingManifest: ModuleManifest = {
           children: [
             { id: 'invoicing-config-taxes', label: 'Taxes', icon: 'mdi-percent-outline', path: '/invoicing/taxes', order: 10, permissions: READ },
             { id: 'invoicing-config-journals', label: 'Journals', icon: 'mdi-book-outline', path: '/invoicing/journals', order: 20, permissions: READ },
+            { id: 'invoicing-config-currencies', label: 'Currencies', icon: 'mdi-cash-multiple', path: '/invoicing/currencies', order: 22, permissions: READ },
+            { id: 'invoicing-config-cash-roundings', label: 'Cash Roundings', icon: 'mdi-cash-sync', path: '/invoicing/cash-roundings', order: 23, permissions: READ },
             { id: 'invoicing-config-fiscal-positions', label: 'Fiscal Positions', icon: 'mdi-swap-horizontal', path: '/invoicing/fiscal-positions', order: 25, permissions: READ },
             { id: 'invoicing-config-settings', label: 'Accounts & Withholding', icon: 'mdi-tune-variant', path: '/invoicing/configuration', order: 30, permissions: READ },
           ],
@@ -92,13 +95,14 @@ export const invoicingManifest: ModuleManifest = {
           id: 'invoicing-config-invoicing-section', label: 'Invoicing', icon: 'mdi-receipt-text-outline', path: '', order: 20,
           children: [
             { id: 'invoicing-config-payment-terms', label: 'Payment Terms', icon: 'mdi-calendar-clock-outline', path: '/invoicing/payment-terms', order: 10, permissions: READ },
+            { id: 'invoicing-config-follow-up-levels', label: 'Follow-up Levels', icon: 'mdi-bell-ring-outline', path: '/invoicing/follow-up-levels', order: 15, permissions: ['invoicing.read', 'accounting.read'] },
             { id: 'invoicing-config-product-categories', label: 'Product Categories', icon: 'mdi-shape-outline', path: '/products/categories', order: 20, permissions: ['products.categories.manage'] },
           ],
         },
         {
           id: 'invoicing-config-online-payments-section', label: 'Online Payments', icon: 'mdi-credit-card-settings-outline', path: '', order: 30,
           children: [
-            { id: 'invoicing-config-payment-providers', label: 'Payment Providers', icon: 'mdi-credit-card-settings-outline', path: '/sales/payment-providers', order: 10, permissions: ['sales.read'] },
+            { id: 'invoicing-config-payment-providers', label: 'Payment Providers', icon: 'mdi-credit-card-settings-outline', path: '/invoicing/payment-providers', order: 10, permissions: READ },
             { id: 'invoicing-config-payment-methods', label: 'Payment Methods', icon: 'mdi-credit-card-multiple-outline', path: '/sales/payment-methods', order: 20, permissions: ['sales.read'] },
           ],
         },

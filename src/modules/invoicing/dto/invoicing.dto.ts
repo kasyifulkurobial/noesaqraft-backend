@@ -111,6 +111,10 @@ export class CreateInvoiceDto {
   @MaxLength(2000)
   notes?: string | null;
 
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid cash rounding ID' })
+  cashRoundingId?: string | null;
+
   @IsArray()
   @ArrayMinSize(1, { message: 'A document needs at least 1 line' })
   @ValidateNested({ each: true })
@@ -149,6 +153,10 @@ export class UpdateInvoiceDto {
   @IsString()
   @MaxLength(2000)
   notes?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid cash rounding ID' })
+  cashRoundingId?: string | null;
 
   @IsOptional()
   @IsArray()
@@ -310,8 +318,8 @@ export class RegisterPaymentDto {
    * given, so that the documents are paid in full ("Mark as fully paid").
    */
   @IsOptional()
-  @IsIn(['OPEN', 'WRITE_OFF'], { message: 'Invalid payment difference handling' })
-  differenceHandling?: 'OPEN' | 'WRITE_OFF';
+  @IsIn(['OPEN', 'WRITE_OFF', 'EARLY_DISCOUNT'], { message: 'Invalid payment difference handling' })
+  differenceHandling?: 'OPEN' | 'WRITE_OFF' | 'EARLY_DISCOUNT';
 
   @IsOptional()
   @IsUUID('all', { message: 'Invalid difference account' })
@@ -612,4 +620,30 @@ export class UpdateWithholdingCertificateDto {
   @IsString()
   @MaxLength(1000)
   notes?: string | null;
+}
+
+export class CashRoundingDto {
+  @IsString()
+  @MinLength(1, { message: 'Name is required' })
+  @MaxLength(100)
+  name: string;
+
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Invalid rounding precision' })
+  @Min(0.01, { message: 'The rounding precision must be greater than 0' })
+  @Max(1_000_000_000)
+  rounding: number;
+
+  @IsIn(['add_invoice_line', 'biggest_tax'], { message: 'Invalid rounding strategy' })
+  strategy: 'add_invoice_line' | 'biggest_tax';
+
+  @IsIn(['UP', 'DOWN', 'HALF-UP'], { message: 'Invalid rounding method' })
+  method: 'UP' | 'DOWN' | 'HALF-UP';
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid profit account' })
+  profitAccountId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid loss account' })
+  lossAccountId?: string | null;
 }

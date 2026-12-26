@@ -16,9 +16,10 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ToNumber } from '../../../common/to-number';
-import type { PaymentTermValueType } from '@nusa-erp/core-manifest';
+import type { PaymentTermDelayType, PaymentTermValueType } from '@nusa-erp/core-manifest';
 
 const VALUE_TYPES = ['PERCENT', 'FIXED', 'BALANCE'] as const;
+const DELAY_TYPES = ['days_after', 'days_after_end_of_month', 'days_after_end_of_next_month', 'days_end_of_month_on_the'] as const;
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class PaymentTermLineInputDto {
@@ -40,6 +41,17 @@ export class PaymentTermLineInputDto {
   @IsOptional()
   @IsBoolean()
   endOfMonth?: boolean;
+
+  @IsOptional()
+  @IsIn(DELAY_TYPES as unknown as string[], { message: 'Invalid delay type' })
+  delayType?: PaymentTermDelayType;
+
+  @IsOptional()
+  @ToNumber()
+  @IsInt({ message: 'The day of the next month must be a whole number' })
+  @Min(0)
+  @Max(31)
+  daysNextMonth?: number;
 
   @IsOptional()
   @ToNumber()
@@ -72,6 +84,32 @@ export class CreatePaymentTermDto {
   @IsBoolean()
   isActive?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  earlyDiscount?: boolean;
+
+  @IsOptional()
+  @ToNumber()
+  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(100)
+  discountPercent?: number;
+
+  @IsOptional()
+  @ToNumber()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  discountDays?: number;
+
+  @IsOptional()
+  @IsIn(['included', 'excluded', 'mixed'])
+  discountComputation?: 'included' | 'excluded' | 'mixed';
+
+  @IsOptional()
+  @IsBoolean()
+  displayOnInvoice?: boolean;
+
   @IsArray()
   @ArrayMinSize(1, { message: 'Payment term must have at least one line' })
   @ArrayMaxSize(50)
@@ -103,6 +141,32 @@ export class UpdatePaymentTermDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  earlyDiscount?: boolean;
+
+  @IsOptional()
+  @ToNumber()
+  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(100)
+  discountPercent?: number;
+
+  @IsOptional()
+  @ToNumber()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  discountDays?: number;
+
+  @IsOptional()
+  @IsIn(['included', 'excluded', 'mixed'])
+  discountComputation?: 'included' | 'excluded' | 'mixed';
+
+  @IsOptional()
+  @IsBoolean()
+  displayOnInvoice?: boolean;
 
   @IsOptional()
   @IsArray()

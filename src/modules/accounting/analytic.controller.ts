@@ -1,5 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
-import type { Response } from 'express';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { CurrentUser, type AuthenticatedRequestUser } from '../../core/auth/decorators/current-user.decorator';
@@ -7,19 +6,13 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { AccountingActiveGuard } from './accounting.controller';
 import type { AccountingActor } from './accounts.service';
 import { AnalyticService } from './analytic.service';
-import { FollowUpsService } from './follow-ups.service';
 import {
   CreateAnalyticAccountDto,
   CreateAnalyticPlanDto,
   QueryAnalyticAccountsDto,
   QueryAnalyticReportDto,
-  SendFollowUpDto,
-  QueryFollowUpLetterDto,
-  QueryFollowUpLogDto,
-  QueryFollowUpsDto,
   UpdateAnalyticAccountDto,
   UpdateAnalyticPlanDto,
-  UpdateDunningLevelDto,
 } from './dto/analytic.dto';
 
 function actor(user: AuthenticatedRequestUser): AccountingActor {
@@ -29,14 +22,11 @@ function actor(user: AuthenticatedRequestUser): AccountingActor {
 
 const uuid = new ParseUUIDPipe();
 
-/** Analytic accounting (plans, accounts, report) and customer follow-ups. Same guards as the rest of Accounting. */
+/** Analytic accounting: plans, accounts, report. Same guards as the rest of Accounting. */
 @Controller('accounting')
 @UseGuards(AuthGuard, PermissionsGuard, AccountingActiveGuard)
 export class AnalyticController {
-  constructor(
-    private readonly analytic: AnalyticService,
-    private readonly followUps: FollowUpsService,
-  ) {}
+  constructor(private readonly analytic: AnalyticService) {}
 
   @Get('analytic/plans')
   @RequirePermissions('accounting.read')
@@ -78,52 +68,5 @@ export class AnalyticController {
   @RequirePermissions('accounting.reports.read')
   report(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryAnalyticReportDto) {
     return this.analytic.report(actor(user), q);
-  }
-
-  // ---------------------------------------------------------------
-  // FOLLOW-UPS
-  // ---------------------------------------------------------------
-
-  @Get('follow-ups')
-  @RequirePermissions('accounting.read')
-  followUpList(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryFollowUpsDto) {
-    return this.followUps.list(actor(user), q.search);
-  }
-
-  @Get('follow-ups/levels')
-  @RequirePermissions('accounting.read')
-  levels(@CurrentUser() user: AuthenticatedRequestUser) {
-    return this.followUps.listLevels(actor(user));
-  }
-
-  @Put('follow-ups/levels/:id')
-  @RequirePermissions('accounting.followups.manage')
-  updateLevel(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateDunningLevelDto) {
-    return this.followUps.updateLevel(actor(user), id, dto);
-  }
-
-  @Get('follow-ups/:partnerId/letter')
-  @RequirePermissions('accounting.read')
-  async letter(
-    @CurrentUser() user: AuthenticatedRequestUser,
-    @Param('partnerId', uuid) partnerId: string,
-    @Query() q: QueryFollowUpLetterDto,
-    @Res() res: Response,
-  ) {
-    const { buffer, filename } = await this.followUps.letter(actor(user), partnerId, q.levelId);
-    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${filename}"`, 'Content-Length': buffer.length });
-    res.end(buffer);
-  }
-
-  @Get('follow-ups/log')
-  @RequirePermissions('accounting.read')
-  logs(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryFollowUpLogDto) {
-    return this.followUps.logs(actor(user), q.partnerId);
-  }
-
-  @Post('follow-ups/:partnerId/send')
-  @RequirePermissions('accounting.followups.manage')
-  send(@CurrentUser() user: AuthenticatedRequestUser, @Param('partnerId', uuid) partnerId: string, @Body() dto: SendFollowUpDto) {
-    return this.followUps.send(actor(user), partnerId, dto);
   }
 }

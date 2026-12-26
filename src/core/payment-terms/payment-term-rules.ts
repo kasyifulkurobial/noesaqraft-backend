@@ -38,3 +38,12 @@ export function assertPaymentTermLines(lines: PaymentTermLineInput[]): void {
     throw new BadRequestException(`The percentages add up to ${percentText(percentCents)}: make them add up to 100% or add a Balance line for the rest`);
   }
 }
+
+/** Odoo `_check_lines`: the early payment discount only goes with a single 100% line. */
+export function assertEarlyDiscount(enabled: boolean, percent: number, days: number, lines: PaymentTermLineInput[]): void {
+  if (!enabled) return;
+  const single = lines.length === 1 && (lines[0]!.valueType === 'BALANCE' || (lines[0]!.valueType === 'PERCENT' && lines[0]!.value === 100));
+  if (!single) throw new BadRequestException('The early payment discount needs a payment term with a single 100% line');
+  if (!(percent > 0 && percent < 100)) throw new BadRequestException('The early payment discount must be more than 0% and less than 100%');
+  if (!(days > 0)) throw new BadRequestException('The early payment discount days must be more than 0');
+}

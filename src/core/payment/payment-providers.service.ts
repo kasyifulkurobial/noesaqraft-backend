@@ -46,6 +46,38 @@ const DEFAULT_AUTH_MSG = 'Your payment has been authorized.';
 const DEFAULT_DONE_MSG = 'Your payment has been processed.';
 const DEFAULT_CANCEL_MSG = 'Your payment has been cancelled.';
 
+/** The providers Odoo ships, offered to every company (disabled). Midtrans is added for Indonesia */
+const CATALOG: Array<[code: string, name: string, pendingMsg?: string]> = [
+  ['wire_transfer', 'Wire Transfer', 'Please transfer to our bank account and mention the document reference.'],
+  ['cash_on_delivery', 'Cash on Delivery', 'The delivery staff will collect payment upon delivery.'],
+  ['sepa_direct_debit', 'SEPA Direct Debit'],
+  ['demo', 'Demo'],
+  ['adyen', 'Adyen'],
+  ['aps', 'Amazon Payment Services'],
+  ['asiapay', 'Asiapay'],
+  ['authorize', 'Authorize.net'],
+  ['buckaroo', 'Buckaroo'],
+  ['dpo', 'DPO Pay'],
+  ['ecpay', 'ECPay'],
+  ['flutterwave', 'Flutterwave'],
+  ['iyzico', 'Iyzico'],
+  ['mercado_pago', 'Mercado Pago'],
+  ['midtrans', 'Midtrans'],
+  ['mollie', 'Mollie'],
+  ['nuvei', 'Nuvei'],
+  ['paypal', 'PayPal'],
+  ['payu', 'PayU'],
+  ['paymob', 'Paymob'],
+  ['razorpay', 'Razorpay'],
+  ['redsys', 'Redsys'],
+  ['stripe', 'Stripe'],
+  ['toss_payments', 'Toss Payments'],
+  ['worldline', 'Worldline'],
+  ['xendit', 'Xendit'],
+];
+/** The manual providers: a company always keeps one of each */
+const BUILT_IN = ['wire_transfer', 'cash_on_delivery'];
+
 function normalizeCodes(values?: string[] | null): string[] {
   if (!values) return [];
   return Array.from(
@@ -137,6 +169,7 @@ export class PaymentProvidersService {
       authMsg: p.authMsg ?? null,
       doneMsg: p.doneMsg ?? null,
       cancelMsg: p.cancelMsg ?? null,
+      communication: p.communication,
       paymentMethodIds: methods.map((m: any) => m.id),
       paymentMethods: methods.map((m: any) => ({
         id: m.id,
@@ -169,12 +202,14 @@ export class PaymentProvidersService {
     }
   }
 
-  private async assertNameFree(tx: Prisma.TransactionClient, tenantId: string, name: string, exceptId?: string) {
+  /** A name is used once per company (shared providers count for every company) */
+  private async assertNameFree(tx: Prisma.TransactionClient, tenantId: string, companyId: string | null, name: string, exceptId?: string) {
     await lockNames(tx, 'payment-provider', tenantId);
     const clash = await tx.paymentProvider.findFirst({
       where: {
         tenantId,
         name: sameName(name),
+        ...(companyId ? { OR: [{ companyId }, { companyId: null }] } : {}),
         ...(exceptId ? { id: { not: exceptId } } : {}),
       },
       select: { id: true },
@@ -182,7 +217,27 @@ export class PaymentProvidersService {
     if (clash) throw new ConflictException(`Payment provider "${name}" already exists`);
   }
 
+  /** A company without the manual providers has not been given the catalog yet (they cannot be deleted afterwards) */
+  private async ensureCatalog(actor: PaymentActor) {
+    const builtIn = () => ({ where: { tenantId: actor.tenantId, companyId: actor.companyId, code: { in: BUILT_IN } } });
+    if (await this.prisma.paymentProvider.count(builtIn())) return;
+    await this.prisma.$transaction(async (tx) => {
+      await lockNames(tx, 'payment-provider', actor.tenantId);
+      if (await tx.paymentProvider.count(builtIn())) return;
+      const own = await tx.paymentProvider.findMany({ where: { tenantId: actor.tenantId, OR: [{ companyId: actor.companyId }, { companyId: null }] }, select: { code: true, name: true } });
+      const taken = new Set(own.flatMap((p) => [p.code, p.name.toLowerCase()]));
+      await tx.paymentProvider.createMany({
+        data: CATALOG.flatMap(([code, name, pendingMsg], i) =>
+          taken.has(code) || taken.has(name.toLowerCase())
+            ? []
+            : [{ tenantId: actor.tenantId, companyId: actor.companyId, code, name, sequence: (i + 1) * 10, pendingMsg: pendingMsg ?? DEFAULT_PENDING_MSG, authMsg: DEFAULT_AUTH_MSG, doneMsg: DEFAULT_DONE_MSG, cancelMsg: DEFAULT_CANCEL_MSG }],
+        ),
+      });
+    });
+  }
+
   async list(actor: PaymentActor): Promise<PaymentProviderDto[]> {
+    await this.ensureCatalog(actor);
     const rows = await this.prisma.paymentProvider.findMany({
       where: {
         tenantId: actor.tenantId,
@@ -217,7 +272,7 @@ export class PaymentProvidersService {
     const created = await this.prisma.$transaction(async (tx) => {
       await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
       await this.assertMethodsOwned(tx, actor.tenantId, methodIds);
-      await this.assertNameFree(tx, actor.tenantId, name);
+      await this.assertNameFree(tx, actor.tenantId, resolvedCompanyId, name);
 
       return tx.paymentProvider.create({
         data: {
@@ -240,6 +295,7 @@ export class PaymentProvidersService {
           authMsg: dto.authMsg !== undefined ? dto.authMsg : DEFAULT_AUTH_MSG,
           doneMsg: dto.doneMsg !== undefined ? dto.doneMsg : DEFAULT_DONE_MSG,
           cancelMsg: dto.cancelMsg !== undefined ? dto.cancelMsg : DEFAULT_CANCEL_MSG,
+          communication: dto.communication ?? 'DOCUMENT',
           methodLinks: methodIds.length
             ? { create: methodIds.map((methodId) => ({ methodId })) }
             : undefined,
@@ -277,7 +333,7 @@ export class PaymentProvidersService {
       if (dto.name !== undefined) {
         const trimmed = dto.name.trim();
         if (!trimmed) throw new BadRequestException('Provider name is required');
-        await this.assertNameFree(tx, actor.tenantId, trimmed, id);
+        await this.assertNameFree(tx, actor.tenantId, dto.companyId !== undefined ? dto.companyId : existing.companyId, trimmed, id);
       }
 
       return tx.paymentProvider.update({
@@ -303,6 +359,7 @@ export class PaymentProvidersService {
           ...(dto.authMsg !== undefined ? { authMsg: dto.authMsg } : {}),
           ...(dto.doneMsg !== undefined ? { doneMsg: dto.doneMsg } : {}),
           ...(dto.cancelMsg !== undefined ? { cancelMsg: dto.cancelMsg } : {}),
+          ...(dto.communication !== undefined ? { communication: dto.communication } : {}),
           ...(methodIds !== undefined
             ? {
                 methodLinks: {
@@ -326,11 +383,14 @@ export class PaymentProvidersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true, companyId: true },
+      select: { id: true, companyId: true, code: true },
     });
     if (!existing) throw new NotFoundException('Payment provider not found');
     if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
       throw new BadRequestException('Only a system administrator can delete a tenant-wide payment provider');
+    }
+    if (BUILT_IN.includes(existing.code) && (await this.prisma.paymentProvider.count({ where: { tenantId: actor.tenantId, companyId: existing.companyId, code: existing.code } })) <= 1) {
+      throw new BadRequestException('This built-in provider cannot be deleted. Disable it instead.');
     }
 
     await this.prisma.paymentProvider.delete({ where: { id } });

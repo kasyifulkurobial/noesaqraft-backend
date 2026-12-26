@@ -1,6 +1,19 @@
 import { Transform, Type } from 'class-transformer';
 import { ToNumber } from '../../../common/to-number';
-import { IsBoolean, IsDateString, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+  ArrayMaxSize,
+  IsArray,
+} from 'class-validator';
 
 const toBool = ({ value }: { value: unknown }) => (value === 'true' || value === true ? true : value === 'false' || value === false ? false : value);
 
@@ -137,6 +150,50 @@ export class UpdateDunningLevelDto {
   @IsNotEmpty()
   @MaxLength(5000)
   body?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  sendEmail?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  printLetter?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isAutomatic?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  attachInvoices?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsUUID('all', { each: true, message: 'Invalid follower' })
+  followerIds?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  createActivity?: boolean;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid activity type' })
+  activityTypeId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid responsible user' })
+  activityUserId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  activitySummary?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  activityNote?: string | null;
 
   @IsOptional()
   @IsBoolean()

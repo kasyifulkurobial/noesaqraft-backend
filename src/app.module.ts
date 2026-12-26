@@ -8,6 +8,7 @@ import { AuthModule } from './core/auth/auth.module';
 import { UsersModule } from './core/users/users.module';
 import { CompaniesModule } from './core/companies/companies.module';
 import { TaxesModule } from './core/taxes/taxes.module';
+import { CurrenciesModule } from './core/currencies/currencies.module';
 import { CommercialModule } from './core/commercial/commercial.module';
 import { PaymentTermsModule } from './core/payment-terms/payment-terms.module';
 import { CollaborationModule } from './core/collaboration/collaboration.module';
@@ -59,6 +60,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     UsersModule,
     CompaniesModule,
     TaxesModule,
+    CurrenciesModule,
     CommercialModule,
     PaymentTermsModule,
     CollaborationModule,

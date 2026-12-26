@@ -142,7 +142,9 @@ model Tenant {
   mrpWorkCenters           MrpWorkCenter[]
   mrpBoms                  MrpBom[]
   mrpProductions           MrpProduction[]
+  currencies               Currency[]
 
+  cashRoundings CashRounding[]
   @@map("core_tenants")
 }
 
@@ -289,7 +291,9 @@ model Company {
   mrpWorkCenters          MrpWorkCenter[]
   mrpBoms                 MrpBom[]
   mrpProductions          MrpProduction[]
+  currencyRates           CurrencyRate[]
 
+  cashRoundings CashRounding[]
   @@unique([tenantId, code])
   @@index([tenantId])
   @@map("core_companies")
@@ -376,6 +380,11 @@ model FiscalPosition {
   autoApply   Boolean  @default(false)
   vatRequired Boolean  @default(false)
   countryCode String?  @db.VarChar(2)
+  countryGroup String? @db.VarChar(20)
+  stateCodes  String[] @default([])
+  zipFrom     String?  @db.VarChar(20)
+  zipTo       String?  @db.VarChar(20)
+  foreignVat  String?  @db.VarChar(50)
   note        String?  @db.VarChar(500)
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
@@ -2480,6 +2489,8 @@ model FinancialAccount {
   posRegisters   PosRegister[]
   LandedCostLine LandedCostLine[]
 
+  roundingProfits CashRounding[] @relation("CashRoundingProfit")
+  roundingLosses  CashRounding[] @relation("CashRoundingLoss")
   @@unique([companyId, code])
   @@unique([companyId, role])
   @@index([tenantId, companyId, type])
@@ -2642,6 +2653,17 @@ model Invoice {
   withholdingTaxTotal      Decimal             @default(0) @db.Decimal(15, 2)
   totalAmount              Decimal             @default(0) @db.Decimal(15, 2)
   amountPaid               Decimal             @default(0) @db.Decimal(15, 2)
+  /// Cash rounding (Odoo): strategy and amount are frozen with the document; the amount is already inside totalAmount
+  /// (and inside taxTotal when the strategy is biggest_tax)
+  cashRoundingId           String?
+  cashRoundingStrategy     String?             @db.VarChar(20)
+  cashRoundingAmount       Decimal             @default(0) @db.Decimal(15, 2)
+  /// Early payment discount, frozen at posting
+  earlyDiscountDate        DateTime?
+  earlyDiscountAmount      Decimal?            @db.Decimal(15, 2)
+  earlyDiscountComputation String?             @db.VarChar(10)
+  /// "Always (upon invoice)": the line taxes were computed after this discount percentage
+  taxDiscountPercent       Decimal             @default(0) @db.Decimal(5, 2)
   salesOrderId             String?
   purchaseOrderId          String?
   paymentTermId            String?
@@ -2667,6 +2689,7 @@ model Invoice {
   reversedInvoice         Invoice?                 @relation("CreditNoteOrigin", fields: [reversedInvoiceId], references: [id], onDelete: Restrict)
   creditNotes             Invoice[]                @relation("CreditNoteOrigin")
   createdBy               User?                    @relation("InvoiceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  cashRounding            CashRounding?            @relation(fields: [cashRoundingId], references: [id], onDelete: Restrict)
   lines                   InvoiceLine[]
   deductedBy              InvoiceLine[]            @relation("DownPaymentDeduction")
   entries                 JournalEntry[]
@@ -4277,6 +4300,13 @@ model PaymentTerm {
   note        String?
   sequence    Int      @default(10)
   isActive    Boolean  @default(true)
+  /// Odoo early payment discount; only with a single 100% line
+  earlyDiscount       Boolean @default(false)
+  discountPercent     Decimal @default(2) @db.Decimal(5, 2)
+  discountDays        Int     @default(10)
+  /// included = tax reduced on early payment, excluded = never, mixed = tax computed on the discounted base upfront
+  discountComputation String  @default("included")
+  displayOnInvoice    Boolean @default(true)
   version     Int      @default(1)
   createdById String?
   createdAt   DateTime @default(now())
@@ -4301,6 +4331,9 @@ model PaymentTermLine {
   value         Decimal              @default(0.00) @db.Decimal(15, 2)
   days          Int                  @default(0)
   endOfMonth    Boolean              @default(false)
+  /// Odoo delay type; null on lines saved before it existed (see delayOfLine in core-manifest)
+  delayType     String?
+  daysNextMonth Int                  @default(10)
   sequence      Int                  @default(10)
 
   paymentTerm PaymentTerm @relation(fields: [paymentTermId], references: [id], onDelete: Cascade)
@@ -4634,6 +4667,7 @@ model PaymentProvider {
   authMsg              String?
   doneMsg              String?
   cancelMsg            String?
+  communication        String   @default("DOCUMENT") @db.VarChar(20) // 'DOCUMENT' | 'CUSTOMER'
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
@@ -5109,6 +5143,16 @@ model DunningLevel {
   subject   String   @db.VarChar(200)
   body      String
   isActive  Boolean  @default(true)
+  sendEmail       Boolean  @default(true)
+  printLetter     Boolean  @default(true)
+  isAutomatic     Boolean  @default(false)
+  attachInvoices  Boolean  @default(false)
+  followerIds     String[] @default([])
+  createActivity  Boolean  @default(false)
+  activityTypeId  String?
+  activityUserId  String?
+  activitySummary String?  @db.VarChar(200)
+  activityNote    String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -5887,4 +5931,67 @@ model CommissionAdjustment {
 
   @@index([tenantId, companyId, planId, userId])
   @@map("mod_sales_commission_adjustments")
+}
+
+/// Odoo res.currency, per tenant. Rates are per company.
+model Currency {
+  id           String   @id @default(uuid())
+  tenantId     String
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  code         String   @db.VarChar(3)
+  name         String   @db.VarChar(100)
+  symbol       String   @db.VarChar(10)
+  unitLabel    String?  @db.VarChar(50)
+  subunitLabel String?  @db.VarChar(50)
+  position     String   @default("before") @db.VarChar(6)
+  isActive     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  rates CurrencyRate[]
+
+  @@unique([tenantId, code])
+  @@map("core_currencies")
+}
+
+model CurrencyRate {
+  id         String   @id @default(uuid())
+  currencyId String
+  currency   Currency @relation(fields: [currencyId], references: [id], onDelete: Cascade)
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  date       DateTime @db.Date
+  /// Units of the currency per 1 unit of the company currency
+  /// shortcut: relative to the company currency at entry time; convert or clear when a company changes its currency
+  rate       Decimal  @db.Decimal(20, 10)
+
+  @@unique([currencyId, companyId, date])
+  @@map("core_currency_rates")
+}
+
+/// Odoo account.cash.rounding: how an invoice total is rounded to the smallest coin used
+model CashRounding {
+  id              String   @id @default(uuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  companyId       String
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name            String   @db.VarChar(100)
+  /// Smallest amount, e.g. 100 (Rupiah)
+  rounding        Decimal  @db.Decimal(15, 2)
+  /// add_invoice_line | biggest_tax
+  strategy        String   @default("add_invoice_line") @db.VarChar(20)
+  /// UP | DOWN | HALF-UP
+  method          String   @default("HALF-UP") @db.VarChar(10)
+  profitAccountId String?
+  lossAccountId   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  profitAccount FinancialAccount? @relation("CashRoundingProfit", fields: [profitAccountId], references: [id], onDelete: Restrict)
+  lossAccount   FinancialAccount? @relation("CashRoundingLoss", fields: [lossAccountId], references: [id], onDelete: Restrict)
+  invoices      Invoice[]
+
+  @@index([tenantId, companyId])
+  @@map("mod_invoicing_cash_roundings")
 }

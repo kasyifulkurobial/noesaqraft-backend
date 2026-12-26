@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { taxedDocumentDto } from '../../core/taxes/tax-amounts';
 import { Prisma } from '@prisma/client';
 import {
   CORETAX_FALLBACK_UNIT,
@@ -223,7 +224,7 @@ export class EfakturService {
       documentNumber: inv.documentNumber,
       invoiceDate: inv.invoiceDate.toISOString(),
       partnerName: inv.partnerNameSnapshot,
-      untaxedAmount: inv.totalAmount.add(inv.withholdingTaxTotal).sub(inv.taxTotal).toFixed(2),
+      untaxedAmount: taxedDocumentDto(inv).untaxedTotal,
       taxTotal: inv.taxTotal.toFixed(2),
       totalAmount: inv.totalAmount.toFixed(2),
       transactionCode: this.transactionCode(inv),

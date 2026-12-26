@@ -1216,7 +1216,11 @@ export async function runFullSeed(prisma) {
     const ensureProvider = async (payload) => {
       const found = existingProviders.find((p) => p.name === payload.name);
       if (found) return found;
-      const created = await client.must('POST', '/sales/payment-providers', adminToken, payload, `create payment provider ${payload.name}`);
+      // The catalog already lists Midtrans and Xendit: the demo setup goes on those rows, not on second ones
+      const blank = existingProviders.find((p) => p.code === payload.code && p.code !== 'manual' && p.state === 'DISABLED');
+      const created = blank
+        ? await client.must('PUT', `/sales/payment-providers/${blank.id}`, adminToken, payload, `set up payment provider ${payload.name}`)
+        : await client.must('POST', '/sales/payment-providers', adminToken, payload, `create payment provider ${payload.name}`);
       existingProviders.push(created);
       return created;
     };

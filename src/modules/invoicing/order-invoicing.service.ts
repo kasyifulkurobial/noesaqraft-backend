@@ -1,3 +1,4 @@
+import { jakartaDay } from '../../common/date-range';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { ContactInvoicingSummaryDto, GeneratedInvoiceResult, OrderInvoicingSummaryDto } from '@nusa-erp/core-manifest';
@@ -9,7 +10,7 @@ import { LedgerService } from './ledger.service';
 import { InvoicePartner, InvoicesService, InvoicingActor, LineCreate, TX_OPTIONS, partnerSnapshot, totalsOf } from './invoices.service';
 import { OrderKind, OrderLineInfo, OrderQuantitiesService } from './order-quantities.service';
 import { ZERO, formatIdr, money } from './invoicing.constants';
-import { TaxSnapshot, snapshotOfLine, taxRuleOfLine, taxedLineAmounts, withholdingRuleOfLine } from '../../core/taxes/tax-amounts';
+import { TaxSnapshot, snapshotOfLine, taxRuleOfLine, taxedLineAmounts, withTaxDiscount, withholdingRuleOfLine } from '../../core/taxes/tax-amounts';
 import { CreateFromPurchaseOrderDto, CreateFromSalesOrderDto } from './dto/invoicing.dto';
 
 const ACTIVE = ['DRAFT', 'POSTED'] as const;
@@ -475,20 +476,27 @@ export class OrderInvoicingService {
     },
   ): Promise<GeneratedInvoiceResult> {
     let dueDate: Date | null = null;
+    let taxDiscountPercent: Prisma.Decimal.Value = 0;
+    let lines = d.lines;
     if (d.paymentTermId) {
       const term = await tx.paymentTerm.findFirst({
         where: { id: d.paymentTermId, tenantId: actor.tenantId, companyId: actor.companyId },
         include: { lines: { orderBy: { sequence: 'asc' } } },
       });
+      // Early payment discount "Always (upon invoice)": taxes are computed on the discounted amount
+      if (term?.earlyDiscount && term.discountComputation === 'mixed' && !d.isDownPayment && d.documentType !== 'CUSTOMER_CREDIT_NOTE') {
+        taxDiscountPercent = term.discountPercent;
+        lines = withTaxDiscount(d.lines, taxDiscountPercent);
+      }
       if (term && term.lines.length > 0) {
-        const docTotals = totalsOf(d.lines);
+        const docTotals = totalsOf(lines);
         const schedule = computePaymentSchedule(
           term as any,
           Number(docTotals.totalAmount),
-          new Date(),
+          jakartaDay(),
         );
         if (schedule.length > 0) {
-          dueDate = new Date(schedule[schedule.length - 1].dueDate);
+          dueDate = new Date(schedule.map((s) => s.dueDate).sort().at(-1)!);
         }
       }
     }
@@ -508,9 +516,10 @@ export class OrderInvoicingService {
         invoicingBasis: d.basis ?? null,
         requestKey: d.requestKey,
         notes: d.notes,
-        ...totalsOf(d.lines),
+        ...totalsOf(lines),
+        taxDiscountPercent,
         createdById: actor.userId,
-        lines: { create: d.lines },
+        lines: { create: lines },
       },
       select: invoiceRefSelect,
     });

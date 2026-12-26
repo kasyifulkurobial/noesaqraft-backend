@@ -7,7 +7,7 @@ import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Invoice, InvoiceLine, Prisma, TaxIdType, WithholdingTaxType } from '@prisma/client';
 import type { InvoiceDetailDto, InvoiceListItemDto, InvoiceRef, OutstandingCreditDto, PaginatedResult } from '@nusa-erp/core-manifest';
-import { computePaymentSchedule } from '@nusa-erp/core-manifest';
+import { cashRoundingDifference, computePaymentSchedule, earlyDiscountAmount, type CashRoundingMethod, type EarlyDiscountComputation } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { pickAddress } from '../../common/contact-address';
@@ -17,7 +17,7 @@ import { InvoicingRepository, invoiceRefSelect, toRef } from './invoicing.reposi
 import { LedgerService, PostingLine } from './ledger.service';
 import { AccountRole, DOCUMENT_TYPES, ONE, ZERO, creditNoteTypeFor, formatIdr, lineUntaxed, money, sum, taxedLineAmounts } from './invoicing.constants';
 import { TaxesService, taxRuleOfLine, taxSnapshotOf, withholdingRuleOfLine } from '../../core/taxes/taxes.service';
-import { documentTotals } from '../../core/taxes/tax-amounts';
+import { documentTotals, withTaxDiscount } from '../../core/taxes/tax-amounts';
 import { ApplyCreditDto, CancelDto, CreateInvoiceDto, InvoiceLineDto, QueryInvoicesDto, UpdateInvoiceDto } from './dto/invoicing.dto';
 import { OrderQuantitiesService } from './order-quantities.service';
 import { validateDistribution, distributionJson, readDistribution } from '../../core/analytics/analytic-distribution';
@@ -44,6 +44,21 @@ type Amount = Prisma.Decimal | Prisma.DecimalJsLike | string | number;
 
 /** Document totals: untaxed amounts plus line taxes minus withholding taxes (shared with Sales and Purchase). */
 export const totalsOf = documentTotals;
+
+type Totals = ReturnType<typeof totalsOf>;
+type Rounded = { cashRoundingId: string | null; cashRoundingStrategy: string | null; cashRoundingAmount: Prisma.Decimal };
+
+/** Document totals with a cash rounding difference added, on the total and (for "Modify tax amount") on the tax */
+function withRounding(totals: Totals, { cashRoundingId, cashRoundingStrategy, cashRoundingAmount }: Rounded): Totals & Rounded {
+  // Only these three are taken: a whole document may be passed in
+  const r = { cashRoundingId, cashRoundingStrategy, cashRoundingAmount };
+  return {
+    ...totals,
+    taxTotal: r.cashRoundingStrategy === 'biggest_tax' ? totals.taxTotal.add(r.cashRoundingAmount) : totals.taxTotal,
+    totalAmount: totals.totalAmount.add(r.cashRoundingAmount),
+    ...r,
+  };
+}
 
 /** The largest amount a Decimal(15,2) column holds; line and document amounts above it cannot be stored. */
 const MAX_STORED_AMOUNT = new Prisma.Decimal('9999999999999.99');
@@ -109,8 +124,10 @@ export class InvoicesService {
     const vendorReference = dto.documentType === 'VENDOR_BILL' ? dto.vendorReference?.trim() || null : null;
     if (vendorReference) await this.assertUniqueVendorReference(this.prisma, actor, partner.id, vendorReference);
     await assertOwned(this.prisma, actor, { paymentTerm: [dto.paymentTermId] });
-    const lines = await this.buildManualLines(actor, dto.lines, DOCUMENT_TYPES[dto.documentType].side);
+    const taxDiscountPercent = await this.taxDiscountPercent(actor, dto.paymentTermId);
+    const lines = withTaxDiscount(await this.buildManualLines(actor, dto.lines, DOCUMENT_TYPES[dto.documentType].side), taxDiscountPercent);
     assertAmountsFit(lines);
+    const totals = await this.totalsWithRounding(actor, totalsOf(lines), dto.cashRoundingId);
 
     let dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
     if (!dueDate && dto.paymentTermId) {
@@ -126,7 +143,7 @@ export class InvoicesService {
           dto.invoiceDate ? new Date(dto.invoiceDate) : jakartaDay(),
         );
         if (schedule.length > 0) {
-          dueDate = new Date(schedule[schedule.length - 1].dueDate);
+          dueDate = new Date(schedule.map((s) => s.dueDate).sort().at(-1)!);
         }
       }
     }
@@ -148,11 +165,12 @@ export class InvoicesService {
           ...partnerSnapshot(partner),
           vendorReference,
           paymentTermId: dto.paymentTermId || null,
+          taxDiscountPercent,
           invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : jakartaDay(),
           dueDate,
           notes: dto.notes?.trim() || null,
           requestKey,
-          ...totalsOf(lines),
+          ...totals,
           createdById: actor.userId,
           lines: { create: lines },
         },
@@ -191,6 +209,25 @@ export class InvoicesService {
       assertAmountsFit(lines);
     }
 
+    // "Always (upon invoice)": the line taxes follow the payment term. A credit note keeps what its invoice had
+    let taxDiscountPercent = existing.taxDiscountPercent;
+    const isCreditNote = meta.isCreditNote;
+    if (!isCreditNote && !existing.isDownPayment && (lines || dto.paymentTermId !== undefined)) {
+      taxDiscountPercent = await this.taxDiscountPercent(actor, dto.paymentTermId !== undefined ? dto.paymentTermId : existing.paymentTermId);
+    }
+    if (!lines && !taxDiscountPercent.eq(existing.taxDiscountPercent)) {
+      lines = existing.lines.map(({ id: _id, invoiceId: _invoiceId, ...line }) => ({ ...line, analyticDistribution: line.analyticDistribution ?? Prisma.DbNull }));
+    }
+    if (lines) lines = withTaxDiscount(lines, taxDiscountPercent);
+
+    // The rounding follows the lines: worked out again when either of them changes
+    let totals: (Totals & Rounded) | undefined;
+    if (lines || dto.cashRoundingId !== undefined) {
+      const roundingId = dto.cashRoundingId !== undefined ? dto.cashRoundingId : existing.cashRoundingId;
+      if (roundingId && existing.isDownPayment) throw new BadRequestException('A down payment invoice cannot be cash rounded');
+      totals = await this.totalsWithRounding(actor, totalsOf((lines ?? existing.lines) as Parameters<typeof totalsOf>[0]), roundingId);
+    }
+
     let dueDate = dto.dueDate !== undefined ? (dto.dueDate ? new Date(dto.dueDate) : null) : undefined;
     // The due date follows the payment term from the invoice date: a new term or a new invoice date works it out again
     const invoiceDate = dto.invoiceDate ? new Date(dto.invoiceDate) : existing.invoiceDate;
@@ -207,7 +244,7 @@ export class InvoicesService {
         const total = lines ? totalsOf(lines).totalAmount : existing.totalAmount;
         const schedule = computePaymentSchedule(term as any, Number(total), invoiceDate);
         if (schedule.length > 0) {
-          dueDate = new Date(schedule[schedule.length - 1].dueDate);
+          dueDate = new Date(schedule.map((s) => s.dueDate).sort().at(-1)!);
         }
       }
     }
@@ -229,10 +266,11 @@ export class InvoicesService {
           ...(partner ? partnerSnapshot(partner) : {}),
           vendorReference,
           paymentTermId: dto.paymentTermId !== undefined ? dto.paymentTermId || null : undefined,
+          taxDiscountPercent,
           invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : undefined,
           dueDate,
           notes: dto.notes !== undefined ? dto.notes?.trim() || null : undefined,
-          ...(lines ? totalsOf(lines) : {}),
+          ...totals,
           updatedById: actor.userId,
           version: { increment: 1 },
         },
@@ -282,6 +320,7 @@ export class InvoicesService {
       partnerId: src.partnerId,
       paymentTermId: src.paymentTermId,
       notes: src.notes,
+      cashRoundingId: src.cashRoundingId,
       lines: lines.map((l) => ({
         productId: l.productId,
         description: l.description ?? (l.productId ? null : l.productNameSnapshot),
@@ -408,6 +447,7 @@ export class InvoicesService {
               ? paymentReference(journal.referenceType as JournalReferenceType, journal.referenceModel as JournalReferenceModel, documentNumber, inv.partnerId)
               : null,
           postedAt: new Date(),
+          ...(await this.earlyDiscountSnapshot(tx, inv)),
           cashBasis: cashBasis.length ? (cashBasis as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
           ...(settledByDownPayment ? { paymentState: 'PAID' as const } : {}),
           // Tax identity as of posting (the legal moment), frozen afterwards; credit notes keep the original's
@@ -597,7 +637,9 @@ export class InvoicesService {
         purchaseOrderId: original.purchaseOrderId,
         reversedInvoiceId: original.id,
         notes: `Koreksi atas ${original.documentNumber}`,
-        ...totalsOf(lines),
+        taxDiscountPercent: original.taxDiscountPercent,
+        // The full reversal takes back the same rounding; editing its lines works it out again
+        ...withRounding(totalsOf(lines), original),
         createdById: actor.userId,
         lines: { create: lines },
       },
@@ -609,6 +651,46 @@ export class InvoicesService {
   // -------------------------------------------------------------
   // HELPERS
   // -------------------------------------------------------------
+
+  /** The discount percentage the line taxes are computed after ("Always (upon invoice)"), or 0 */
+  private async taxDiscountPercent(actor: InvoicingActor, paymentTermId?: string | null): Promise<Prisma.Decimal> {
+    if (!paymentTermId) return ZERO;
+    const term = await this.prisma.paymentTerm.findFirst({ where: { id: paymentTermId, tenantId: actor.tenantId, companyId: actor.companyId } });
+    return term?.earlyDiscount && term.discountComputation === 'mixed' ? term.discountPercent : ZERO;
+  }
+
+  /** What an early payer saves and until when, frozen when the invoice or bill is posted (Odoo: on the receivable line) */
+  private async earlyDiscountSnapshot(tx: Prisma.TransactionClient, inv: Invoice) {
+    const none = { earlyDiscountDate: null, earlyDiscountAmount: null, earlyDiscountComputation: null };
+    if (DOCUMENT_TYPES[inv.documentType].isCreditNote || inv.isDownPayment || !inv.paymentTermId) return none;
+    const term = await tx.paymentTerm.findFirst({ where: { id: inv.paymentTermId, companyId: inv.companyId } });
+    // Lines already taxed after a discount keep it, whatever the term says now
+    const mixed = inv.taxDiscountPercent.gt(0);
+    if (!term || (!mixed && !term.earlyDiscount)) return none;
+    const computation: EarlyDiscountComputation = mixed ? 'mixed' : term.discountComputation === 'included' ? 'included' : 'excluded';
+    const rounding = inv.cashRoundingStrategy === 'add_invoice_line' ? inv.cashRoundingAmount : ZERO;
+    const untaxed = inv.totalAmount.add(inv.withholdingTaxTotal).sub(inv.taxTotal).sub(rounding);
+    let amount = new Prisma.Decimal(earlyDiscountAmount(inv.totalAmount.toFixed(2), untaxed.toFixed(2), (mixed ? inv.taxDiscountPercent : term.discountPercent).toFixed(2), computation));
+    if (inv.cashRoundingId) {
+      const r = await tx.cashRounding.findUniqueOrThrow({ where: { id: inv.cashRoundingId } });
+      amount = amount.sub(cashRoundingDifference(inv.totalAmount.sub(amount).toFixed(2), r.rounding.toFixed(2), r.method as CashRoundingMethod));
+    }
+    if (!amount.gt(0) || amount.gte(inv.totalAmount)) return none;
+    const date = new Date(inv.invoiceDate);
+    date.setUTCDate(date.getUTCDate() + term.discountDays);
+    return { earlyDiscountDate: date, earlyDiscountAmount: amount, earlyDiscountComputation: computation };
+  }
+
+  private async totalsWithRounding(actor: InvoicingActor, totals: Totals, roundingId?: string | null): Promise<Totals & Rounded> {
+    const none = { cashRoundingId: null, cashRoundingStrategy: null, cashRoundingAmount: ZERO };
+    if (!roundingId) return { ...totals, ...none };
+    const r = await this.prisma.cashRounding.findFirst({ where: { id: roundingId, tenantId: actor.tenantId, companyId: actor.companyId } });
+    if (!r) throw new BadRequestException('Cash rounding not found');
+    // "Modify tax amount" has nowhere to go without a tax (Odoo skips it too)
+    const skip = r.strategy === 'biggest_tax' && totals.taxTotal.isZero();
+    const amount = skip ? '0' : cashRoundingDifference(totals.totalAmount.toFixed(2), r.rounding.toFixed(2), r.method as CashRoundingMethod);
+    return withRounding(totals, { cashRoundingId: r.id, cashRoundingStrategy: r.strategy, cashRoundingAmount: new Prisma.Decimal(amount) });
+  }
 
   async resolvePartner(actor: InvoicingActor, partnerId: string, side: 'CUSTOMER' | 'VENDOR'): Promise<InvoicePartner> {
     const contact = await this.prisma.contact.findFirst({
@@ -946,7 +1028,13 @@ export class InvoicesService {
     // Split by each tax code's distribution; a part without an account goes to the PPN account. A tax due on payment
     // waits on its transition account, and adjustPaid moves it on as the document is paid.
     const cashBasis: CashBasisPart[] = [];
-    for (const part of await taxPostings(tx, companyId, inv.lines, meta.isCreditNote ? 'refund' : 'invoice')) {
+    const taxParts = await taxPostings(tx, companyId, inv.lines, meta.isCreditNote ? 'refund' : 'invoice');
+    if (inv.cashRoundingStrategy === 'biggest_tax' && !inv.cashRoundingAmount.isZero()) {
+      const biggest = taxParts.reduce((a, b) => (b.amount.abs().gt(a.amount.abs()) ? b : a), taxParts[0]);
+      if (!biggest) throw new BadRequestException('Cash rounding "Modify tax amount" needs a tax on the document');
+      biggest.amount = biggest.amount.add(inv.cashRoundingAmount);
+    }
+    for (const part of taxParts) {
       if (part.amount.isZero()) continue;
       const account = part.accountId ?? (await accountId(meta.side === 'CUSTOMER' ? 'VAT_OUTPUT' : 'VAT_INPUT'));
       const label = meta.side === 'CUSTOMER' ? 'PPN Keluaran' : 'PPN Masukan';
@@ -971,6 +1059,14 @@ export class InvoicesService {
         label: whtLabelFor(type),
         ...(lineOnCredit ? { debit: amount } : { credit: amount }),
       });
+    }
+
+    if (inv.cashRoundingStrategy === 'add_invoice_line' && !inv.cashRoundingAmount.isZero()) {
+      const r = await tx.cashRounding.findUniqueOrThrow({ where: { id: inv.cashRoundingId! } });
+      // Asking a customer more is a gain, paying a vendor more a loss; a credit note reverses the same account
+      const account = inv.cashRoundingAmount.gt(0) === (meta.side === 'CUSTOMER') ? r.profitAccountId : r.lossAccountId;
+      if (!account) throw new BadRequestException(`Set the profit and loss accounts of the cash rounding "${r.name}"`);
+      push(account, r.name, inv.cashRoundingAmount);
     }
 
     const partnerAccount = await accountId(meta.side === 'CUSTOMER' ? 'RECEIVABLE' : 'PAYABLE');

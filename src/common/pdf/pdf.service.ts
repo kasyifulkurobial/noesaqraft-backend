@@ -65,6 +65,8 @@ export interface CommercialPdfDocument {
   termsAndConditions?: string | null;
   /** PPN rows between the discount and the total (Phase 17.2): untaxed amount, DPP nilai lain and tax per code. */
   taxRows?: Array<{ label: string; amount: number }>;
+  /** Cash rounding difference, shown just above the total when not 0 */
+  roundingAmount?: number;
   /** Extra rows under the total, e.g. amount paid and balance due. */
   summaryRows?: Array<{ label: string; amount: number; bold?: boolean }>;
   /** Statement printed above the page footer, e.g. that the document is not a tax invoice. */
@@ -447,6 +449,9 @@ export class PdfService {
       }
       for (const row of docData.taxRows ?? []) {
         renderTotalLine(row.label, row.amount);
+      }
+      if (docData.roundingAmount) {
+        renderTotalLine('Pembulatan:', docData.roundingAmount);
       }
       currentY += 4;
       doc.rect(totalsX, currentY - 2, 205, 1).fill('#CCD7D0');

@@ -226,8 +226,8 @@ test('Phase 18.8 — Analytic accounting and follow-ups', async (t) => {
     assert.equal(row.suggestedLevel.name, 'Urgent');
     assert.equal(row.lastReminder, null);
 
-    // escalation order is enforced
-    const bad = await api('PUT', `/accounting/follow-ups/levels/${levels.data[1].id}`, { ...A(), body: { delayDays: 40 } });
+    // levels are ordered by their days, so two cannot share the same number
+    const bad = await api('PUT', `/accounting/follow-ups/levels/${levels.data[1].id}`, { ...A(), body: { delayDays: 30 } });
     assert.equal(bad.status, 400);
     const denied = await api('POST', `/accounting/follow-ups/${ctx.customer}/send`, { token: ctx.staff, body: {} });
     assert.ok([401, 403].includes(denied.status));

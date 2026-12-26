@@ -48,7 +48,9 @@ export type AccountRole =
   | 'COGS'
   | 'INVENTORY_ADJUSTMENT'
   | 'INVENTORY_REVALUATION'
-  | 'CASH_ROUNDING';
+  | 'CASH_ROUNDING'
+  | 'CASH_DISCOUNT_LOSS'
+  | 'CASH_DISCOUNT_GAIN';
 
 /** Operational accounts created per company on first use. Codes are stable identifiers. */
 export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: string; type: FinancialAccountType; reportGroup: string; reconcilable: boolean }> = [
@@ -73,6 +75,9 @@ export const DEFAULT_ACCOUNTS: Array<{ role: AccountRole; code: string; name: st
   { role: 'WITHHOLDING_PAYABLE_4_2', code: '2330', name: 'Utang PPh Final Pasal 4(2)', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'WITHHOLDING_PAYABLE_21', code: '2340', name: 'Utang PPh Pasal 21', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
   { role: 'WITHHOLDING_PAYABLE_22', code: '2350', name: 'Utang PPh Pasal 22', type: 'LIABILITY', reportGroup: 'CURRENT_LIABILITY', reconcilable: false },
+  // Early payment discounts (Odoo cash discount write-off accounts)
+  { role: 'CASH_DISCOUNT_GAIN', code: '4920', name: 'Potongan Pembelian (Bayar Lebih Awal)', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },
+  { role: 'CASH_DISCOUNT_LOSS', code: '5500', name: 'Potongan Penjualan (Bayar Lebih Awal)', type: 'EXPENSE', reportGroup: 'OTHER_EXPENSE', reconcilable: false },
   { role: 'SALES_REVENUE', code: '4100', name: 'Pendapatan Penjualan', type: 'INCOME', reportGroup: 'OPERATING_REVENUE', reconcilable: false },
   // POS cash rounding differences (Phase 17.2c): credit when rounded up, debit when rounded down
   { role: 'CASH_ROUNDING', code: '4910', name: 'Selisih Pembulatan Kas', type: 'INCOME', reportGroup: 'OTHER_INCOME', reconcilable: false },

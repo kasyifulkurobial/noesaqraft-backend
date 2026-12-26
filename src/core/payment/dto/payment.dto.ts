@@ -105,6 +105,10 @@ export class CreatePaymentProviderDto {
   cancelMsg?: string | null;
 
   @IsOptional()
+  @IsIn(['DOCUMENT', 'CUSTOMER'])
+  communication?: 'DOCUMENT' | 'CUSTOMER';
+
+  @IsOptional()
   @IsArray()
   @IsUUID('4', { each: true })
   @ArrayMaxSize(100)
@@ -198,6 +202,10 @@ export class UpdatePaymentProviderDto {
   @IsString()
   @MaxLength(PAYMENT_TEXT_MAX)
   cancelMsg?: string | null;
+
+  @IsOptional()
+  @IsIn(['DOCUMENT', 'CUSTOMER'])
+  communication?: 'DOCUMENT' | 'CUSTOMER';
 
   @IsOptional()
   @IsArray()

@@ -4,7 +4,10 @@ import { PdfService, taxRowsFor } from '../../common/pdf/pdf.service';
 import { InvoicesService, InvoicingActor } from './invoices.service';
 import { PaymentsService } from './payments.service';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
-import { describeTaxId } from '@nusa-erp/core-manifest';
+import { computePaymentSchedule, describeTaxId, type PaymentTermDelayType } from '@nusa-erp/core-manifest';
+import { Prisma } from '@prisma/client';
+import { formatIdr } from './invoicing.constants';
+import { TaxesService } from '../../core/taxes/taxes.service';
 
 const TITLES = {
   CUSTOMER_INVOICE: 'FAKTUR PENJUALAN',
@@ -26,6 +29,7 @@ export class InvoicingPdfService {
     private readonly invoices: InvoicesService,
     private readonly payments: PaymentsService,
     private readonly companyProfile: CompanyProfileService,
+    private readonly taxes: TaxesService,
   ) {}
 
   async invoicePdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {
@@ -64,6 +68,7 @@ export class InvoicingPdfService {
       subtotal: Number(inv.subtotal),
       discountTotal: Number(inv.discountTotal),
       taxRows: taxRowsFor(inv.lines, inv.untaxedTotal),
+      roundingAmount: Number(inv.cashRoundingAmount),
       totalAmount: Number(inv.totalAmount),
       summaryRows:
         inv.status === 'POSTED'
@@ -72,10 +77,30 @@ export class InvoicingPdfService {
               { label: 'SISA TAGIHAN:', amount: Number(inv.amountDue), bold: true },
             ]
           : [],
-      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.paymentReference ? `Referensi pembayaran: ${inv.paymentReference}` : null, inv.notes, ...(await this.legalNotes(actor, inv.lines))].filter(Boolean).join('\n') || null,
+      notes: [inv.originDocumentNumber ? `Dokumen sumber: ${inv.originDocumentNumber}` : null, inv.paymentReference ? `Referensi pembayaran: ${inv.paymentReference}` : null, inv.notes, ...(await this.termNotes(actor, inv)), ...(await this.legalNotes(actor, inv.lines)), ...(isCustomer ? await this.positionNotes(actor, inv.partnerId) : [])].filter(Boolean).join('\n') || null,
       footerNote: NOT_TAX_DOCUMENT,
     });
     return { buffer, filename: `${number.replace(/\//g, '-')}.pdf` };
+  }
+
+  /** The payment term's text, the early payment discount and, when asked for, the installment dates (Odoo invoice report) */
+  private async termNotes(actor: InvoicingActor, inv: Awaited<ReturnType<InvoicesService['get']>>): Promise<string[]> {
+    if (!inv.paymentTermId || inv.documentType.endsWith('CREDIT_NOTE')) return [];
+    const term = await this.prisma.paymentTerm.findFirst({
+      where: { id: inv.paymentTermId, tenantId: actor.tenantId, companyId: actor.companyId },
+      include: { lines: { orderBy: { sequence: 'asc' } } },
+    });
+    if (!term) return [];
+    const discount = inv.earlyDiscount
+      ? `Diskon bayar lebih awal: bayar ${formatIdr(new Prisma.Decimal(inv.earlyDiscount.due))} jika dibayar paling lambat ${idDate(inv.earlyDiscount.date)}.`
+      : null;
+    const installments =
+      term.displayOnInvoice && term.lines.length > 1
+        ? computePaymentSchedule({ lines: term.lines.map((l) => ({ ...l, value: l.value.toFixed(2), delayType: l.delayType as PaymentTermDelayType | null })) }, Number(inv.totalAmount), inv.invoiceDate).map(
+            (s, i) => `Angsuran ${i + 1}: ${formatIdr(new Prisma.Decimal(s.amount))}, jatuh tempo ${idDate(s.dueDate)}.`,
+          )
+        : [];
+    return [term.note, discount, ...installments].filter((n): n is string => Boolean(n));
   }
 
   /** Legal mentions of the taxes on the document, each once */
@@ -84,6 +109,13 @@ export class InvoicingPdfService {
     if (!ids.length) return [];
     const codes = await this.prisma.taxCode.findMany({ where: { companyId: actor.companyId, id: { in: ids }, legalNotes: { not: null } }, select: { legalNotes: true } });
     return [...new Set(codes.map((c) => c.legalNotes!))];
+  }
+
+  /** Foreign tax ID and legal note of the customer's fiscal position */
+  // shortcut: read from the current position like the tax legal notes, snapshot on posting if a reprint must never change
+  private async positionNotes(actor: InvoicingActor, partnerId: string): Promise<string[]> {
+    const { position } = await this.taxes.fiscalMapper(actor.tenantId, actor.companyId, partnerId);
+    return [position?.foreignVat ? `ID Pajak: ${position.foreignVat}` : null, position?.note ?? null].filter((n): n is string => Boolean(n));
   }
 
   async paymentPdf(actor: InvoicingActor, id: string): Promise<{ buffer: Buffer; filename: string }> {

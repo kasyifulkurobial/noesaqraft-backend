@@ -59,6 +59,7 @@ const detailInclude = {
   reversedInvoice: { select: invoiceRefSelect },
   creditNotes: { select: invoiceRefSelect, orderBy: { createdAt: 'asc' } },
   createdBy: { select: { fullName: true } },
+  cashRounding: { select: { name: true } },
   lines: {
     orderBy: { sequence: 'asc' },
     include: { downPaymentInvoice: { select: { documentNumber: true } } },
@@ -132,6 +133,15 @@ export class InvoicingRepository {
       creditNotes: inv.creditNotes.map(toRef),
       notes: inv.notes,
       version: inv.version,
+      cashRoundingId: inv.cashRoundingId,
+      cashRoundingName: inv.cashRounding?.name ?? null,
+      taxDiscountPercent: inv.taxDiscountPercent.toFixed(2),
+      earlyDiscount:
+        inv.status === 'POSTED' && inv.earlyDiscountDate && inv.earlyDiscountAmount && inv.amountPaid.isZero()
+          ? { date: inv.earlyDiscountDate.toISOString(), amount: inv.earlyDiscountAmount.toFixed(2), due: inv.totalAmount.sub(inv.earlyDiscountAmount).toFixed(2) }
+          : null,
+      cashRoundingStrategy: inv.cashRoundingStrategy as InvoiceDetailDto['cashRoundingStrategy'],
+      cashRoundingAmount: inv.cashRoundingAmount.toFixed(2),
       postedAt: inv.postedAt?.toISOString() ?? null,
       cancelledAt: inv.cancelledAt?.toISOString() ?? null,
       cancelReason: inv.cancelReason,

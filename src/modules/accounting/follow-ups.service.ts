@@ -1,11 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { DunningLevelDto, FollowUpInvoiceDto, FollowUpLogDto, FollowUpPartnerDto } from '@nusa-erp/core-manifest';
+import type { DunningLevelDto, FollowUpInvoiceDto, FollowUpLogDto, FollowUpOptionsDto, FollowUpPartnerDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { MailService } from '../../common/mail/mail.service';
 import { PdfService } from '../../common/pdf/pdf.service';
 import { CompanyProfileService } from '../../core/companies/company-profile.service';
+import { assertCompanyUser, companyUsers } from '../../core/modules/company-users';
+import { ActivitiesService } from '../../core/collaboration/activities.service';
+import { InvoicingPdfService } from '../invoicing/invoicing-pdf.service';
 import type { AccountingActor } from './accounts.service';
 import type { SendFollowUpDto, UpdateDunningLevelDto } from './dto/analytic.dto';
 
@@ -39,7 +42,7 @@ const DEFAULT_LEVELS = [
   },
 ];
 
-/** Customer payment follow-ups: overdue invoices per customer, three reminder levels, a log of what was sent. */
+/** Customer payment follow-ups: overdue invoices per customer, the reminder levels, a log of what was sent. */
 @Injectable()
 export class FollowUpsService {
   constructor(
@@ -48,7 +51,11 @@ export class FollowUpsService {
     private readonly mail: MailService,
     private readonly pdf: PdfService,
     private readonly companyProfile: CompanyProfileService,
+    private readonly activities: ActivitiesService,
+    private readonly invoicePdfs: InvoicingPdfService,
   ) {}
+
+  private readonly logger = new Logger(FollowUpsService.name);
 
   // ---------------------------------------------------------------
   // LEVELS
@@ -62,24 +69,100 @@ export class FollowUpsService {
         skipDuplicates: true,
       });
     }
-    const levels = await this.prisma.dunningLevel.findMany({ where: { companyId: actor.companyId }, orderBy: { sequence: 'asc' } });
-    return levels.map(toLevelDto);
+    const levels = await this.prisma.dunningLevel.findMany({ where: { companyId: actor.companyId }, orderBy: [{ delayDays: 'asc' }, { sequence: 'asc' }] });
+    const typeIds = levels.map((l) => l.activityTypeId).filter((v): v is string => Boolean(v));
+    const types = typeIds.length ? await this.prisma.activityType.findMany({ where: { id: { in: typeIds }, companyId: actor.companyId }, select: { id: true, name: true } }) : [];
+    // Levels are numbered by their delay, as in Odoo: the stored sequence only keeps rows unique
+    return levels.map((l, i) => toLevelDto(l, i + 1, types.find((t) => t.id === l.activityTypeId)?.name ?? null));
+  }
+
+  async options(actor: AccountingActor): Promise<FollowUpOptionsDto> {
+    const [users, types] = await Promise.all([
+      companyUsers(this.prisma, actor.tenantId, actor.companyId),
+      this.activities.listActivityTypes({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId ?? '' }),
+    ]);
+    return { users, activityTypes: types.map((t) => ({ id: t.id, name: t.name })) };
+  }
+
+  async createLevel(actor: AccountingActor, dto: UpdateDunningLevelDto): Promise<DunningLevelDto> {
+    if (!dto.name?.trim() || dto.delayDays === undefined) throw new BadRequestException('Enter a description and the number of days after the due date');
+    await this.listLevels(actor); // the default levels exist before the first own one
+    const data = await this.levelData(actor, dto);
+    const created = await this.withLevelLock(actor, async (tx) => {
+      await this.assertDelayFree(tx, actor, dto.delayDays!);
+      const last = await tx.dunningLevel.aggregate({ where: { companyId: actor.companyId }, _max: { sequence: true } });
+      return tx.dunningLevel.create({
+        data: {
+          subject: DEFAULT_LEVELS[0]!.subject,
+          body: DEFAULT_LEVELS[0]!.body,
+          ...data,
+          name: dto.name!.trim(),
+          delayDays: dto.delayDays!,
+          sequence: (last._max.sequence ?? 0) + 1,
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+        },
+      });
+    });
+    await this.auditLevel(actor, 'created', created.id, dto);
+    return (await this.listLevels(actor)).find((l) => l.id === created.id)!;
   }
 
   async updateLevel(actor: AccountingActor, id: string, dto: UpdateDunningLevelDto): Promise<DunningLevelDto> {
-    const levels = await this.listLevels(actor);
-    const current = levels.find((l) => l.id === id);
+    const current = (await this.listLevels(actor)).find((l) => l.id === id);
     if (!current) throw new NotFoundException('Follow-up level not found');
-    const delay = dto.delayDays ?? current.delayDays;
-    // Levels escalate: each one needs a longer delay than the previous
-    const before = levels.find((l) => l.sequence === current.sequence - 1);
-    const after = levels.find((l) => l.sequence === current.sequence + 1);
-    if ((before && delay <= before.delayDays) || (after && delay >= after.delayDays)) {
-      throw new BadRequestException('The delay must be longer than the previous level and shorter than the next one');
+    const data = await this.levelData(actor, dto, current);
+    await this.withLevelLock(actor, async (tx) => {
+      if (dto.delayDays !== undefined) await this.assertDelayFree(tx, actor, dto.delayDays, id);
+      await tx.dunningLevel.update({ where: { id }, data });
+    });
+    await this.auditLevel(actor, 'updated', id, dto);
+    return (await this.listLevels(actor)).find((l) => l.id === id)!;
+  }
+
+  async deleteLevel(actor: AccountingActor, id: string): Promise<{ deleted: true; id: string }> {
+    const levels = await this.listLevels(actor);
+    if (!levels.some((l) => l.id === id)) throw new NotFoundException('Follow-up level not found');
+    // With none left the default levels would come back on the next read
+    if (levels.length === 1) throw new BadRequestException('Keep at least one follow-up level: switch it off instead');
+    if (await this.prisma.dunningLog.count({ where: { levelId: id } })) {
+      throw new ConflictException('This level was used in reminders and cannot be deleted. Archive it instead.');
     }
-    const updated = await this.prisma.dunningLevel.update({ where: { id }, data: { ...dto } });
-    await this.audit.log({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, action: 'accounting.follow-up-level.updated', entity: 'DunningLevel', entityId: id, payload: { ...dto } });
-    return toLevelDto(updated);
+    await this.prisma.dunningLevel.delete({ where: { id } });
+    await this.auditLevel(actor, 'deleted', id, {});
+    return { deleted: true, id };
+  }
+
+  /** The fields to store, with every reference checked against this company */
+  private async levelData(actor: AccountingActor, dto: UpdateDunningLevelDto, current?: DunningLevelDto) {
+    const createActivity = dto.createActivity ?? current?.createActivity ?? false;
+    const activityTypeId = dto.activityTypeId !== undefined ? dto.activityTypeId : current?.activityTypeId ?? null;
+    if (createActivity && !activityTypeId) throw new BadRequestException('Choose the activity type to schedule');
+    if (dto.activityTypeId) {
+      const type = await this.prisma.activityType.findFirst({ where: { id: dto.activityTypeId, tenantId: actor.tenantId, companyId: actor.companyId }, select: { id: true } });
+      if (!type) throw new BadRequestException('The activity type was not found');
+    }
+    if (dto.activityUserId) await assertCompanyUser(this.prisma, actor.tenantId, actor.companyId, dto.activityUserId, 'The responsible user');
+    for (const userId of dto.followerIds ?? []) await assertCompanyUser(this.prisma, actor.tenantId, actor.companyId, userId, 'A follower');
+    // A validated DTO carries every property, unset ones as undefined: those must not hide the defaults of a new level
+    const set = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined)) as UpdateDunningLevelDto;
+    return { ...set, ...(set.name !== undefined ? { name: set.name.trim() } : {}) };
+  }
+
+  private withLevelLock<T>(actor: AccountingActor, run: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`dunning-levels:${actor.companyId}`}))`;
+      return run(tx);
+    });
+  }
+
+  private async assertDelayFree(tx: Prisma.TransactionClient, actor: AccountingActor, delayDays: number, exceptId?: string) {
+    const clash = await tx.dunningLevel.findFirst({ where: { companyId: actor.companyId, delayDays, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { name: true } });
+    if (clash) throw new BadRequestException(`"${clash.name}" already uses ${delayDays} days: each level needs its own number of days`);
+  }
+
+  private auditLevel(actor: AccountingActor, what: string, id: string, dto: UpdateDunningLevelDto) {
+    return this.audit.log({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, action: `accounting.follow-up-level.${what}`, entity: 'DunningLevel', entityId: id, payload: { ...dto } });
   }
 
   // ---------------------------------------------------------------
@@ -147,16 +230,43 @@ export class FollowUpsService {
     const level = dto.levelId ? levels.find((l) => l.id === dto.levelId) : levels.find((l) => l.id === row.suggestedLevel?.id);
     if (!level) throw new BadRequestException(dto.levelId ? 'Follow-up level not found' : 'No follow-up level applies yet: the oldest invoice is not overdue long enough');
     if (!level.isActive) throw new BadRequestException('This follow-up level is inactive');
-    const { fill, letter } = await this.compose(actor, row, level);
     const byEmail = !dto.recordOnly;
+    if (byEmail && !level.sendEmail) throw new BadRequestException(`Email is not switched on for the "${level.name}" level. Record the reminder instead.`);
     if (byEmail && !row.email) throw new BadRequestException('The customer has no email address. Add one, or record the reminder without sending.');
+    return this.deliver(actor, row, level, byEmail, Boolean(dto.sendAgain));
+  }
+
+  /** Levels marked Automatic: each is sent once to a customer for the invoices that are overdue now. Returns how many went out. */
+  async runAutomatic(actor: AccountingActor): Promise<number> {
+    const levels = await this.listLevels(actor);
+    let sent = 0;
+    for (const row of await this.list(actor)) {
+      const level = levels.find((l) => l.id === row.suggestedLevel?.id);
+      if (!level?.isAutomatic) continue;
+      if (level.sendEmail && (!row.email || !this.mail.isConfigured())) continue;
+      // Rows list the oldest invoice first: a reminder of this level since its due date means it was already sent
+      const since = new Date(row.invoices[0]!.dueDate);
+      if (await this.prisma.dunningLog.count({ where: { companyId: actor.companyId, partnerId: row.partnerId, levelId: level.id, sentAt: { gte: since } } })) continue;
+      try {
+        await this.deliver(actor, row, level, level.sendEmail, false);
+        sent++;
+      } catch (err) {
+        this.logger.warn(`Automatic reminder to ${row.partnerName} not sent: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return sent;
+  }
+
+  private async deliver(actor: AccountingActor, row: FollowUpPartnerDto, level: DunningLevelDto, byEmail: boolean, sendAgain: boolean): Promise<FollowUpLogDto> {
+    const { partnerId } = row;
+    const { fill, letter } = await this.compose(actor, row, level);
 
     // The reminder is claimed (logged) before the email goes out: the "already sent" check and the log row are written together
     // under a lock per customer and level, so two clicks at once cannot both pass the check and send twice. Nothing holds the
     // transaction while the email is sent.
     const log = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`dunning:${actor.companyId}:${partnerId}:${level.id}`}))`;
-      if (!dto.sendAgain) {
+      if (!sendAgain) {
         const recent = await tx.dunningLog.findFirst({
           where: { tenantId: actor.tenantId, companyId: actor.companyId, partnerId, levelId: level.id, sentAt: { gte: new Date(Date.now() - 7 * DAY_MS) } },
           orderBy: { sentAt: 'desc' },
@@ -186,6 +296,11 @@ export class FollowUpsService {
 
     if (byEmail) {
       try {
+        // shortcut: the 20 oldest invoices are attached, so that the mail stays within what mail servers accept
+        const invoices = level.attachInvoices ? await Promise.all(row.invoices.slice(0, 20).map((i) => this.invoicePdfs.invoicePdf(actor, i.id))) : [];
+        const followers = level.followerIds.length
+          ? await this.prisma.user.findMany({ where: { id: { in: level.followerIds }, tenantId: actor.tenantId, isActive: true, memberships: { some: { companyId: actor.companyId, isActive: true } } }, select: { email: true } })
+          : [];
         await this.mail.sendDocumentEmail(
           { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId },
           {
@@ -196,7 +311,9 @@ export class FollowUpsService {
             documentType: 'FOLLOW_UP',
             documentId: partnerId,
             documentNumber: `FU-L${level.sequence}`,
-            attachment: { buffer: letter, filename: letterName(level.sequence, row.partnerName) },
+            attachment: level.printLetter ? { buffer: letter, filename: letterName(level.sequence, row.partnerName) } : null,
+            extraAttachments: invoices,
+            cc: followers.map((u) => u.email),
           },
         );
       } catch (err) {
@@ -214,7 +331,35 @@ export class FollowUpsService {
       entityId: log.id,
       payload: { partnerId, level: level.name, channel, overdueAmount: row.overdueAmount },
     });
+    if (level.createActivity) await this.scheduleActivity(actor, row, level);
     return toLogDto(log, row.partnerName);
+  }
+
+  /** The reminder is already out: a problem here is logged, not reported as a failed reminder */
+  private async scheduleActivity(actor: AccountingActor, row: FollowUpPartnerDto, level: DunningLevelDto) {
+    try {
+      let assignee = level.activityUserId;
+      if (!assignee) {
+        const invoice = await this.prisma.invoice.findUnique({ where: { id: row.invoices[0]!.id }, select: { createdById: true, salesOrder: { select: { salespersonId: true } } } });
+        assignee = invoice?.salesOrder?.salespersonId ?? invoice?.createdById ?? actor.userId;
+      }
+      if (!assignee || !level.activityTypeId) throw new Error('no responsible user or activity type');
+      await this.activities.createActivity(
+        { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId ?? assignee },
+        {
+          documentType: 'CONTACT',
+          documentId: row.partnerId,
+          documentNumber: row.partnerName,
+          activityTypeId: level.activityTypeId,
+          summary: level.activitySummary?.trim() || `${level.name}: follow up ${row.partnerName}`,
+          note: level.activityNote,
+          dueDate: new Date().toISOString().slice(0, 10),
+          assignedToId: assignee,
+        },
+      );
+    } catch (err) {
+      this.logger.warn(`Follow-up activity for ${row.partnerName} not scheduled: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /** The reminder letter as PDF (Indonesian), for the level given or the one the customer has reached. */
@@ -283,8 +428,9 @@ export class FollowUpsService {
   }
 }
 
-function toLevelDto(l: { id: string; sequence: number; name: string; delayDays: number; subject: string; body: string; isActive: boolean }): DunningLevelDto {
-  return { id: l.id, sequence: l.sequence, name: l.name, delayDays: l.delayDays, subject: l.subject, body: l.body, isActive: l.isActive };
+function toLevelDto(l: Prisma.DunningLevelGetPayload<object>, sequence: number, activityTypeName: string | null): DunningLevelDto {
+  const { tenantId: _t, companyId: _c, createdAt: _a, updatedAt: _u, sequence: _s, ...fields } = l;
+  return { ...fields, sequence, activityTypeName };
 }
 
 function toLogDto(

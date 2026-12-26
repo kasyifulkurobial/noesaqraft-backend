@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { jakartaDay } from '../../common/date-range';
 import { documentDateOf } from '../../common/document-date';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, FinancialJournal } from '@prisma/client';
+import { Prisma, FinancialJournal, Invoice } from '@prisma/client';
+import { taxPostings } from '../../core/taxes/tax-distribution';
 import type { PaginatedResult, PaymentDetailDto, PaymentListItemDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { InvoicingRepository } from './invoicing.repository';
@@ -159,12 +160,22 @@ export class PaymentsService {
           if (!account) throw new BadRequestException('The difference account was not found or is inactive');
           if (isControlRole(account.role)) throw new BadRequestException('The difference cannot be written off to a receivable or payable account');
           writeoffAccountId = account.id;
-        } else if (total.lt(allocated)) {
+        } else if (dto.differenceHandling !== 'EARLY_DISCOUNT' && total.lt(allocated)) {
           throw new BadRequestException(`The amount ${formatIdr(total)} is less than the documents it is allocated to (${formatIdr(allocated)}). Mark the difference as written off, or allocate less.`);
         }
-        // "Keep open": what is not allocated stays on the partner as a credit to apply later
-        const remainder = writeOff ? new Prisma.Decimal(0) : difference;
         const paymentDate = dto.paymentDate ? new Date(dto.paymentDate) : jakartaDay();
+        // Early payment discount (Odoo): the documents are paid in full with less money, the server books the difference
+        const early = dto.differenceHandling === 'EARLY_DISCOUNT';
+        const discounted = early
+          ? allocations.filter((a) => a.doc.earlyDiscountDate && a.doc.earlyDiscountAmount && a.doc.amountPaid.isZero() && a.amount.eq(a.doc.totalAmount) && jakartaDay(paymentDate) <= jakartaDay(a.doc.earlyDiscountDate))
+          : [];
+        if (early) {
+          if (!discounted.length) throw new BadRequestException('No document of this payment has an early payment discount available on that date (it must be unpaid and paid in full)');
+          const expected = allocated.sub(sum(discounted.map((a) => a.doc.earlyDiscountAmount!)));
+          if (!total.eq(expected)) throw new BadRequestException(`With the early payment discount the amount is ${formatIdr(expected)}`);
+        }
+        // "Keep open": what is not allocated stays on the partner as a credit to apply later
+        const remainder = writeOff || early ? new Prisma.Decimal(0) : difference;
         const direction = meta.settlementDirection;
         const methodLine = methodOf(journal, direction, dto.methodLine);
         const paymentNumber = await this.paymentNumber(tx, actor, journal, direction, paymentDate);
@@ -197,6 +208,7 @@ export class PaymentsService {
         // Inbound: cash/bank up, receivable (or payable refund) down. Outbound is the mirror.
         const partnerAccount = await this.ledger.accountByRole(tx, actor.companyId, meta.side === 'CUSTOMER' ? 'RECEIVABLE' : 'PAYABLE');
         const inbound = direction === 'INBOUND';
+        const discountLines = await this.earlyDiscountLines(tx, actor.companyId, meta.side, inbound, discounted.map((a) => a.doc));
         await this.ledger.post(tx, {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
@@ -214,6 +226,7 @@ export class PaymentsService {
               label: `Pelunasan ${a.doc.documentNumber}`,
               ...(inbound ? { credit: a.amount } : { debit: a.amount }),
             })),
+            ...discountLines.map((l) => ({ ...l, partnerId: partner.id })),
             ...(writeOff && writeoffAccountId
               ? [{
                   accountId: writeoffAccountId,
@@ -238,7 +251,8 @@ export class PaymentsService {
           paymentNumber,
           amount: total.toFixed(2),
           documents: ids,
-          differenceHandling: writeOff ? 'WRITE_OFF' : 'KEEP_OPEN',
+          differenceHandling: early ? 'EARLY_DISCOUNT' : writeOff ? 'WRITE_OFF' : 'KEEP_OPEN',
+          earlyDiscountDocuments: discounted.map((a) => a.doc.documentNumber),
           writtenOffAmount: payment.writtenOffAmount.toFixed(2),
           writeoffAccountId,
           unallocatedAmount: remainder.toFixed(2),
@@ -255,6 +269,33 @@ export class PaymentsService {
     }
 
     return this.get(actor, paymentId);
+  }
+
+  /**
+   * Journal items of an early payment discount (Odoo cash discount write-off). "On early payment" also takes back the tax share
+   * from the tax accounts; the other computations book the whole discount on the cash discount account.
+   */
+  private async earlyDiscountLines(tx: Prisma.TransactionClient, companyId: string, side: 'CUSTOMER' | 'VENDOR', inbound: boolean, docs: Invoice[]) {
+    const lines: Array<{ accountId: string; label: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }> = [];
+    const entry = (accountId: string, label: string, amount: Prisma.Decimal) => {
+      // Money received short is a debit, money paid short a credit
+      if (!amount.isZero()) lines.push({ accountId, label, ...(inbound ? { debit: amount } : { credit: amount }) });
+    };
+    for (const doc of docs) {
+      let base = doc.earlyDiscountAmount!;
+      if (doc.earlyDiscountComputation === 'included' && !doc.taxTotal.isZero()) {
+        const docLines = await tx.invoiceLine.findMany({ where: { invoiceId: doc.id } });
+        for (const part of await taxPostings(tx, companyId, docLines, 'invoice')) {
+          const share = money(part.amount.mul(doc.earlyDiscountAmount!).div(doc.totalAmount));
+          const account = part.accountId ?? (await this.ledger.accountByRole(tx, companyId, side === 'CUSTOMER' ? 'VAT_OUTPUT' : 'VAT_INPUT')).id;
+          entry(account, `Potongan PPN ${doc.documentNumber}`, share);
+          base = base.sub(share);
+        }
+      }
+      const discountAccount = await this.ledger.accountByRole(tx, companyId, side === 'CUSTOMER' ? 'CASH_DISCOUNT_LOSS' : 'CASH_DISCOUNT_GAIN');
+      entry(discountAccount.id, `Diskon bayar lebih awal ${doc.documentNumber}`, base);
+    }
+    return lines;
   }
 
   /**

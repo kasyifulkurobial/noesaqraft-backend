@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PaymentTerm, PaymentTermLine, PaymentTermValueType, Prisma } from '@prisma/client';
-import type { PaymentTermDto, PaymentTermLineDto } from '@nusa-erp/core-manifest';
+import { delayOfLine, type PaymentTermDto, type PaymentTermLineDto } from '@nusa-erp/core-manifest';
 import type { CreatePaymentTermDto, UpdatePaymentTermDto } from './dto/payment-term.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, providedFields } from '../audit/audit.service';
-import { assertPaymentTermLines } from './payment-term-rules';
+import { assertEarlyDiscount, assertPaymentTermLines } from './payment-term-rules';
 import { lockNames, sameName } from '../../common/unique-name';
 
 export interface CommercialActor {
@@ -17,7 +17,7 @@ const DEFAULT_TERMS: Array<{
   name: string;
   note: string;
   sequence: number;
-  lines: Array<{ valueType: PaymentTermValueType; value: number; days: number; endOfMonth: boolean; sequence: number }>;
+  lines: Array<{ valueType: PaymentTermValueType; value: number; days: number; endOfMonth: boolean; delayType?: string; sequence: number }>;
 }> = [
   {
     name: 'Immediate Payment',
@@ -41,7 +41,7 @@ const DEFAULT_TERMS: Array<{
     name: 'End of Following Month',
     note: 'Payment due on the last day of the following month.',
     sequence: 40,
-    lines: [{ valueType: 'BALANCE', value: 100, days: 30, endOfMonth: true, sequence: 10 }],
+    lines: [{ valueType: 'BALANCE', value: 100, days: 0, endOfMonth: false, delayType: 'days_after_end_of_next_month', sequence: 10 }],
   },
   {
     name: '50% Advance, 50% on Delivery',
@@ -62,6 +62,7 @@ function toLineDto(l: PaymentTermLine): PaymentTermLineDto {
     value: l.value.toFixed(2),
     days: l.days,
     endOfMonth: l.endOfMonth,
+    ...delayOfLine(l as Parameters<typeof delayOfLine>[0]),
     sequence: l.sequence,
   };
 }
@@ -74,9 +75,37 @@ function toDto(t: PaymentTerm & { lines: PaymentTermLine[] }): PaymentTermDto {
     note: t.note,
     sequence: t.sequence,
     isActive: t.isActive,
+    earlyDiscount: t.earlyDiscount,
+    discountPercent: t.discountPercent.toFixed(2),
+    discountDays: t.discountDays,
+    discountComputation: t.discountComputation as PaymentTermDto['discountComputation'],
+    displayOnInvoice: t.displayOnInvoice,
     lines: (t.lines || []).map(toLineDto),
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
+  };
+}
+
+function lineData(l: CreatePaymentTermDto['lines'][number], idx: number) {
+  return {
+    valueType: l.valueType,
+    value: new Prisma.Decimal(l.value || 0),
+    days: l.days || 0,
+    endOfMonth: Boolean(l.endOfMonth),
+    delayType: l.delayType ?? null,
+    daysNextMonth: l.daysNextMonth ?? 10,
+    sequence: l.sequence ?? (idx + 1) * 10,
+  };
+}
+
+/** Only the discount fields that were sent */
+function discountData(dto: UpdatePaymentTermDto) {
+  return {
+    earlyDiscount: dto.earlyDiscount,
+    discountPercent: dto.discountPercent === undefined ? undefined : new Prisma.Decimal(dto.discountPercent),
+    discountDays: dto.discountDays,
+    discountComputation: dto.discountComputation,
+    displayOnInvoice: dto.displayOnInvoice,
   };
 }
 
@@ -105,6 +134,7 @@ export class PaymentTermsService {
               value: new Prisma.Decimal(l.value),
               days: l.days,
               endOfMonth: l.endOfMonth,
+              delayType: l.delayType,
               sequence: l.sequence,
             })),
           },
@@ -152,6 +182,7 @@ export class PaymentTermsService {
       throw new BadRequestException('Payment term must have at least one line');
     }
     assertPaymentTermLines(dto.lines);
+    assertEarlyDiscount(dto.earlyDiscount ?? false, dto.discountPercent ?? 2, dto.discountDays ?? 10, dto.lines);
 
     const created = await this.prisma.$transaction(async (tx) => {
       await this.assertNameFree(tx, actor.companyId, name);
@@ -163,15 +194,10 @@ export class PaymentTermsService {
           note: dto.note?.trim() || null,
           sequence: dto.sequence ?? 10,
           isActive: dto.isActive ?? true,
+          ...discountData(dto),
           createdById: actor.userId,
           lines: {
-            create: dto.lines.map((l, idx) => ({
-              valueType: l.valueType,
-              value: new Prisma.Decimal(l.value || 0),
-              days: l.days || 0,
-              endOfMonth: Boolean(l.endOfMonth),
-              sequence: l.sequence ?? (idx + 1) * 10,
-            })),
+            create: dto.lines.map(lineData),
           },
         },
         include: { lines: { orderBy: { sequence: 'asc' } } },
@@ -199,20 +225,19 @@ export class PaymentTermsService {
     if (!term) throw new NotFoundException(`Payment term with id ${id} not found`);
 
     if (dto.lines) assertPaymentTermLines(dto.lines);
+    assertEarlyDiscount(
+      dto.earlyDiscount ?? term.earlyDiscount,
+      dto.discountPercent ?? Number(term.discountPercent),
+      dto.discountDays ?? term.discountDays,
+      dto.lines ?? term.lines.map((l) => ({ valueType: l.valueType, value: Number(l.value) })),
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.name) await this.assertNameFree(tx, actor.companyId, dto.name.trim(), id);
       if (dto.lines) {
         await tx.paymentTermLine.deleteMany({ where: { paymentTermId: id } });
         await tx.paymentTermLine.createMany({
-          data: dto.lines.map((l, idx) => ({
-            paymentTermId: id,
-            valueType: l.valueType,
-            value: new Prisma.Decimal(l.value || 0),
-            days: l.days || 0,
-            endOfMonth: Boolean(l.endOfMonth),
-            sequence: l.sequence ?? (idx + 1) * 10,
-          })),
+          data: dto.lines.map((l, idx) => ({ paymentTermId: id, ...lineData(l, idx) })),
         });
       }
 
@@ -223,6 +248,7 @@ export class PaymentTermsService {
           ...(dto.note !== undefined ? { note: dto.note?.trim() || null } : {}),
           ...(dto.sequence !== undefined ? { sequence: dto.sequence } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+          ...discountData(dto),
           version: { increment: 1 },
         },
         include: { lines: { orderBy: { sequence: 'asc' } } },
@@ -248,6 +274,16 @@ export class PaymentTermsService {
     });
     if (!term) throw new NotFoundException(`Payment term with id ${id} not found`);
 
+    // Odoo: a payment term documents refer to is archived, not deleted
+    const used = { paymentTermId: id };
+    const uses = await Promise.all([
+      this.prisma.invoice.count({ where: used }),
+      this.prisma.salesOrder.count({ where: used }),
+      this.prisma.purchaseOrder.count({ where: used }),
+    ]);
+    if (uses.some((n) => n > 0)) {
+      throw new ConflictException('This payment term is used on documents and cannot be deleted. Archive it instead.');
+    }
     await this.prisma.paymentTerm.delete({ where: { id } });
 
     await this.audit.log({

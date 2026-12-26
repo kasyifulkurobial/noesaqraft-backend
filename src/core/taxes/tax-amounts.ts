@@ -19,6 +19,7 @@ export function taxedLineAmounts(
   discountPercent: Prisma.Decimal.Value,
   tax: TaxRule | null = null,
   withholdingTax: WithholdingTaxRule | null = null,
+  cashDiscountPercent: Prisma.Decimal.Value = 0,
 ) {
   const r = computeTaxedLine({
     quantity: new Prisma.Decimal(quantity).toString(),
@@ -26,6 +27,7 @@ export function taxedLineAmounts(
     discountPercent: new Prisma.Decimal(discountPercent).toString(),
     tax,
     withholdingTax,
+    cashDiscountPercent: new Prisma.Decimal(cashDiscountPercent).toString(),
   });
   const d = (v: string) => new Prisma.Decimal(v);
   return {
@@ -211,11 +213,32 @@ export function taxedLineDto(line: StoredTaxLine): TaxedLineFields {
 }
 
 /** API representation of a stored document's tax totals (TaxedDocumentFields). */
-export function taxedDocumentDto(doc: { totalAmount: Prisma.Decimal; taxTotal: Prisma.Decimal; withholdingTaxTotal?: Prisma.Decimal }): TaxedDocumentFields {
+export function taxedDocumentDto(doc: { totalAmount: Prisma.Decimal; taxTotal: Prisma.Decimal; withholdingTaxTotal?: Prisma.Decimal; cashRoundingStrategy?: string | null; cashRoundingAmount?: Prisma.Decimal }): TaxedDocumentFields {
   const wht = doc.withholdingTaxTotal ?? ZERO;
+  // A rounding line is part of the total but not of the priced lines ("biggest_tax" is already inside taxTotal)
+  const rounding = doc.cashRoundingStrategy === 'add_invoice_line' ? (doc.cashRoundingAmount ?? ZERO) : ZERO;
   return {
-    untaxedTotal: doc.totalAmount.add(wht).sub(doc.taxTotal).toFixed(2),
+    untaxedTotal: doc.totalAmount.add(wht).sub(doc.taxTotal).sub(rounding).toFixed(2),
     taxTotal: doc.taxTotal.toFixed(2),
     withholdingTaxTotal: wht.toFixed(2),
   };
+}
+
+type RecomputableLine = Parameters<typeof taxRuleOfLine>[0] & Parameters<typeof withholdingRuleOfLine>[0] & {
+  lineKind?: string;
+  quantity: Prisma.Decimal.Value;
+  unitPrice: Prisma.Decimal.Value;
+  discountPercent?: Prisma.Decimal.Value | null;
+};
+
+/**
+ * Early payment discount "Always (upon invoice)": the taxes of the product lines are computed again on the amount after the
+ * discount. 0% gives the normal amounts back. Down payment lines keep their tax: it must match the down payment invoice.
+ */
+export function withTaxDiscount<T>(lines: T[], percent: Prisma.Decimal.Value): T[] {
+  return lines.map((line) => {
+    const l = line as unknown as RecomputableLine;
+    if (l.lineKind !== 'PRODUCT') return line;
+    return { ...line, ...taxedLineAmounts(l.quantity, l.unitPrice, l.discountPercent ?? 0, taxRuleOfLine(l), withholdingRuleOfLine(l), percent) };
+  });
 }

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { FiscalPosition, Prisma, TaxCode, TaxScope, WithholdingTaxCode } from '@prisma/client';
 import type { FiscalMapDto, FiscalPositionDto, TaxCodeDto, TaxDistribution, TaxDistributionLine, WithholdingTaxCodeDto } from '@nusa-erp/core-manifest';
 import { distributionOf } from './tax-distribution';
+import { matchesPosition, positionCriteria } from './fiscal-match';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService, changesOf, providedFields } from '../audit/audit.service';
 import {
@@ -218,15 +219,24 @@ export class TaxesService {
 
   async saveFiscalPosition(actor: TaxActor, dto: FiscalPositionInputDto, id?: string): Promise<FiscalPositionDto> {
     const own = { tenantId: actor.tenantId, companyId: actor.companyId };
-    if (id && !(await this.prisma.fiscalPosition.findFirst({ where: { ...own, id }, select: { id: true } }))) {
-      throw new NotFoundException('Fiscal position not found');
+    const existing = id ? await this.prisma.fiscalPosition.findFirst({ where: { ...own, id } }) : null;
+    if (id && !existing) throw new NotFoundException('Fiscal position not found');
+    const criteria = positionCriteria(dto, existing);
+    if (criteria.foreignVat) {
+      const clash = await this.prisma.fiscalPosition.findFirst({
+        where: { ...own, id: id ? { not: id } : undefined, countryCode: criteria.countryCode, AND: [{ foreignVat: { not: null } }, { foreignVat: { not: criteria.foreignVat } }] },
+        select: { id: true },
+      });
+      if (clash) throw new BadRequestException('A fiscal position with another foreign tax ID already exists in this country');
     }
+    // A new position goes to the end of the detection order unless a priority is given
+    const last = id ? null : await this.prisma.fiscalPosition.aggregate({ where: own, _max: { sequence: true } });
     const data = {
+      ...criteria,
       name: dto.name.trim(),
-      sequence: dto.sequence,
+      sequence: dto.sequence ?? (last ? (last._max.sequence ?? 0) + 10 : undefined),
       autoApply: dto.autoApply,
       vatRequired: dto.vatRequired,
-      countryCode: dto.countryCode === undefined ? undefined : dto.countryCode || null,
       note: dto.note === undefined ? undefined : dto.note?.trim() || null,
       isActive: dto.isActive,
     };
@@ -250,10 +260,21 @@ export class TaxesService {
   }
 
   /** The partner's own position wins; otherwise the first "detect automatically" one that matches (Odoo _get_fiscal_position). */
+  async orderFiscalPositions(actor: TaxActor, ids: string[]): Promise<FiscalPositionDto[]> {
+    const own = { tenantId: actor.tenantId, companyId: actor.companyId };
+    const unique = new Set(ids);
+    const [known, total] = await Promise.all([this.prisma.fiscalPosition.count({ where: { ...own, id: { in: ids } } }), this.prisma.fiscalPosition.count({ where: own })]);
+    // The whole list, or the positions left out would keep numbers that collide with the new ones
+    if (unique.size !== ids.length || known !== ids.length || total !== ids.length) throw new BadRequestException('The list has changed. Reload and try again.');
+    await this.prisma.$transaction(ids.map((id, i) => this.prisma.fiscalPosition.update({ where: { id }, data: { sequence: (i + 1) * 10 } })));
+    await this.audit.log({ ...own, userId: actor.userId, action: 'FISCAL_POSITIONS_REORDERED', entity: 'FiscalPosition', entityId: ids[0] ?? actor.companyId, payload: { ids } });
+    return this.listFiscalPositions(actor);
+  }
+
   private async positionOf(tenantId: string, companyId: string, partnerId: string) {
     const partner = await this.prisma.contact.findFirst({
       where: { id: partnerId, tenantId, companyId },
-      select: { fiscalPositionId: true, taxIdType: true, taxIdNumber: true, addresses: { select: { type: true, isPrimary: true, countryCode: true } } },
+      select: { fiscalPositionId: true, taxIdType: true, taxIdNumber: true, addresses: { select: { type: true, isPrimary: true, countryCode: true, province: true, postalCode: true } } },
     });
     if (!partner) return null;
     const include = { taxes: { where: { isActive: true }, include: { ...SETTINGS }, orderBy: { code: 'asc' as const } } };
@@ -268,7 +289,7 @@ export class TaxesService {
       orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
     });
     const hasVat = partner.taxIdType === 'NPWP' && Boolean(partner.taxIdNumber);
-    return candidates.find((p) => (!p.vatRequired || hasVat) && (!p.countryCode || p.countryCode === address.countryCode)) ?? null;
+    return candidates.find((p) => matchesPosition(p, address, hasVat)) ?? null;
   }
 
   /**
@@ -468,8 +489,8 @@ const SETTINGS = { fiscalPositions: { select: { id: true } }, originalTaxes: { s
 type TaxRow = TaxCode & { fiscalPositions?: Array<{ id: string }>; originalTaxes?: Array<{ id: string }> };
 
 function toPositionDto(p: FiscalPosition): FiscalPositionDto {
-  const { id, name, sequence, autoApply, vatRequired, countryCode, note, isActive } = p;
-  return { id, name, sequence, autoApply, vatRequired, countryCode, note, isActive };
+  const { id, name, sequence, autoApply, vatRequired, countryCode, countryGroup, stateCodes, zipFrom, zipTo, foreignVat, note, isActive } = p;
+  return { id, name, sequence, autoApply, vatRequired, countryCode, countryGroup, stateCodes, zipFrom, zipTo, foreignVat, note, isActive };
 }
 
 function toDto(c: TaxRow, inUse: boolean): TaxCodeDto {

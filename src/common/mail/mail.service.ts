@@ -21,6 +21,10 @@ export interface SendMailOptions {
     buffer: Buffer;
     filename: string;
   } | null;
+  /** More PDFs next to `attachment` */
+  extraAttachments?: Array<{ buffer: Buffer; filename: string }>;
+  /** Copies of the mail */
+  cc?: string[];
 }
 
 export interface SendMailResult {
@@ -95,13 +99,18 @@ export class MailService {
     return this.transporter;
   }
 
+  isConfigured(): boolean {
+    return this.settings() !== null;
+  }
+
   /**
    * Sends an outbound commercial email with an optional PDF attachment and records a MailLog entry (SENT or FAILED) for auditing and
    * customer communication tracking. Throws when the mail was not accepted by the SMTP server.
    */
   async sendDocumentEmail(actor: MailActor, options: SendMailOptions): Promise<SendMailResult> {
-    const hasAttachment = Boolean(options.attachment && options.attachment.buffer && options.attachment.buffer.length > 0);
-    const attachmentName = hasAttachment ? (options.attachment?.filename ?? null) : null;
+    const files = [options.attachment, ...(options.extraAttachments ?? [])].filter((f): f is { buffer: Buffer; filename: string } => Boolean(f?.buffer?.length));
+    const hasAttachment = files.length > 0;
+    const attachmentName = hasAttachment ? files.map((f) => f.filename).join(', ').slice(0, 255) : null;
     const recipientEmail = options.recipientEmail.trim();
     const recipientName = options.recipientName?.trim() || null;
     const subject = options.subject.trim();
@@ -140,9 +149,8 @@ export class MailService {
         to: recipientName ? { name: recipientName, address: recipientEmail } : recipientEmail,
         subject,
         text: options.bodyText.trim(),
-        ...(hasAttachment && options.attachment
-          ? { attachments: [{ filename: options.attachment.filename, content: options.attachment.buffer, contentType: 'application/pdf' }] }
-          : {}),
+        ...(options.cc?.length ? { cc: options.cc } : {}),
+        ...(hasAttachment ? { attachments: files.map((f) => ({ filename: f.filename, content: f.buffer, contentType: 'application/pdf' })) } : {}),
       });
       if (info.rejected?.length) throw new Error(`rejected: ${info.rejected.join(', ')}`);
     } catch (error) {

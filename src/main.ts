@@ -84,6 +84,14 @@ async function bootstrap() {
     }),
   );
 
+  // Dev only: when `nest start --watch` dies, this process would stay behind holding the port (EADDRINUSE next run)
+  if (['dev', 'start:dev'].includes(process.env.npm_lifecycle_event ?? '')) {
+    const watcher = process.ppid;
+    setInterval(() => {
+      if (process.ppid !== watcher) process.exit(0);
+    }, 1000).unref();
+  }
+
   const port = process.env.PORT || 4000;
   await app.listen(port);
   logger.log(`====================================================`);

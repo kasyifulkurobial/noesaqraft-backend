@@ -8,6 +8,7 @@ import { InvoicingActiveGuard, InvoicingController } from './invoicing.controlle
 import { InvoicingRepository } from './invoicing.repository';
 import { LedgerService } from './ledger.service';
 import { InvoicesService } from './invoices.service';
+import { CashRoundingsService } from './cash-roundings.service';
 import { OrderQuantitiesService } from './order-quantities.service';
 import { OrderInvoicingService } from './order-invoicing.service';
 import { PaymentsService } from './payments.service';
@@ -28,6 +29,7 @@ import { OrderStatusListener } from './order-status.listener';
     InvoicingRepository,
     LedgerService,
     InvoicesService,
+    CashRoundingsService,
     OrderQuantitiesService,
     OrderInvoicingService,
     PaymentsService,
@@ -43,6 +45,6 @@ import { OrderStatusListener } from './order-status.listener';
     JournalMailService,
   ],
   // Shared ledger infrastructure for the Accounting module (no second ledger)
-  exports: [LedgerService, OrderQuantitiesService, OrderInvoicingService, InvoicingRepository, InvoicingReportsService],
+  exports: [LedgerService, OrderQuantitiesService, OrderInvoicingService, InvoicingRepository, InvoicingReportsService, InvoicingPdfService],
 })
 export class InvoicingModule {}

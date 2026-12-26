@@ -1,3 +1,4 @@
+import { COUNTRY_GROUPS, COUNTRY_STATES } from '@nusa-erp/core-manifest';
 import { Transform, Type } from 'class-transformer';
 import { ToNumber } from '../../../common/to-number';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
@@ -263,8 +264,9 @@ export class FiscalPositionInputDto {
   @IsBoolean()
   vatRequired?: boolean;
 
+  /** '' clears it */
   @IsOptional()
-  @Matches(/^[A-Z]{2}$/, { message: 'Country: 2-letter code, for example ID' })
+  @Matches(/^([A-Z]{2})?$/, { message: 'Country: 2-letter code, for example ID' })
   countryCode?: string | null;
 
   @IsOptional()
@@ -275,4 +277,35 @@ export class FiscalPositionInputDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsIn(['', ...COUNTRY_GROUPS.map((g) => g.code)], { message: 'Unknown country group' })
+  countryGroup?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(COUNTRY_STATES.map((x) => x.code), { each: true, message: 'Unknown state' })
+  stateCodes?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  zipFrom?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  zipTo?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  foreignVat?: string | null;
+}
+
+export class FiscalPositionOrderDto {
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  ids!: string[];
 }

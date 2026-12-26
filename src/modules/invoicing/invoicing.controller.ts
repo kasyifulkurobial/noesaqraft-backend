@@ -26,6 +26,7 @@ import { RequirePermissions } from '../../core/auth/decorators/require-permissio
 import { canSeeContactFinancials } from '../../core/commercial/contact-financials';
 import { INVOICING_MODULE_ID } from './invoicing.constants';
 import { InvoicesService, InvoicingActor } from './invoices.service';
+import { CashRoundingsService } from './cash-roundings.service';
 import { PaymentsService } from './payments.service';
 import { OrderInvoicingService } from './order-invoicing.service';
 import { InvoicingReportsService } from './invoicing-reports.service';
@@ -54,6 +55,7 @@ import {
   QueryPartnerLedgerDto,
   QueryWithholdingCertificatesDto,
   UpdateWithholdingCertificateDto,
+  CashRoundingDto,
 } from './dto/invoicing.dto';
 
 /** Rejects every invoicing request while the module is not installed for the tenant. Runs after AuthGuard. */
@@ -98,6 +100,7 @@ export class InvoicingController {
     private readonly pdf: InvoicingPdfService,
     private readonly efaktur: EfakturService,
     private readonly withholding: WithholdingService,
+    private readonly roundings: CashRoundingsService,
   ) {}
 
   // -------------------------------------------------------------
@@ -363,6 +366,36 @@ export class InvoicingController {
   renameAccount(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateAccountDto) {
     const mayReadLedger = user.roles.includes('system-admin') || user.permissions.some((p) => p === 'accounting.read' || p === 'accounting.reports.read');
     return this.reports.renameAccount(actor(user), id, dto, mayReadLedger);
+  }
+
+  @Get('cash-roundings')
+  @RequirePermissions('invoicing.read')
+  cashRoundings(@CurrentUser() user: AuthenticatedRequestUser) {
+    return this.roundings.list(actor(user));
+  }
+
+  @Get('cash-roundings/:id')
+  @RequirePermissions('invoicing.read')
+  cashRounding(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.roundings.get(actor(user), id);
+  }
+
+  @Post('cash-roundings')
+  @RequirePermissions('invoicing.manage')
+  createCashRounding(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CashRoundingDto) {
+    return this.roundings.create(actor(user), dto);
+  }
+
+  @Put('cash-roundings/:id')
+  @RequirePermissions('invoicing.manage')
+  updateCashRounding(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: CashRoundingDto) {
+    return this.roundings.update(actor(user), id, dto);
+  }
+
+  @Delete('cash-roundings/:id')
+  @RequirePermissions('invoicing.manage')
+  removeCashRounding(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.roundings.remove(actor(user), id);
   }
 
   @Get('journals')

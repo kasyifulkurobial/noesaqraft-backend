@@ -9,6 +9,7 @@ import {
   CreateTaxCodeDto,
   CreateWithholdingTaxCodeDto,
   FiscalPositionInputDto,
+  FiscalPositionOrderDto,
   QueryTaxCodesDto,
   UpdateTaxCodeDto,
   UpdateWithholdingTaxCodeDto,
@@ -50,6 +51,13 @@ export class TaxesController {
   @RequirePermissions('invoicing.manage')
   createFiscalPosition(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: FiscalPositionInputDto) {
     return this.taxes.saveFiscalPosition(actorOf(user), dto);
+  }
+
+  /** Drag and drop in the list: the order is the detection priority. */
+  @Put('fiscal-positions/order')
+  @RequirePermissions('invoicing.manage')
+  orderFiscalPositions(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: FiscalPositionOrderDto) {
+    return this.taxes.orderFiscalPositions(actorOf(user), dto.ids);
   }
 
   @Patch('fiscal-positions/:id')
