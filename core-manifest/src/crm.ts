@@ -60,6 +60,7 @@ export interface CrmRecordListItemDto {
   street2?: string | null;
   city?: string | null;
   province?: string | null;
+  country?: string | null;
   postalCode?: string | null;
   source: string | null;
   stageId: string | null;
@@ -88,6 +89,8 @@ export interface CrmRecordListItemDto {
   utmMediumName?: string | null;
   utmSourceId?: string | null;
   utmSourceName?: string | null;
+  leadMiningRequestId?: string | null;
+  visitRuleId?: string | null;
   tags?: Array<{ id: string; name: string; colorHex: string | null }>;
   version: number;
   autoAssigned?: boolean;
@@ -110,6 +113,7 @@ export interface CreateCrmRecordDto {
   street2?: string | null;
   city?: string | null;
   province?: string | null;
+  country?: string | null;
   postalCode?: string | null;
   description?: string | null;
   source?: string | null;
@@ -410,11 +414,26 @@ export interface LaunchCrmActivityPlanDto {
   date?: string;
 }
 
+export type CrmAssignmentMode = 'MANUAL' | 'AUTO';
+export type CrmAssignmentIntervalUnit = 'MINUTES' | 'HOURS' | 'DAYS' | 'WEEKS';
+
 export interface CrmSettingsDto {
+  useLeads: boolean;
+  useRecurringRevenues: boolean;
+  multiTeamMembership: boolean;
+  enableMemberLevels: boolean;
+  partnershipLabel: string;
+  ruleBasedAssignmentEnabled: boolean;
+  assignmentMode: CrmAssignmentMode;
   /** The scheduled lead assignment (every schedulerIntervalMinutes) processes this company */
   scheduledAssignmentEnabled: boolean;
+  assignmentIntervalNumber: number;
+  assignmentIntervalUnit: CrmAssignmentIntervalUnit;
   /** Days over which assigned leads count against a salesperson's monthly limit */
   assignmentWindowDays: number;
+  lastAssignmentRunAt: string | null;
+  leadMiningEnabled: boolean;
+  visitsToLeadsEnabled: boolean;
   /** Read only: server-wide interval of the scheduler (CRM_ASSIGNMENT_INTERVAL_MINUTES, 0 = off) */
   schedulerIntervalMinutes: number;
   version: number;
@@ -422,6 +441,227 @@ export interface CrmSettingsDto {
 }
 
 export interface UpdateCrmSettingsDto {
+  useLeads?: boolean;
+  useRecurringRevenues?: boolean;
+  multiTeamMembership?: boolean;
+  enableMemberLevels?: boolean;
+  partnershipLabel?: string;
+  ruleBasedAssignmentEnabled?: boolean;
+  assignmentMode?: CrmAssignmentMode;
   scheduledAssignmentEnabled?: boolean;
+  assignmentIntervalNumber?: number;
+  assignmentIntervalUnit?: CrmAssignmentIntervalUnit;
   assignmentWindowDays?: number;
+  leadMiningEnabled?: boolean;
+  visitsToLeadsEnabled?: boolean;
+}
+
+export type CrmDomainField =
+  | 'probability'
+  | 'expectedRevenue'
+  | 'priority'
+  | 'city'
+  | 'province'
+  | 'country'
+  | 'source'
+  | 'tagId'
+  | 'email'
+  | 'phone';
+
+export type CrmDomainOperator = '=' | '!=' | '>=' | '<=' | '>' | '<' | 'contains' | 'set' | 'not_set';
+
+export interface CrmDomainConditionDto {
+  field: CrmDomainField;
+  operator: CrmDomainOperator;
+  value?: string | number | null;
+}
+
+export interface CrmDomainExpressionDto {
+  match: 'AND' | 'OR';
+  rules: CrmDomainConditionDto[];
+}
+
+export interface CrmMemberLevelDto {
+  id: string;
+  companyId: string;
+  name: string;
+  sequence: number;
+  levelWeight: number;
+  defaultPriceListId: string | null;
+  defaultPriceListName: string | null;
+  description: string | null;
+  partnersCount: number;
+  membersCount: number;
+  isActive: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCrmMemberLevelDto {
+  name: string;
+  sequence?: number;
+  levelWeight?: number;
+  defaultPriceListId?: string | null;
+  description?: string | null;
+  isActive?: boolean;
+}
+
+export type UpdateCrmMemberLevelDto = Partial<CreateCrmMemberLevelDto>;
+
+export type CrmMiningState = 'DRAFT' | 'DONE' | 'ERROR';
+export type CrmMiningSearchType = 'COMPANIES' | 'PEOPLE';
+export type CrmContactFilterType = 'ROLE' | 'SENIORITY';
+
+export interface CrmLeadMiningRequestDto {
+  id: string;
+  companyId: string;
+  name: string;
+  state: CrmMiningState;
+  leadNumber: number;
+  searchType: CrmMiningSearchType;
+  leadType: CrmRecordType;
+  countries: string[];
+  states: string[];
+  industries: string[];
+  filterOnSize: boolean;
+  companySizeMin: number;
+  companySizeMax: number;
+  contactNumber: number;
+  contactFilterType: CrmContactFilterType;
+  preferredRole: string | null;
+  otherRoles: string[];
+  seniority: string | null;
+  teamId: string | null;
+  teamName: string | null;
+  ownerId: string | null;
+  ownerName: string | null;
+  tagIds: string[];
+  tags: Array<{ id: string; name: string; colorHex: string | null }>;
+  generatedCount: number;
+  errorType: string | null;
+  errorMessage: string | null;
+  executedAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCrmLeadMiningRequestDto {
+  leadNumber: number;
+  searchType?: CrmMiningSearchType;
+  leadType?: CrmRecordType;
+  countries?: string[];
+  states?: string[];
+  industries?: string[];
+  filterOnSize?: boolean;
+  companySizeMin?: number;
+  companySizeMax?: number;
+  contactNumber?: number;
+  contactFilterType?: CrmContactFilterType;
+  preferredRole?: string | null;
+  otherRoles?: string[];
+  seniority?: string | null;
+  teamId?: string | null;
+  ownerId?: string | null;
+  tagIds?: string[];
+  submitNow?: boolean;
+}
+
+export type UpdateCrmLeadMiningRequestDto = Partial<CreateCrmLeadMiningRequestDto>;
+
+export interface CrmVisitRuleDto {
+  id: string;
+  companyId: string;
+  name: string;
+  isActive: boolean;
+  sequence: number;
+  leadFor: CrmMiningSearchType;
+  countries: string[];
+  states: string[];
+  urlRegex: string | null;
+  industries: string[];
+  filterOnSize: boolean;
+  companySizeMin: number;
+  companySizeMax: number;
+  contactFilterType: CrmContactFilterType;
+  preferredRole: string | null;
+  otherRoles: string[];
+  seniority: string | null;
+  extraContacts: number;
+  leadType: CrmRecordType;
+  suffix: string | null;
+  teamId: string | null;
+  teamName: string | null;
+  ownerId: string | null;
+  ownerName: string | null;
+  tagIds: string[];
+  tags: Array<{ id: string; name: string; colorHex: string | null }>;
+  priority: CrmPriority;
+  priorityStars: number;
+  leadCount: number;
+  opportunityCount: number;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCrmVisitRuleDto {
+  name: string;
+  isActive?: boolean;
+  sequence?: number;
+  leadFor?: CrmMiningSearchType;
+  countries?: string[];
+  states?: string[];
+  urlRegex?: string | null;
+  industries?: string[];
+  filterOnSize?: boolean;
+  companySizeMin?: number;
+  companySizeMax?: number;
+  contactFilterType?: CrmContactFilterType;
+  preferredRole?: string | null;
+  otherRoles?: string[];
+  seniority?: string | null;
+  extraContacts?: number;
+  leadType?: CrmRecordType;
+  suffix?: string | null;
+  teamId?: string | null;
+  ownerId?: string | null;
+  tagIds?: string[];
+  priority?: CrmPriority;
+  priorityStars?: number;
+}
+
+export type UpdateCrmVisitRuleDto = Partial<CreateCrmVisitRuleDto>;
+
+export interface EvaluateCrmVisitInputDto {
+  url: string;
+  country?: string | null;
+  state?: string | null;
+  industry?: string | null;
+  companySize?: number | null;
+  companyName?: string | null;
+  contactName?: string | null;
+  contactRole?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  ipAddress?: string | null;
+  dryRun?: boolean;
+}
+
+export interface EvaluateCrmVisitResultDto {
+  matched: boolean;
+  matchedRuleId: string | null;
+  matchedRuleName: string | null;
+  createdRecordId: string | null;
+  createdRecordTitle: string | null;
+  createdRecordType: CrmRecordType | null;
+  deduplicatedExistingId: string | null;
+  evaluations: Array<{
+    ruleId: string;
+    ruleName: string;
+    sequence: number;
+    matched: boolean;
+    reason: string;
+  }>;
 }

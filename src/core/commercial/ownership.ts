@@ -12,6 +12,7 @@ const COMPANY_OWNED = {
   utmSource: 'source',
   crmLostReason: 'lost reason',
   crmStage: 'stage',
+  crmMemberLevel: 'member level',
   salesTeam: 'sales team',
   priceList: 'price list',
   paymentTerm: 'payment term',

@@ -4,7 +4,7 @@ import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { RequireAnyPermission } from '../auth/decorators/require-permissions.decorator';
 import { CurrentUser, AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { CommercialActor, SalesTeamsService } from './sales-teams.service';
-import { CreateSalesTeamDto, UpdateSalesTeamDto } from './dto/commercial.dto';
+import { CreateSalesTeamDto, PreviewSalesTeamDomainDto, UpdateSalesTeamDto } from './dto/commercial.dto';
 
 const actorOf = (u: AuthenticatedRequestUser): CommercialActor => ({
   tenantId: u.tenantId,
@@ -28,6 +28,12 @@ export class SalesTeamsController {
   @RequireAnyPermission('sales.read', 'crm.read')
   getCompanyUsers(@CurrentUser() user: AuthenticatedRequestUser) {
     return this.service.getCompanyUsers(actorOf(user));
+  }
+
+  @Post('preview-domain')
+  @RequireAnyPermission('sales.read', 'crm.read')
+  previewDomain(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: PreviewSalesTeamDomainDto) {
+    return this.service.previewDomain(actorOf(user), dto);
   }
 
   @Get(':id')

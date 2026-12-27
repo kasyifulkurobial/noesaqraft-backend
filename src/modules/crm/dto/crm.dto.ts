@@ -49,6 +49,14 @@ export class CreateLeadDto {
 
   @IsString()
   @IsOptional()
+  leadMiningRequestId?: string;
+
+  @IsString()
+  @IsOptional()
+  visitRuleId?: string;
+
+  @IsString()
+  @IsOptional()
   ownerId?: string;
 
   @IsNumber({}, { message: 'Expected revenue must be a number' })
@@ -98,6 +106,10 @@ export class CreateLeadDto {
   @IsString()
   @IsOptional()
   province?: string;
+
+  @IsString()
+  @IsOptional()
+  country?: string;
 
   @IsString()
   @IsOptional()
@@ -151,6 +163,14 @@ export class UpdateLeadDto {
 
   @IsString()
   @IsOptional()
+  leadMiningRequestId?: string;
+
+  @IsString()
+  @IsOptional()
+  visitRuleId?: string;
+
+  @IsString()
+  @IsOptional()
   ownerId?: string;
 
   @IsNumber({}, { message: 'Expected revenue must be a number' })
@@ -200,6 +220,10 @@ export class UpdateLeadDto {
   @IsString()
   @IsOptional()
   province?: string;
+
+  @IsString()
+  @IsOptional()
+  country?: string;
 
   @IsString()
   @IsOptional()
@@ -301,6 +325,14 @@ export class CreateOpportunityDto {
 
   @IsString()
   @IsOptional()
+  leadMiningRequestId?: string;
+
+  @IsString()
+  @IsOptional()
+  visitRuleId?: string;
+
+  @IsString()
+  @IsOptional()
   stageId?: string;
 
   @IsString()
@@ -361,6 +393,10 @@ export class CreateOpportunityDto {
 
   @IsString()
   @IsOptional()
+  country?: string;
+
+  @IsString()
+  @IsOptional()
   postalCode?: string;
 
   @IsString()
@@ -412,6 +448,14 @@ export class UpdateOpportunityDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  leadMiningRequestId?: string;
+
+  @IsString()
+  @IsOptional()
+  visitRuleId?: string;
 
   @IsString()
   @IsOptional()
@@ -472,6 +516,10 @@ export class UpdateOpportunityDto {
   @IsString()
   @IsOptional()
   province?: string;
+
+  @IsString()
+  @IsOptional()
+  country?: string;
 
   @IsString()
   @IsOptional()
@@ -583,6 +631,14 @@ export class QueryCrmRecordDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  leadMiningRequestId?: string;
+
+  @IsString()
+  @IsOptional()
+  visitRuleId?: string;
 
   @IsInt()
   @Min(1)

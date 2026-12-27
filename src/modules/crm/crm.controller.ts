@@ -52,10 +52,13 @@ export class CrmController {
   @RequirePermissions('crm.manage')
   async runAutoAssignment(
     @CurrentUser() user: TenantContext,
-    @Body() body: { leadIds?: string[] },
+    @Body() body: { leadIds?: string[]; teamId?: string },
   ) {
     const companyId = this.getActiveCompanyId(user);
-    return this.crmService.autoAssignLeads(user.tenantId, companyId, body.leadIds);
+    return this.crmService.autoAssignLeads(user.tenantId, companyId, body?.leadIds, {
+      teamId: body?.teamId,
+      manual: true,
+    });
   }
 
   @Post('records/:id/auto-assign')

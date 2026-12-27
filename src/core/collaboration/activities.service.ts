@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ConflictException, 
 import { PrismaService } from '../prisma/prisma.service';
 import { assertOwned } from '../commercial/ownership';
 import { accessibleDocumentTypes, assertDocumentAccess } from './collaboration-access';
+import { computeChainedActivityDueDate } from '../../modules/crm/crm-domain-engine';
 import type {
   ActivityTypeDto,
   CreateActivityTypeDto,
@@ -10,6 +11,7 @@ import type {
   CreateRecordActivityDto,
   UpdateRecordActivityDto,
   MarkActivityDoneDto,
+  MarkActivityDoneResultDto,
   ActivitySummaryDto,
   ActivityStatus,
   ActivityUrgency,
@@ -38,7 +40,15 @@ export class ActivitiesService {
 
   constructor(private readonly prisma: PrismaService) { }
 
-  private toTypeDto(t: any): ActivityTypeDto {
+  private toTypeDto(
+    t: any,
+    lookup?: {
+      typesById: Map<string, { id: string; name: string; icon: string }>;
+      templatesById: Map<string, { id: string; name: string }>;
+    },
+  ): ActivityTypeDto {
+    const suggestedIds: string[] = t.suggestedNextTypeIds ?? [];
+    const tplIds: string[] = t.mailTemplateIds ?? [];
     return {
       id: t.id,
       companyId: t.companyId,
@@ -56,13 +66,65 @@ export class ActivitiesService {
       delayFrom: (t.delayFrom as any) ?? 'PREVIOUS_ACTIVITY',
       resModel: t.resModel ?? null,
       chainingType: (t.chainingType as any) ?? 'SUGGEST',
-      suggestedNextTypeIds: t.suggestedNextTypeIds ?? [],
+      suggestedNextTypeIds: suggestedIds,
+      suggestedNextTypes: lookup
+        ? suggestedIds.map((sid) => lookup.typesById.get(sid)).filter((x): x is { id: string; name: string; icon: string } => Boolean(x))
+        : undefined,
       nextActivityTypeId: t.nextActivityTypeId ?? null,
       nextActivityTypeName: t.nextActivityType?.name ?? null,
+      mailTemplateIds: tplIds,
+      mailTemplates: lookup
+        ? tplIds.map((mid) => lookup.templatesById.get(mid)).filter((x): x is { id: string; name: string } => Boolean(x))
+        : undefined,
+      keepDone: t.keepDone ?? false,
       isActive: t.isActive,
       createdAt: t.createdAt.toISOString(),
       updatedAt: t.updatedAt.toISOString(),
     };
+  }
+
+  private async buildTypeLookup(actor: CollaborationActor, rows: any[]) {
+    const allSuggestedIds = Array.from(new Set(rows.flatMap((r) => r.suggestedNextTypeIds ?? [])));
+    const allTemplateIds = Array.from(new Set(rows.flatMap((r) => r.mailTemplateIds ?? [])));
+    const [extraTypes, templates] = await Promise.all([
+      allSuggestedIds.length > 0
+        ? this.prisma.activityType.findMany({
+            where: { id: { in: allSuggestedIds }, tenantId: actor.tenantId, companyId: actor.companyId },
+            select: { id: true, name: true, icon: true },
+          })
+        : Promise.resolve([]),
+      allTemplateIds.length > 0
+        ? this.prisma.mailTemplate.findMany({
+            where: {
+              id: { in: allTemplateIds },
+              tenantId: actor.tenantId,
+              OR: [{ companyId: actor.companyId }, { companyId: null }],
+            },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const typesById = new Map<string, { id: string; name: string; icon: string }>();
+    for (const r of rows) typesById.set(r.id, { id: r.id, name: r.name, icon: r.icon });
+    for (const r of extraTypes) typesById.set(r.id, r);
+    const templatesById = new Map(templates.map((tpl) => [tpl.id, tpl]));
+    return { typesById, templatesById };
+  }
+
+  private async assertValidMailTemplates(actor: CollaborationActor, templateIds?: string[]) {
+    const ids = Array.from(new Set((templateIds ?? []).filter(Boolean)));
+    if (ids.length === 0) return [];
+    const found = await this.prisma.mailTemplate.count({
+      where: {
+        id: { in: ids },
+        tenantId: actor.tenantId,
+        OR: [{ companyId: actor.companyId }, { companyId: null }],
+      },
+    });
+    if (found !== ids.length) {
+      throw new BadRequestException('One or more selected email templates were not found in the active company');
+    }
+    return ids;
   }
 
   async listActivityTypes(actor: CollaborationActor, includeInactive = false): Promise<ActivityTypeDto[]> {
@@ -94,7 +156,8 @@ export class ActivitiesService {
       });
     }
 
-    return types.map((t) => this.toTypeDto(t));
+    const lookup = await this.buildTypeLookup(actor, types);
+    return types.map((t) => this.toTypeDto(t, lookup));
   }
 
   async getActivityType(actor: CollaborationActor, id: string): Promise<ActivityTypeDto> {
@@ -106,7 +169,8 @@ export class ActivitiesService {
       },
     });
     if (!t) throw new NotFoundException(`Activity type ${id} not found`);
-    return this.toTypeDto(t);
+    const lookup = await this.buildTypeLookup(actor, [t]);
+    return this.toTypeDto(t, lookup);
   }
 
   async createActivityType(actor: CollaborationActor, dto: CreateActivityTypeDto): Promise<ActivityTypeDto> {
@@ -117,6 +181,7 @@ export class ActivitiesService {
       activityType: [dto.nextActivityTypeId, ...(dto.suggestedNextTypeIds ?? [])],
       user: [dto.defaultUserId],
     });
+    const mailTemplateIds = await this.assertValidMailTemplates(actor, dto.mailTemplateIds);
     const chainingType = dto.chainingType ?? 'SUGGEST';
     const created = await this.prisma.activityType.create({
       data: {
@@ -137,6 +202,8 @@ export class ActivitiesService {
         chainingType,
         suggestedNextTypeIds: chainingType === 'SUGGEST' ? Array.from(new Set(dto.suggestedNextTypeIds ?? [])) : [],
         nextActivityTypeId: chainingType === 'TRIGGER' ? (dto.nextActivityTypeId || null) : null,
+        mailTemplateIds,
+        keepDone: dto.keepDone ?? false,
         isActive: dto.isActive ?? true,
       },
       include: {
@@ -145,7 +212,8 @@ export class ActivitiesService {
       },
     });
 
-    return this.toTypeDto(created);
+    const lookup = await this.buildTypeLookup(actor, [created]);
+    return this.toTypeDto(created, lookup);
   }
 
   async updateActivityType(actor: CollaborationActor, id: string, dto: UpdateActivityTypeDto): Promise<ActivityTypeDto> {
@@ -154,6 +222,8 @@ export class ActivitiesService {
       activityType: [dto.nextActivityTypeId, ...(dto.suggestedNextTypeIds ?? [])],
       user: [dto.defaultUserId],
     });
+    const mailTemplateIds =
+      dto.mailTemplateIds !== undefined ? await this.assertValidMailTemplates(actor, dto.mailTemplateIds) : undefined;
     const nextChaining = dto.chainingType ?? existing.chainingType;
     const updated = await this.prisma.activityType.update({
       where: { id },
@@ -182,6 +252,8 @@ export class ActivitiesService {
             nextActivityTypeId: nextChaining === 'TRIGGER' ? (dto.nextActivityTypeId ?? existing.nextActivityTypeId) || null : null,
           }
           : {}),
+        ...(mailTemplateIds !== undefined ? { mailTemplateIds } : {}),
+        ...(dto.keepDone !== undefined ? { keepDone: dto.keepDone } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
       include: {
@@ -190,7 +262,8 @@ export class ActivitiesService {
       },
     });
 
-    return this.toTypeDto(updated);
+    const lookup = await this.buildTypeLookup(actor, [updated]);
+    return this.toTypeDto(updated, lookup);
   }
 
   async deleteActivityType(actor: CollaborationActor, id: string): Promise<{ success: boolean }> {
@@ -498,7 +571,7 @@ export class ActivitiesService {
     actor: CollaborationActor,
     id: string,
     dto: MarkActivityDoneDto = {},
-  ): Promise<{ activity: RecordActivityDto; nextActivityType?: ActivityTypeDto | null }> {
+  ): Promise<MarkActivityDoneResultDto> {
     const existing = await this.prisma.recordActivity.findFirst({
       where: { id, tenantId: actor.tenantId, companyId: actor.companyId },
       include: { activityType: true },
@@ -535,12 +608,59 @@ export class ActivitiesService {
     });
 
     let nextActivityType: ActivityTypeDto | null = null;
-    if (existing.activityType?.nextActivityTypeId) {
+    let suggestedNextTypes: ActivityTypeDto[] = [];
+    let triggeredActivity: RecordActivityDto | null = null;
+
+    const currentType = existing.activityType;
+    if (currentType?.chainingType === 'TRIGGER' && currentType.nextActivityTypeId) {
       try {
-        nextActivityType = await this.getActivityType(actor, existing.activityType.nextActivityTypeId);
+        const triggerType = await this.getActivityType(actor, currentType.nextActivityTypeId);
+        if (triggerType.isActive) {
+          nextActivityType = triggerType;
+          const nextDue = computeChainedActivityDueDate(
+            doneAt,
+            existing.dueDate,
+            triggerType.defaultDelayDays,
+            triggerType.delayUnit,
+            triggerType.delayFrom,
+          );
+          let nextAssigneeId = triggerType.defaultUserId || existing.assignedToId;
+          try {
+            await assertOwned(this.prisma, actor, { user: [nextAssigneeId] });
+          } catch {
+            nextAssigneeId = existing.assignedToId;
+          }
+          triggeredActivity = await this.createActivity(actor, {
+            documentType: existing.documentType,
+            documentId: existing.documentId,
+            documentNumber: existing.documentNumber ?? undefined,
+            activityTypeId: triggerType.id,
+            summary: triggerType.defaultSummary || triggerType.name,
+            note: triggerType.defaultNote ?? undefined,
+            dueDate: nextDue.toISOString().slice(0, 10),
+            assignedToId: nextAssigneeId,
+          });
+        }
       } catch {
-        // Ignored if chained type not found
+        // Ignore if chained type was deleted or archived
       }
+    } else if (currentType?.suggestedNextTypeIds?.length) {
+      const rows = await this.prisma.activityType.findMany({
+        where: {
+          id: { in: currentType.suggestedNextTypeIds },
+          tenantId: actor.tenantId,
+          companyId: actor.companyId,
+          isActive: true,
+        },
+        include: {
+          defaultUser: { select: { fullName: true } },
+          nextActivityType: { select: { name: true } },
+        },
+        orderBy: [{ sequence: 'asc' }, { name: 'asc' }],
+      });
+      const lookup = await this.buildTypeLookup(actor, rows);
+      suggestedNextTypes = rows.map((r) => this.toTypeDto(r, lookup));
+      nextActivityType = suggestedNextTypes[0] ?? null;
     }
 
     return {
@@ -568,6 +688,8 @@ export class ActivitiesService {
         updatedAt: updated.updatedAt.toISOString(),
       },
       nextActivityType,
+      suggestedNextTypes,
+      triggeredActivity,
     };
   }
 

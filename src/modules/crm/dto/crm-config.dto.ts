@@ -1,11 +1,12 @@
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID,
+  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID,
   Max, MaxLength, Min, ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { CrmPlanDelayFrom, CrmPlanDelayUnit, CrmPlanResponsibleType } from '@prisma/client';
+import { CrmPlanDelayFrom, CrmPlanDelayUnit, CrmPlanResponsibleType, CrmPriority, CrmRecordType } from '@prisma/client';
 
 const toBool = ({ value }: { value: unknown }) => (value === 'true' ? true : value === 'false' ? false : value);
+const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class QueryCrmPlansDto {
   @IsOptional() @IsString() @MaxLength(120)
@@ -13,6 +14,12 @@ export class QueryCrmPlansDto {
 
   @IsOptional() @Transform(toBool) @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional() @IsString() @MaxLength(20)
+  state?: string;
+
+  @IsOptional() @IsEnum(CrmRecordType)
+  leadType?: CrmRecordType;
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1)
   page?: number = 1;
@@ -119,8 +126,307 @@ export class LaunchActivityPlanDto {
 
 export class UpdateCrmSettingsBodyDto {
   @IsOptional() @IsBoolean()
+  useLeads?: boolean;
+
+  @IsOptional() @IsBoolean()
+  useRecurringRevenues?: boolean;
+
+  @IsOptional() @IsBoolean()
+  multiTeamMembership?: boolean;
+
+  @IsOptional() @IsBoolean()
+  enableMemberLevels?: boolean;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(60)
+  partnershipLabel?: string;
+
+  @IsOptional() @IsBoolean()
+  ruleBasedAssignmentEnabled?: boolean;
+
+  @IsOptional() @IsIn(['MANUAL', 'AUTO'])
+  assignmentMode?: 'MANUAL' | 'AUTO';
+
+  @IsOptional() @IsBoolean()
   scheduledAssignmentEnabled?: boolean;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(99)
+  assignmentIntervalNumber?: number;
+
+  @IsOptional() @IsIn(['MINUTES', 'HOURS', 'DAYS', 'WEEKS'])
+  assignmentIntervalUnit?: 'MINUTES' | 'HOURS' | 'DAYS' | 'WEEKS';
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(365)
   assignmentWindowDays?: number;
+
+  @IsOptional() @IsBoolean()
+  leadMiningEnabled?: boolean;
+
+  @IsOptional() @IsBoolean()
+  visitsToLeadsEnabled?: boolean;
+}
+
+export class CreateMemberLevelDto {
+  @Transform(trim)
+  @IsString() @IsNotEmpty({ message: 'Level name is required' }) @MaxLength(120)
+  name: string;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000)
+  sequence?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000)
+  levelWeight?: number;
+
+  @IsOptional() @IsUUID(undefined, { message: 'defaultPriceListId must be a UUID' })
+  defaultPriceListId?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(500)
+  description?: string | null;
+
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateMemberLevelDto {
+  @IsOptional() @Transform(trim) @IsString() @IsNotEmpty() @MaxLength(120)
+  name?: string;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000)
+  sequence?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000)
+  levelWeight?: number;
+
+  @IsOptional() @IsUUID(undefined, { message: 'defaultPriceListId must be a UUID' })
+  defaultPriceListId?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(500)
+  description?: string | null;
+
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
+}
+
+export class CreateLeadMiningRequestDto {
+  @Type(() => Number) @IsInt() @Min(1, { message: 'Request at least 1 lead' }) @Max(200, { message: 'At most 200 leads per request' })
+  leadNumber: number;
+
+  @IsOptional() @IsIn(['COMPANIES', 'PEOPLE'])
+  searchType?: 'COMPANIES' | 'PEOPLE';
+
+  @IsOptional() @IsEnum(CrmRecordType)
+  leadType?: CrmRecordType;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  countries?: string[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true })
+  states?: string[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  industries?: string[];
+
+  @IsOptional() @IsBoolean()
+  filterOnSize?: boolean;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000)
+  companySizeMin?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000)
+  companySizeMax?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5)
+  contactNumber?: number;
+
+  @IsOptional() @IsIn(['ROLE', 'SENIORITY'])
+  contactFilterType?: 'ROLE' | 'SENIORITY';
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  preferredRole?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(15) @IsString({ each: true })
+  otherRoles?: string[];
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  seniority?: string | null;
+
+  @IsOptional() @IsUUID()
+  teamId?: string | null;
+
+  @IsOptional() @IsUUID()
+  ownerId?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsUUID(undefined, { each: true })
+  tagIds?: string[];
+
+  @IsOptional() @IsBoolean()
+  submitNow?: boolean;
+}
+
+export class UpdateLeadMiningRequestDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200)
+  leadNumber?: number;
+
+  @IsOptional() @IsIn(['COMPANIES', 'PEOPLE'])
+  searchType?: 'COMPANIES' | 'PEOPLE';
+
+  @IsOptional() @IsEnum(CrmRecordType)
+  leadType?: CrmRecordType;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  countries?: string[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true })
+  states?: string[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  industries?: string[];
+
+  @IsOptional() @IsBoolean()
+  filterOnSize?: boolean;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000)
+  companySizeMin?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000)
+  companySizeMax?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5)
+  contactNumber?: number;
+
+  @IsOptional() @IsIn(['ROLE', 'SENIORITY'])
+  contactFilterType?: 'ROLE' | 'SENIORITY';
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  preferredRole?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(15) @IsString({ each: true })
+  otherRoles?: string[];
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  seniority?: string | null;
+
+  @IsOptional() @IsUUID()
+  teamId?: string | null;
+
+  @IsOptional() @IsUUID()
+  ownerId?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsUUID(undefined, { each: true })
+  tagIds?: string[];
+}
+
+export class CreateVisitRuleDto {
+  @Transform(trim)
+  @IsString() @IsNotEmpty({ message: 'Rule name is required' }) @MaxLength(120)
+  name: string;
+
+  @IsOptional() @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000)
+  sequence?: number;
+
+  @IsOptional() @IsIn(['COMPANIES', 'PEOPLE'])
+  leadFor?: 'COMPANIES' | 'PEOPLE';
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  countries?: string[];
+
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true })
+  states?: string[];
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(300)
+  urlRegex?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
+  industries?: string[];
+
+  @IsOptional() @IsBoolean()
+  filterOnSize?: boolean;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1_000_000)
+  companySizeMin?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000)
+  companySizeMax?: number;
+
+  @IsOptional() @IsIn(['ROLE', 'SENIORITY'])
+  contactFilterType?: 'ROLE' | 'SENIORITY';
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  preferredRole?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(15) @IsString({ each: true })
+  otherRoles?: string[];
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(80)
+  seniority?: string | null;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5)
+  extraContacts?: number;
+
+  @IsOptional() @IsEnum(CrmRecordType)
+  leadType?: CrmRecordType;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(60)
+  suffix?: string | null;
+
+  @IsOptional() @IsUUID()
+  teamId?: string | null;
+
+  @IsOptional() @IsUUID()
+  ownerId?: string | null;
+
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsUUID(undefined, { each: true })
+  tagIds?: string[];
+
+  @IsOptional() @IsEnum(CrmPriority)
+  priority?: CrmPriority;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(3)
+  priorityStars?: number;
+}
+
+export class UpdateVisitRuleDto extends CreateVisitRuleDto {
+  @IsOptional() @Transform(trim) @IsString() @IsNotEmpty() @MaxLength(120)
+  declare name: string;
+}
+
+export class EvaluateVisitRuleDto {
+  @Transform(trim)
+  @IsString() @IsNotEmpty({ message: 'Visitor URL is required' }) @MaxLength(500)
+  url: string;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(100)
+  country?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(100)
+  state?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(100)
+  industry?: string | null;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10_000_000)
+  companySize?: number | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(150)
+  companyName?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(150)
+  contactName?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(100)
+  contactRole?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(150)
+  email?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(50)
+  phone?: string | null;
+
+  @IsOptional() @Transform(trim) @IsString() @MaxLength(64)
+  ipAddress?: string | null;
+
+  @IsOptional() @IsBoolean()
+  dryRun?: boolean;
 }

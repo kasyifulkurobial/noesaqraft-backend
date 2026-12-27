@@ -42,6 +42,9 @@ model Tenant {
   crmActivityPlans     CrmActivityPlan[]
   crmActivityPlanTemplates CrmActivityPlanTemplate[]
   crmSettings          CrmSetting[]
+  crmMemberLevels      CrmMemberLevel[]
+  crmLeadMiningRequests CrmLeadMiningRequest[]
+  crmVisitRules        CrmVisitRule[]
   salesOrders          SalesOrder[]
   salesOrderLines      SalesOrderLine[]
   quotationTemplates   QuotationTemplate[]
@@ -193,6 +196,9 @@ model Company {
   crmActivityPlans     CrmActivityPlan[]
   crmActivityPlanTemplates CrmActivityPlanTemplate[]
   crmSettings          CrmSetting[]
+  crmMemberLevels      CrmMemberLevel[]
+  crmLeadMiningRequests CrmLeadMiningRequest[]
+  crmVisitRules        CrmVisitRule[]
   salesOrders          SalesOrder[]
   salesOrderLines      SalesOrderLine[]
   quotationTemplates   QuotationTemplate[]
@@ -449,6 +455,8 @@ model User {
   sessions                 Session[]
   auditLogs                AuditLog[]
   crmRecordsOwned          CrmRecord[]         @relation("CrmRecordOwner")
+  crmMiningRequestsOwned   CrmLeadMiningRequest[] @relation("CrmMiningRequestOwner")
+  crmVisitRulesOwned       CrmVisitRule[]      @relation("CrmVisitRuleOwner")
   crmActivitiesAssigned    CrmActivity[]       @relation("CrmActivityAssignee")
   crmPlanTemplates         CrmActivityPlanTemplate[] @relation("CrmPlanTemplateUser")
   defaultActivityTypes     ActivityType[]            @relation("ActivityTypeDefaultUser")
@@ -737,8 +745,10 @@ model Contact {
   followUpUserId      String?
   /// No automatic reminder before this day
   nextFollowUpDate    DateTime? @db.Date
+  memberLevelId       String?
 
   image                   ContactImage?
+  memberLevel             CrmMemberLevel?          @relation(fields: [memberLevelId], references: [id], onDelete: SetNull)
   salesperson             User?                    @relation("ContactSalesperson", fields: [salespersonId], references: [id], onDelete: SetNull)
   followUpUser            User?                    @relation("ContactFollowUpUser", fields: [followUpUserId], references: [id], onDelete: SetNull)
   customerPaymentTerm     PaymentTerm?             @relation("CustomerPaymentTerm", fields: [customerPaymentTermId], references: [id], onDelete: SetNull)
@@ -1189,6 +1199,7 @@ model PriceList {
   items       PriceListItem[]
   salesOrders SalesOrder[]
   contacts    Contact[]
+  crmMemberLevels CrmMemberLevel[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -1302,6 +1313,7 @@ model CrmRecord {
   street2             String?         @db.VarChar(255)
   city                String?         @db.VarChar(100)
   province            String?         @db.VarChar(100)
+  country             String?         @db.VarChar(100)
   postalCode          String?         @db.VarChar(20)
   description         String?
   source              String? // e.g. "Website", "Referral", "Cold Call", "Exhibition"
@@ -1327,6 +1339,9 @@ model CrmRecord {
   utmCampaignId       String?
   utmMediumId         String?
   utmSourceId         String?
+  leadMiningRequestId String?
+  visitRuleId         String?
+  visitorIp           String?         @db.VarChar(64)
   version             Int             @default(1)
   createdById         String?
   updatedById         String?
@@ -1343,6 +1358,8 @@ model CrmRecord {
   utmCampaign   UtmCampaign?   @relation(fields: [utmCampaignId], references: [id], onDelete: SetNull)
   utmMedium     UtmMedium?     @relation(fields: [utmMediumId], references: [id], onDelete: SetNull)
   utmSource     UtmSource?     @relation(fields: [utmSourceId], references: [id], onDelete: SetNull)
+  leadMiningRequest CrmLeadMiningRequest? @relation(fields: [leadMiningRequestId], references: [id], onDelete: SetNull)
+  visitRule     CrmVisitRule?  @relation(fields: [visitRuleId], references: [id], onDelete: SetNull)
   activities    CrmActivity[]
   salesOrders   SalesOrder[]
   tags          CrmRecordTag[]
@@ -1352,6 +1369,8 @@ model CrmRecord {
   @@index([tenantId, companyId, ownerId])
   @@index([tenantId, companyId, teamId])
   @@index([tenantId, companyId, contactId])
+  @@index([leadMiningRequestId])
+  @@index([visitRuleId])
   @@index([title])
   @@index([contactName])
   @@index([email])
@@ -4192,6 +4211,7 @@ model SalesTeam {
   acceptEmailsFrom  String   @default("EVERYONE") @db.VarChar(20)
   // Rule-based Lead Auto-Assignment (Odoo 19 crm_assignment)
   assignmentEnabled Boolean  @default(false)
+  assignmentOptout  Boolean  @default(false)
   assignmentDomain  String?
   assignmentMax     Int      @default(30)
   version           Int      @default(1)
@@ -4206,6 +4226,8 @@ model SalesTeam {
   crmRecords  CrmRecord[]
   salesOrders SalesOrder[]
   commissionPlans CommissionPlan[]
+  leadMiningRequests CrmLeadMiningRequest[]
+  visitRules  CrmVisitRule[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -4220,14 +4242,18 @@ model SalesTeamMember {
   userId             String
   // Rule-based assignment member limits (Odoo 19 crm_assignment)
   assignmentMax      Int      @default(30)
+  assignmentOptout   Boolean  @default(false)
+  assignmentDomain   String?
+  levelId            String?
   leadsAssignedMonth Int      @default(0)
   createdById        String?
   createdAt          DateTime @default(now())
 
-  tenant  Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  team    SalesTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant  Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  team    SalesTeam       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  level   CrmMemberLevel? @relation(fields: [levelId], references: [id], onDelete: SetNull)
 
   @@unique([teamId, userId])
   @@index([tenantId, companyId, userId])
@@ -4811,6 +4837,8 @@ model ActivityType {
   chainingType         String   @default("SUGGEST") @db.VarChar(15) // 'SUGGEST' | 'TRIGGER'
   suggestedNextTypeIds String[] @default([])
   nextActivityTypeId   String?
+  mailTemplateIds      String[] @default([])
+  keepDone             Boolean  @default(false)
   isActive             Boolean  @default(true)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
@@ -5832,23 +5860,152 @@ model CrmActivityPlanTemplate {
 }
 
 model CrmSetting {
-  id                         String   @id @default(uuid())
+  id                         String    @id @default(uuid())
   tenantId                   String
-  companyId                  String   @unique
+  companyId                  String    @unique
+  useLeads                   Boolean   @default(true)
+  useRecurringRevenues       Boolean   @default(true)
+  multiTeamMembership        Boolean   @default(true)
+  enableMemberLevels         Boolean   @default(true)
+  partnershipLabel           String    @default("Members") @db.VarChar(60)
+  ruleBasedAssignmentEnabled Boolean   @default(true)
+  assignmentMode             String    @default("AUTO") @db.VarChar(15) // 'MANUAL' | 'AUTO'
   // Scheduled lead assignment (CrmAssignmentScheduler) processes this company; the manual assign action is not affected
-  scheduledAssignmentEnabled Boolean  @default(true)
+  scheduledAssignmentEnabled Boolean   @default(true)
+  assignmentIntervalNumber   Int       @default(1)
+  assignmentIntervalUnit     String    @default("DAYS") @db.VarChar(15) // 'MINUTES' | 'HOURS' | 'DAYS' | 'WEEKS'
   // Window in days over which the leads assigned to a salesperson count against their assignmentMax in autoAssignLeads
-  assignmentWindowDays       Int      @default(30)
-  version                    Int      @default(1)
+  assignmentWindowDays       Int       @default(30)
+  lastAssignmentRunAt        DateTime?
+  leadMiningEnabled          Boolean   @default(true)
+  visitsToLeadsEnabled       Boolean   @default(true)
+  version                    Int       @default(1)
   updatedById                String?
-  createdAt                  DateTime @default(now())
-  updatedAt                  DateTime @updatedAt
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
 
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, companyId])
   @@map("mod_crm_settings")
+}
+
+/// Odoo 19 res.partner.grade (partnership + website_crm_partner_assign): member/partner tier and assignment weight
+model CrmMemberLevel {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  companyId          String
+  name               String   @db.VarChar(120)
+  sequence           Int      @default(10)
+  levelWeight        Int      @default(1)
+  defaultPriceListId String?
+  description        String?  @db.VarChar(500)
+  isActive           Boolean  @default(true)
+  version            Int      @default(1)
+  createdById        String?
+  updatedById        String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company          Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  defaultPriceList PriceList?        @relation(fields: [defaultPriceListId], references: [id], onDelete: SetNull)
+  contacts         Contact[]
+  teamMembers      SalesTeamMember[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive, sequence])
+  @@map("mod_crm_member_levels")
+}
+
+/// Odoo 19 crm.iap.lead.mining.request: targeted B2B lead discovery & generation request
+model CrmLeadMiningRequest {
+  id                String        @id @default(uuid())
+  tenantId          String
+  companyId         String
+  name              String        @db.VarChar(60)
+  state             String        @default("DRAFT") @db.VarChar(15) // 'DRAFT' | 'DONE' | 'ERROR'
+  leadNumber        Int           @default(3)
+  searchType        String        @default("COMPANIES") @db.VarChar(20) // 'COMPANIES' | 'PEOPLE'
+  leadType          CrmRecordType @default(LEAD)
+  countries         String[]      @default([])
+  states            String[]      @default([])
+  industries        String[]      @default([])
+  filterOnSize      Boolean       @default(false)
+  companySizeMin    Int           @default(1)
+  companySizeMax    Int           @default(1000)
+  contactNumber     Int           @default(2)
+  contactFilterType String        @default("ROLE") @db.VarChar(20) // 'ROLE' | 'SENIORITY'
+  preferredRole     String?       @db.VarChar(80)
+  otherRoles        String[]      @default([])
+  seniority         String?       @db.VarChar(80)
+  teamId            String?
+  ownerId           String?
+  tagIds            String[]      @default([])
+  errorType         String?       @db.VarChar(30)
+  errorMessage      String?       @db.VarChar(500)
+  executedAt        DateTime?
+  version           Int           @default(1)
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  tenant           Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company          Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  team             SalesTeam?  @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  owner            User?       @relation("CrmMiningRequestOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  generatedRecords CrmRecord[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, state, createdAt(sort: Desc)])
+  @@map("mod_crm_lead_mining_requests")
+}
+
+/// Odoo 19 crm.reveal.rule: website traffic visitor-to-lead conversion rules
+model CrmVisitRule {
+  id                String        @id @default(uuid())
+  tenantId          String
+  companyId         String
+  name              String        @db.VarChar(120)
+  isActive          Boolean       @default(true)
+  sequence          Int           @default(10)
+  leadFor           String        @default("COMPANIES") @db.VarChar(20) // 'COMPANIES' | 'PEOPLE'
+  countries         String[]      @default([])
+  states            String[]      @default([])
+  urlRegex          String?       @db.VarChar(300)
+  industries        String[]      @default([])
+  filterOnSize      Boolean       @default(false)
+  companySizeMin    Int           @default(1)
+  companySizeMax    Int           @default(1000)
+  contactFilterType String        @default("ROLE") @db.VarChar(20) // 'ROLE' | 'SENIORITY'
+  preferredRole     String?       @db.VarChar(80)
+  otherRoles        String[]      @default([])
+  seniority         String?       @db.VarChar(80)
+  extraContacts     Int           @default(1)
+  leadType          CrmRecordType @default(OPPORTUNITY)
+  suffix            String?       @db.VarChar(60)
+  teamId            String?
+  ownerId           String?
+  tagIds            String[]      @default([])
+  priority          CrmPriority   @default(MEDIUM)
+  priorityStars     Int           @default(1)
+  version           Int           @default(1)
+  createdById       String?
+  updatedById       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  tenant           Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company          Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  team             SalesTeam?  @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  owner            User?       @relation("CrmVisitRuleOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  generatedRecords CrmRecord[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive, sequence])
+  @@map("mod_crm_visit_rules")
 }
 
 enum CommissionPlanState {

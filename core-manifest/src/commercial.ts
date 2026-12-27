@@ -3,17 +3,45 @@
  * Shared contracts for Sales Teams, Shared Tags, UTM Tracking, and CRM Lost Reasons.
  */
 
+export interface SalesTeamMemberInputDto {
+  userId: string;
+  assignmentMax?: number;
+  assignmentOptout?: boolean;
+  assignmentDomain?: string | null;
+  levelId?: string | null;
+}
+
 export interface SalesTeamMemberDto {
   id: string;
   userId: string;
   userName: string;
   userEmail?: string;
   assignmentMax?: number;
+  assignmentOptout?: boolean;
+  assignmentDomain?: string | null;
+  levelId?: string | null;
+  levelName?: string | null;
+  levelWeight?: number | null;
   leadsAssignedMonth?: number;
+  leadsAssignedDay?: number;
   createdAt: string;
 }
 
 export type SalesTeamAcceptEmailsFrom = 'EVERYONE' | 'PARTNERS' | 'FOLLOWERS' | 'EMPLOYEES';
+
+export interface SalesTeamDomainPreviewDto {
+  matchingUnassignedCount: number;
+  matchingTotalCount: number;
+  sampleRecords: Array<{
+    id: string;
+    title: string;
+    recordType: 'LEAD' | 'OPPORTUNITY';
+    city: string | null;
+    source: string | null;
+    probability: number;
+    expectedRevenue: string;
+  }>;
+}
 
 export interface SalesTeamDto {
   id: string;
@@ -32,8 +60,13 @@ export interface SalesTeamDto {
   emailAlias: string | null;
   acceptEmailsFrom: SalesTeamAcceptEmailsFrom;
   assignmentEnabled?: boolean;
+  assignmentAutoEnabled?: boolean;
+  assignmentOptout?: boolean;
   assignmentDomain?: string | null;
   assignmentMax?: number;
+  leadsAssignedMonthCount?: number;
+  unassignedLeadCount?: number;
+  matchingDomainCount?: number;
   memberCount?: number;
   members?: SalesTeamMemberDto[];
   createdAt: string;
@@ -51,9 +84,11 @@ export interface CreateSalesTeamDto {
   emailAlias?: string | null;
   acceptEmailsFrom?: SalesTeamAcceptEmailsFrom;
   assignmentEnabled?: boolean;
+  assignmentOptout?: boolean;
   assignmentDomain?: string | null;
   assignmentMax?: number;
   memberIds?: string[];
+  memberConfigs?: SalesTeamMemberInputDto[];
 }
 
 export interface UpdateSalesTeamDto extends Partial<CreateSalesTeamDto> {}

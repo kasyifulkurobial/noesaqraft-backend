@@ -1,6 +1,7 @@
 import { resolveOrderBy } from '../../common/sorting';
 import { CRM_SORT } from './crm-sort';
 import { assertOwned } from '../../core/commercial/ownership';
+import { planLeadAssignments } from './crm-domain-engine';
 import {
   Injectable,
   NotFoundException,
@@ -226,6 +227,8 @@ export class CrmService {
     if (query.ownerId) where.ownerId = query.ownerId;
     if (query.teamId) where.teamId = query.teamId;
     if (query.source) where.source = query.source;
+    if (query.leadMiningRequestId) where.leadMiningRequestId = query.leadMiningRequestId;
+    if (query.visitRuleId) where.visitRuleId = query.visitRuleId;
     if (query.tagId) {
       where.tags = { some: { tagId: query.tagId } };
     }
@@ -265,6 +268,7 @@ export class CrmService {
       street2: r.street2 || null,
       city: r.city || null,
       province: r.province || null,
+      country: r.country || null,
       postalCode: r.postalCode || null,
       source: r.source,
       stageId: r.stageId,
@@ -293,6 +297,8 @@ export class CrmService {
       utmMediumName: r.utmMedium?.name || null,
       utmSourceId: r.utmSourceId || null,
       utmSourceName: r.utmSource?.name || null,
+      leadMiningRequestId: r.leadMiningRequestId || null,
+      visitRuleId: r.visitRuleId || null,
       tags: (r.tags || []).map((t: any) => t.tag),
       version: r.version,
       pendingActivitiesCount: r._count?.activities || 0,
@@ -730,6 +736,8 @@ export class CrmService {
     if (query.ownerId) where.ownerId = query.ownerId;
     if (query.teamId) where.teamId = query.teamId;
     if (query.source) where.source = query.source;
+    if (query.leadMiningRequestId) where.leadMiningRequestId = query.leadMiningRequestId;
+    if (query.visitRuleId) where.visitRuleId = query.visitRuleId;
     if (query.tagId) {
       where.tags = { some: { tagId: query.tagId } };
     }
@@ -769,6 +777,7 @@ export class CrmService {
       street2: r.street2 || null,
       city: r.city || null,
       province: r.province || null,
+      country: r.country || null,
       postalCode: r.postalCode || null,
       source: r.source,
       stageId: r.stageId,
@@ -797,6 +806,8 @@ export class CrmService {
       utmMediumName: r.utmMedium?.name || null,
       utmSourceId: r.utmSourceId || null,
       utmSourceName: r.utmSource?.name || null,
+      leadMiningRequestId: r.leadMiningRequestId || null,
+      visitRuleId: r.visitRuleId || null,
       tags: (r.tags || []).map((t: any) => t.tag),
       version: r.version,
       pendingActivitiesCount: r._count?.activities || 0,
@@ -1651,6 +1662,7 @@ export class CrmService {
       street2: record.street2 || null,
       city: record.city || null,
       province: record.province || null,
+      country: record.country || null,
       postalCode: record.postalCode || null,
       description: record.description,
       source: record.source,
@@ -1680,6 +1692,8 @@ export class CrmService {
       utmMediumName: record.utmMedium?.name || null,
       utmSourceId: record.utmSourceId || null,
       utmSourceName: record.utmSource?.name || null,
+      leadMiningRequestId: record.leadMiningRequestId || null,
+      visitRuleId: record.visitRuleId || null,
       tags: (record.tags || []).map((t: any) => t.tag),
       version: record.version,
       autoAssigned: record.autoAssigned ?? false,
@@ -1728,14 +1742,23 @@ export class CrmService {
     tenantId: string,
     companyId: string,
     leadIds?: string[],
+    options: { teamId?: string; manual?: boolean } = {},
   ): Promise<AutoAssignLeadsResultDto> {
     await this.assertModuleActive(tenantId);
 
     const teams = await this.prisma.salesTeam.findMany({
-      where: { tenantId, companyId, isActive: true, assignmentEnabled: true },
+      where: {
+        tenantId,
+        companyId,
+        isActive: true,
+        ...(options.teamId ? { id: options.teamId } : { assignmentEnabled: true }),
+      },
       include: {
         members: {
-          include: { user: { select: { id: true, fullName: true, isActive: true } } },
+          include: {
+            user: { select: { id: true, fullName: true, isActive: true } },
+            level: { select: { levelWeight: true } },
+          },
         },
       },
       orderBy: { sequence: 'asc' },
@@ -1753,9 +1776,10 @@ export class CrmService {
     const whereClause: Prisma.CrmRecordWhereInput = {
       tenantId,
       companyId,
-      recordType: 'LEAD', // an opportunity without an owner is not a lead waiting for assignment
+      recordType: 'LEAD',
       status: 'ACTIVE',
       ownerId: null,
+      ...(options.teamId ? { OR: [{ teamId: null }, { teamId: options.teamId }] } : {}),
     };
     if (leadIds && leadIds.length > 0) {
       whereClause.id = { in: leadIds };
@@ -1767,105 +1791,113 @@ export class CrmService {
       orderBy: { createdAt: 'asc' },
     });
 
-    const assignments: Array<{
-      leadId: string;
-      leadTitle: string;
-      teamId: string;
-      teamName: string;
-      salespersonId: string;
-      salespersonName: string;
-    }> = [];
-
-    let skippedCount = 0;
-
-    // The monthly load of a member is what was really assigned to them in the last 30 days. The stored counter was never
-    // reset, so assignment stopped for good once a member reached the limit.
     const memberIds = Array.from(new Set(teams.flatMap((t) => t.members.map((m) => m.userId))));
-    const setting = await this.prisma.crmSetting.findUnique({ where: { companyId }, select: { assignmentWindowDays: true } });
+    const setting = await this.prisma.crmSetting.findUnique({
+      where: { companyId },
+      select: { assignmentWindowDays: true },
+    });
     const since = new Date(Date.now() - (setting?.assignmentWindowDays ?? 30) * 86_400_000);
     const recent = memberIds.length
       ? await this.prisma.crmRecord.groupBy({
-        by: ['ownerId'],
-        where: { tenantId, companyId, autoAssigned: true, assignedAt: { gte: since }, ownerId: { in: memberIds } },
-        _count: { _all: true },
-      })
+          by: ['ownerId'],
+          where: {
+            tenantId,
+            companyId,
+            status: { not: 'ARCHIVED' },
+            ownerId: { in: memberIds },
+            OR: [{ autoAssigned: true, assignedAt: { gte: since } }, { assignedAt: { gte: since } }],
+          },
+          _count: { _all: true },
+        })
       : [];
-    const load = new Map<string, number>(recent.map((r) => [r.ownerId as string, r._count._all]));
+    const initialLoads = new Map<string, number>(recent.map((r) => [r.ownerId as string, r._count._all]));
 
-    for (const lead of unassignedLeads) {
-      const matchedTeam = teams.find((t) => {
-        if (!t.assignmentDomain) return true;
-        try {
-          const domain = JSON.parse(t.assignmentDomain);
-          // A rule on the city or the source is not met by a lead that does not say (Odoo: the domain must hold)
-          if (domain.city && !(lead.city && lead.city.toLowerCase().includes(domain.city.toLowerCase()))) {
-            return false;
-          }
-          if (domain.source && lead.source !== domain.source) {
-            return false;
-          }
-          if (domain.tagId) {
-            const hasTag = (lead.tags || []).some((lt) => lt.tagId === domain.tagId);
-            if (!hasTag) return false;
-          }
-          return true;
-        } catch {
-          // A plain text rule is a city name
-          return Boolean(lead.city && lead.city.toLowerCase().includes(t.assignmentDomain.toLowerCase()));
-        }
-      });
+    const { planned } = planLeadAssignments(
+      unassignedLeads.map((l) => ({
+        id: l.id,
+        title: l.title,
+        recordType: l.recordType,
+        probability: l.probability,
+        expectedRevenue: l.expectedRevenue.toString(),
+        priority: l.priority,
+        city: l.city,
+        province: l.province,
+        country: l.country,
+        source: l.source,
+        email: l.email,
+        phone: l.phone,
+        teamId: l.teamId,
+        tags: (l.tags ?? []).map((t) => ({ tagId: t.tagId })),
+      })),
+      teams.map((t) => ({
+        id: t.id,
+        name: t.name,
+        sequence: t.sequence,
+        assignmentEnabled: t.assignmentEnabled,
+        assignmentOptout: t.assignmentOptout,
+        assignmentDomain: t.assignmentDomain,
+        members: t.members.map((m) => ({
+          id: m.id,
+          userId: m.userId,
+          userName: m.user.fullName,
+          isActive: m.user.isActive,
+          assignmentMax: m.assignmentMax || 30,
+          assignmentOptout: m.assignmentOptout ?? false,
+          assignmentDomain: m.assignmentDomain ?? null,
+          levelWeight: m.level?.levelWeight ?? null,
+        })),
+      })),
+      initialLoads,
+      {
+        targetTeamId: options.teamId,
+        respectTeamOptout: !options.manual || !options.teamId,
+      },
+    );
 
-      // No team whose rule fits: the lead stays unassigned (Odoo does not hand it to the first team)
-      if (!matchedTeam || !matchedTeam.members.length) {
-        skippedCount++;
-        continue;
-      }
+    const leadTitles = new Map(unassignedLeads.map((l) => [l.id, l.title]));
+    const assignments: AutoAssignLeadsResultDto['assignments'] = [];
+    let claimedCount = 0;
 
-      const loadOf = (userId: string) => load.get(userId) ?? 0;
-      const eligibleMembers = matchedTeam.members
-        .filter((m) => m.user.isActive && loadOf(m.userId) < (m.assignmentMax || 30))
-        .sort((a, b) => loadOf(a.userId) - loadOf(b.userId));
-
-      if (eligibleMembers.length === 0) {
-        skippedCount++;
-        continue;
-      }
-
-      const assignedMember = eligibleMembers[0];
-
-      // The owner is set only while the lead still has none: two runs at once cannot give one lead to two people
+    for (const item of planned) {
       const assigned = await this.prisma.$transaction(async (tx) => {
         const claimed = await tx.crmRecord.updateMany({
-          where: { id: lead.id, tenantId, companyId, recordType: 'LEAD', ownerId: null },
-          data: { teamId: matchedTeam.id, ownerId: assignedMember.userId, autoAssigned: true, assignedAt: new Date() },
+          where: { id: item.leadId, tenantId, companyId, recordType: 'LEAD', ownerId: null },
+          data: {
+            teamId: item.teamId,
+            ownerId: item.salespersonId,
+            autoAssigned: true,
+            assignedAt: new Date(),
+          },
         });
         if (claimed.count === 0) return false;
         await tx.salesTeamMember.update({
-          where: { id: assignedMember.id },
-          data: { leadsAssignedMonth: loadOf(assignedMember.userId) + 1 },
+          where: { id: item.memberRowId },
+          data: { leadsAssignedMonth: item.nextLoad },
         });
         return true;
       });
-      if (!assigned) {
-        skippedCount++;
-        continue;
-      }
-      load.set(assignedMember.userId, loadOf(assignedMember.userId) + 1);
-
+      if (!assigned) continue;
+      claimedCount++;
       assignments.push({
-        leadId: lead.id,
-        leadTitle: lead.title,
-        teamId: matchedTeam.id,
-        teamName: matchedTeam.name,
-        salespersonId: assignedMember.userId,
-        salespersonName: assignedMember.user.fullName,
+        leadId: item.leadId,
+        leadTitle: leadTitles.get(item.leadId) ?? 'Lead',
+        teamId: item.teamId,
+        teamName: item.teamName,
+        salespersonId: item.salespersonId,
+        salespersonName: item.salespersonName,
       });
     }
 
+    await this.prisma.crmSetting.upsert({
+      where: { companyId },
+      create: { tenantId, companyId, lastAssignmentRunAt: new Date() },
+      update: { lastAssignmentRunAt: new Date() },
+    });
+
     return {
       totalProcessed: unassignedLeads.length,
-      totalAssigned: assignments.length,
-      skippedCount,
+      totalAssigned: claimedCount,
+      skippedCount: Math.max(0, unassignedLeads.length - claimedCount),
       assignments,
     };
   }

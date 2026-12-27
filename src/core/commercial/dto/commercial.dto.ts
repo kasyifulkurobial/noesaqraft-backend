@@ -1,5 +1,7 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
-import { Transform } from 'class-transformer';
+import {
+  ArrayMaxSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, ValidateNested,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { IsMoney, IsWholeNumber } from '../../../common/numeric';
 import type { SalesTeamAcceptEmailsFrom } from '@nusa-erp/core-manifest';
 
@@ -15,6 +17,39 @@ const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? val
 export const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 const ACCEPT_EMAILS_FROM = ['EVERYONE', 'PARTNERS', 'FOLLOWERS', 'EMPLOYEES'] as const;
 const ALIAS_PATTERN = /^[a-z0-9._+-]*$/;
+
+export class SalesTeamMemberConfigDto {
+  @IsUUID('all', { message: 'Invalid team member' })
+  userId: string;
+
+  @IsOptional()
+  @IsWholeNumber('Member assignment limit')
+  assignmentMax?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  assignmentOptout?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(ASSIGNMENT_DOMAIN_MAX, { message: 'Member assignment rule is too long' })
+  assignmentDomain?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid member level' })
+  levelId?: string | null;
+}
+
+export class PreviewSalesTeamDomainDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(ASSIGNMENT_DOMAIN_MAX)
+  domain?: string | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  teamId?: string | null;
+}
 
 class SalesTeamFields {
   @IsOptional()
@@ -57,6 +92,10 @@ class SalesTeamFields {
   assignmentEnabled?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  assignmentOptout?: boolean;
+
+  @IsOptional()
   @IsString()
   @MaxLength(ASSIGNMENT_DOMAIN_MAX, { message: 'Assignment rule is too long' })
   assignmentDomain?: string | null;
@@ -70,6 +109,13 @@ class SalesTeamFields {
   @ArrayMaxSize(MEMBERS_MAX, { message: 'A team cannot have that many members' })
   @IsUUID('all', { each: true, message: 'Invalid team member' })
   memberIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MEMBERS_MAX, { message: 'A team cannot have that many members' })
+  @ValidateNested({ each: true })
+  @Type(() => SalesTeamMemberConfigDto)
+  memberConfigs?: SalesTeamMemberConfigDto[];
 }
 
 export class CreateSalesTeamDto extends SalesTeamFields {

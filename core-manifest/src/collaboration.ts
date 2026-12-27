@@ -4,7 +4,14 @@
  * log notes, tracking changes, and document attachments.
  */
 
-export type ActivityTypeCategory = 'NONE' | 'UPLOAD_DOCUMENT' | 'PHONECALL' | 'MEETING';
+export type ActivityTypeCategory =
+  | 'NONE'
+  | 'UPLOAD_DOCUMENT'
+  | 'PHONECALL'
+  | 'MEETING'
+  | 'SIGNATURE'
+  | 'APPROVAL'
+  | 'REMINDER';
 export type ActivityTypeDecoration = 'WARNING' | 'DANGER' | null;
 export type ActivityDelayUnit = 'DAYS' | 'WEEKS' | 'MONTHS';
 export type ActivityDelayFrom = 'CURRENT_DATE' | 'PREVIOUS_ACTIVITY';
@@ -28,8 +35,12 @@ export interface ActivityTypeDto {
   resModel: string | null;
   chainingType: ActivityChainingType;
   suggestedNextTypeIds: string[];
+  suggestedNextTypes?: Array<{ id: string; name: string; icon: string }>;
   nextActivityTypeId: string | null;
   nextActivityTypeName?: string | null;
+  mailTemplateIds?: string[];
+  mailTemplates?: Array<{ id: string; name: string }>;
+  keepDone?: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -51,6 +62,8 @@ export interface CreateActivityTypeDto {
   chainingType?: ActivityChainingType;
   suggestedNextTypeIds?: string[];
   nextActivityTypeId?: string | null;
+  mailTemplateIds?: string[];
+  keepDone?: boolean;
   isActive?: boolean;
 }
 
@@ -98,6 +111,13 @@ export interface UpdateRecordActivityDto extends Partial<CreateRecordActivityDto
 
 export interface MarkActivityDoneDto {
   feedback?: string | null;
+}
+
+export interface MarkActivityDoneResultDto {
+  activity: RecordActivityDto;
+  nextActivityType?: ActivityTypeDto | null;
+  suggestedNextTypes?: ActivityTypeDto[];
+  triggeredActivity?: RecordActivityDto | null;
 }
 
 export interface ActivityCountsSummary {
