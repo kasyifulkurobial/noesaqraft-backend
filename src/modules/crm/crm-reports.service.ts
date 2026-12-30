@@ -5,6 +5,7 @@ import type {
   CrmActivitiesAnalysisReportDto,
   CrmAnalysisGroupDto,
   CrmAnalysisReportDto,
+  CrmLeadGenerationChannel,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { CrmService } from './crm.service';
@@ -24,8 +25,61 @@ const STATUS_LABEL: Record<string, string> = { ACTIVE: 'Active', WON: 'Won', LOS
 const PRIORITY_LABEL: Record<string, string> = { LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High', URGENT: 'Urgent' };
 const STATE_ORDER: Record<string, number> = { overdue: 0, today: 1, planned: 2, done: 3 };
 const STATE_LABEL: Record<string, string> = { overdue: 'Overdue', today: 'Today', planned: 'Planned', done: 'Done' };
+const CRM_ACT_TYPE_LABEL: Record<string, string> = {
+  CALL: 'Phone call',
+  EMAIL: 'Email',
+  MEETING: 'Meeting',
+  TODO: 'To-do',
+};
+const LEAD_GEN_LABEL: Record<CrmLeadGenerationChannel, string> = {
+  LEAD_MINING: 'Lead Mining',
+  VISIT_RULE: 'Visits to Leads',
+  ORGANIC: 'Direct & Organic',
+};
+const LEAD_GEN_ORDER: Record<CrmLeadGenerationChannel, string> = {
+  LEAD_MINING: '0',
+  VISIT_RULE: '1',
+  ORGANIC: '2',
+};
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Pure classifier used by CRM reporting and tests to identify Lead Mining vs Visits to Leads vs Organic records. */
+export function classifyLeadGeneration(r: {
+  leadMiningRequestId?: string | null;
+  visitRuleId?: string | null;
+  source?: string | null;
+}): CrmLeadGenerationChannel {
+  const src = r.source?.trim().toLowerCase();
+  if (r.leadMiningRequestId || src === 'lead mining') return 'LEAD_MINING';
+  if (r.visitRuleId || src === 'website visit') return 'VISIT_RULE';
+  return 'ORGANIC';
+}
+
+/** Resolves a CRM record's Member Level ID from partner tier first, falling back to salesperson team tier. */
+export function resolveRecordMemberLevelId(
+  r: { contactMemberLevelId?: string | null; teamId?: string | null; ownerId?: string | null },
+  byTeamUser: Map<string, string>,
+  byUser: Map<string, string>,
+): string | null {
+  if (r.contactMemberLevelId) return r.contactMemberLevelId;
+  if (r.teamId && r.ownerId) {
+    const exact = byTeamUser.get(`${r.teamId}:${r.ownerId}`);
+    if (exact) return exact;
+  }
+  if (r.ownerId) return byUser.get(r.ownerId) ?? null;
+  return null;
+}
+
+/** Maps a universal ActivityType row to one of the 4 CRM activity filter codes when filtering by type. */
+export function inferCrmActivityCode(t: { name: string; category?: string | null }): 'CALL' | 'EMAIL' | 'MEETING' | 'TODO' {
+  const cat = (t.category ?? '').toUpperCase();
+  const n = t.name.trim().toLowerCase();
+  if (cat === 'PHONECALL' || n.includes('call') || n.includes('phone')) return 'CALL';
+  if (cat === 'MEETING' || n.includes('meet')) return 'MEETING';
+  if (n.includes('mail')) return 'EMAIL';
+  return 'TODO';
+}
 
 /** Period bucket of a date (UTC calendar, like the dates are stored); no date gives the "none" bucket. */
 function periodBucket(kind: 'month' | 'quarter' | 'year', date: Date | null, noneLabel: string): Bucket {
@@ -85,8 +139,8 @@ export class CrmReportsService {
   async analysis(tenantId: string, companyId: string, q: CrmAnalysisQueryDto): Promise<CrmAnalysisReportDto> {
     await this.crm.assertModuleActive(tenantId);
     if (q.colBy && q.colBy === q.rowBy) throw new BadRequestException('colBy must differ from rowBy');
-    if (q.dataset === 'forecast' && q.status && q.status !== 'ACTIVE') {
-      throw new BadRequestException('The forecast only covers ACTIVE opportunities');
+    if (q.dataset === 'forecast' && q.status && q.status !== 'ACTIVE' && q.status !== 'WON') {
+      throw new BadRequestException('The forecast only covers open and won opportunities');
     }
     const isForecast = q.dataset === 'forecast';
     const range = rangeOf(q.dateFrom, q.dateTo);
@@ -95,24 +149,44 @@ export class CrmReportsService {
       tenantId,
       companyId,
       recordType: q.dataset === 'leads' ? 'LEAD' : 'OPPORTUNITY',
-      ...(isForecast ? { status: 'ACTIVE' as const } : q.status ? { status: q.status } : {}),
+      ...(q.status ? { status: q.status } : isForecast ? { status: { in: ['ACTIVE', 'WON'] } } : {}),
+      ...(q.priority ? { priority: q.priority } : {}),
+      ...(q.source ? { source: { equals: q.source.trim(), mode: 'insensitive' } } : {}),
       ...(q.stageId ? { stageId: q.stageId } : {}),
       ...(q.teamId ? { teamId: q.teamId } : {}),
       ...(q.ownerId ? { ownerId: q.ownerId } : {}),
       ...(range ? (isForecast ? { expectedClosingDate: range } : { createdAt: range }) : {}),
     };
 
-    const rows = await this.prisma.crmRecord.findMany({
+    const rawRows = await this.prisma.crmRecord.findMany({
       where,
       select: {
-        id: true, stageId: true, ownerId: true, teamId: true, source: true, utmSourceId: true, utmCampaignId: true,
+        id: true, stageId: true, ownerId: true, teamId: true, contactId: true,
+        source: true, utmSourceId: true, utmCampaignId: true,
+        leadMiningRequestId: true, visitRuleId: true, country: true, city: true,
         lostReasonId: true, status: true, priority: true, createdAt: true, expectedClosingDate: true,
         expectedRevenue: true, probability: true,
+        contact: { select: { memberLevelId: true } },
       },
     });
 
     const dims = [q.rowBy, ...(q.colBy ? [q.colBy] : [])];
-    const lookups = await this.loadLookups(tenantId, companyId, rows, dims);
+    const needsLevels = dims.includes('memberLevel') || !!q.memberLevelId;
+    const lookups = await this.loadLookups(tenantId, companyId, rawRows, dims, needsLevels);
+
+    const rows = rawRows.filter((r) => {
+      if (q.leadGeneration && classifyLeadGeneration(r) !== q.leadGeneration) return false;
+      if (q.memberLevelId) {
+        const levelId = resolveRecordMemberLevelId(
+          { contactMemberLevelId: r.contact?.memberLevelId, teamId: r.teamId, ownerId: r.ownerId },
+          lookups.memberLevelByTeamUser,
+          lookups.memberLevelByUser,
+        );
+        if (levelId !== q.memberLevelId) return false;
+      }
+      return true;
+    });
+
     type Row = (typeof rows)[number];
     const dateOf = (r: Row) => (isForecast ? r.expectedClosingDate : r.createdAt);
     const noneLabel = isForecast ? 'No closing date' : 'No date';
@@ -129,11 +203,34 @@ export class CrmReportsService {
         }
         case 'salesperson': return named(r.ownerId, lookups.users, 'Unassigned');
         case 'team': return named(r.teamId, lookups.teams, 'No team');
+        case 'memberLevel': {
+          const levelId = resolveRecordMemberLevelId(
+            { contactMemberLevelId: r.contact?.memberLevelId, teamId: r.teamId, ownerId: r.ownerId },
+            lookups.memberLevelByTeamUser,
+            lookups.memberLevelByUser,
+          );
+          const lv = levelId ? lookups.memberLevels.get(levelId) : undefined;
+          return levelId && lv
+            ? [{ key: levelId, label: lv.name, order: String(lv.sequence).padStart(8, '0') }]
+            : [{ key: NONE, label: 'No level' }];
+        }
+        case 'leadGeneration': {
+          const ch = classifyLeadGeneration(r);
+          return [{ key: ch, label: LEAD_GEN_LABEL[ch], order: LEAD_GEN_ORDER[ch] }];
+        }
         case 'campaign': return named(r.utmCampaignId, lookups.campaigns, 'No campaign');
         case 'lostReason': return named(r.lostReasonId, lookups.lostReasons, 'No lost reason');
         case 'source': {
           const name = (r.utmSourceId ? lookups.sources.get(r.utmSourceId) : undefined) ?? r.source?.trim();
           return name ? [{ key: `src:${name.toLowerCase()}`, label: name }] : [{ key: NONE, label: 'No source' }];
+        }
+        case 'country': {
+          const c = r.country?.trim();
+          return c ? [{ key: `country:${c.toLowerCase()}`, label: c }] : [{ key: NONE, label: 'No country' }];
+        }
+        case 'city': {
+          const c = r.city?.trim();
+          return c ? [{ key: `city:${c.toLowerCase()}`, label: c }] : [{ key: NONE, label: 'No city' }];
         }
         case 'tag': {
           const tags = lookups.tagsByRecord.get(r.id) ?? [];
@@ -204,16 +301,20 @@ export class CrmReportsService {
     rows: Array<{
       id: string; stageId: string | null; ownerId: string | null; teamId: string | null;
       utmSourceId: string | null; utmCampaignId: string | null; lostReasonId: string | null;
+      contact?: { memberLevelId: string | null } | null;
     }>,
     dims: string[],
+    needsLevels: boolean,
   ) {
     type R = (typeof rows)[number];
     const ids = (pick: (r: R) => string | null) => Array.from(new Set(rows.map(pick).filter((v): v is string => !!v)));
     const has = (d: string) => dims.includes(d);
     const scope = { tenantId, companyId };
-    const [stages, users, teams, campaigns, sources, lostReasons, tagLinks] = await Promise.all([
+    const ownerIds = ids((r) => r.ownerId);
+
+    const [stages, users, teams, campaigns, sources, lostReasons, tagLinks, memberLevels, teamMembers] = await Promise.all([
       has('stage') ? this.prisma.crmStage.findMany({ where: { ...scope, id: { in: ids((r) => r.stageId) } }, select: { id: true, name: true, sequence: true } }) : [],
-      has('salesperson') ? this.prisma.user.findMany({ where: { id: { in: ids((r) => r.ownerId) } }, select: { id: true, fullName: true } }) : [],
+      has('salesperson') ? this.prisma.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, fullName: true } }) : [],
       has('team') ? this.prisma.salesTeam.findMany({ where: { ...scope, id: { in: ids((r) => r.teamId) } }, select: { id: true, name: true } }) : [],
       has('campaign') ? this.prisma.utmCampaign.findMany({ where: { ...scope, id: { in: ids((r) => r.utmCampaignId) } }, select: { id: true, name: true } }) : [],
       has('source') ? this.prisma.utmSource.findMany({ where: { ...scope, id: { in: ids((r) => r.utmSourceId) } }, select: { id: true, name: true } }) : [],
@@ -221,12 +322,28 @@ export class CrmReportsService {
       has('tag') && rows.length
         ? this.prisma.crmRecordTag.findMany({ where: { crmRecordId: { in: rows.map((r) => r.id) }, tag: scope }, select: { crmRecordId: true, tag: { select: { id: true, name: true } } } })
         : [],
+      needsLevels
+        ? this.prisma.crmMemberLevel.findMany({ where: scope, select: { id: true, name: true, sequence: true } })
+        : [],
+      needsLevels && ownerIds.length
+        ? this.prisma.salesTeamMember.findMany({
+            where: { ...scope, userId: { in: ownerIds }, levelId: { not: null } },
+            select: { teamId: true, userId: true, levelId: true },
+          })
+        : [],
     ]);
     const tagsByRecord = new Map<string, Array<{ id: string; name: string }>>();
     for (const l of tagLinks) {
       const list = tagsByRecord.get(l.crmRecordId) ?? [];
       list.push(l.tag);
       tagsByRecord.set(l.crmRecordId, list);
+    }
+    const memberLevelByTeamUser = new Map<string, string>();
+    const memberLevelByUser = new Map<string, string>();
+    for (const tm of teamMembers) {
+      if (!tm.levelId) continue;
+      memberLevelByTeamUser.set(`${tm.teamId}:${tm.userId}`, tm.levelId);
+      if (!memberLevelByUser.has(tm.userId)) memberLevelByUser.set(tm.userId, tm.levelId);
     }
     return {
       stages: new Map(stages.map((s) => [s.id, s])),
@@ -236,57 +353,130 @@ export class CrmReportsService {
       sources: new Map(sources.map((s) => [s.id, s.name])),
       lostReasons: new Map(lostReasons.map((l) => [l.id, l.name])),
       tagsByRecord,
+      memberLevels: new Map(memberLevels.map((lv) => [lv.id, lv])),
+      memberLevelByTeamUser,
+      memberLevelByUser,
     };
   }
 
   /**
-   * Pivot of the scheduled activities on CRM records (the universal activities, status PLANNED or DONE; cancelled ones are left out).
-   * State follows the activity urgency: DONE, otherwise by due date against today (Overdue / Today / Planned).
+   * Pivot of scheduled and completed CRM activities across both universal RecordActivity (CRM_RECORD)
+   * and CRM module CrmActivity rows, so List, Graph and Pivot views always reflect identical totals.
    */
   async activitiesAnalysis(tenantId: string, companyId: string, q: CrmActivitiesAnalysisQueryDto): Promise<CrmActivitiesAnalysisReportDto> {
     await this.crm.assertModuleActive(tenantId);
     if (q.colBy && q.colBy === q.rowBy) throw new BadRequestException('colBy must differ from rowBy');
     const range = rangeOf(q.dateFrom, q.dateTo);
 
-    const grouped = await this.prisma.recordActivity.groupBy({
-      by: ['activityTypeId', 'assignedToId', 'status', 'dueDate'],
-      where: {
-        tenantId,
-        companyId,
-        documentType: 'CRM_RECORD',
-        status: { in: ['PLANNED', 'DONE'] },
-        ...(q.userId ? { assignedToId: q.userId } : {}),
-        ...(q.typeId ? { activityTypeId: q.typeId } : {}),
-        ...(range ? { dueDate: range } : {}),
-      },
-      _count: { _all: true },
-    });
+    const [recordGrouped, crmGrouped] = await Promise.all([
+      this.prisma.recordActivity.groupBy({
+        by: ['activityTypeId', 'assignedToId', 'status', 'dueDate'],
+        where: {
+          tenantId,
+          companyId,
+          documentType: 'CRM_RECORD',
+          status: { in: ['PLANNED', 'DONE'] },
+          ...(q.userId ? { assignedToId: q.userId } : {}),
+          ...(q.typeId ? { activityTypeId: q.typeId } : {}),
+          ...(range ? { dueDate: range } : {}),
+        },
+        _count: { _all: true },
+      }),
+      q.typeId
+        ? []
+        : this.prisma.crmActivity.groupBy({
+            by: ['type', 'assignedToId', 'status', 'dueAt'],
+            where: {
+              tenantId,
+              companyId,
+              status: { in: ['PENDING', 'COMPLETED'] },
+              ...(q.userId ? { assignedToId: q.userId } : {}),
+              ...(q.type ? { type: q.type } : {}),
+              ...(range ? { dueAt: range } : {}),
+            },
+            _count: { _all: true },
+          }),
+    ]);
 
     const dims = [q.rowBy, ...(q.colBy ? [q.colBy] : [])];
+    const typeIds = Array.from(new Set(recordGrouped.map((g) => g.activityTypeId)));
+    const userIds = Array.from(
+      new Set([
+        ...recordGrouped.map((g) => g.assignedToId),
+        ...crmGrouped.map((g) => g.assignedToId).filter((v): v is string => !!v),
+      ]),
+    );
+
     const [types, users] = await Promise.all([
-      dims.includes('type')
-        ? this.prisma.activityType.findMany({ where: { tenantId, companyId, id: { in: Array.from(new Set(grouped.map((g) => g.activityTypeId))) } }, select: { id: true, name: true } })
+      (dims.includes('type') || !!q.type) && typeIds.length
+        ? this.prisma.activityType.findMany({ where: { tenantId, companyId, id: { in: typeIds } }, select: { id: true, name: true, category: true } })
         : [],
-      dims.includes('user')
-        ? this.prisma.user.findMany({ where: { id: { in: Array.from(new Set(grouped.map((g) => g.assignedToId))) } }, select: { id: true, fullName: true } })
+      dims.includes('user') && userIds.length
+        ? this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } })
         : [],
     ]);
-    const typeNames = new Map(types.map((t) => [t.id, t.name]));
+    const typeById = new Map(types.map((t) => [t.id, t]));
     const userNames = new Map(users.map((u) => [u.id, u.fullName]));
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const stateOf = (status: string, due: Date) => {
-      if (status === 'DONE') return 'done';
-      const d = due.toISOString().slice(0, 10);
-      return d < todayStr ? 'overdue' : d === todayStr ? 'today' : 'planned';
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+
+    const matchesStateFilter = (state: string) => {
+      if (!q.state) return true;
+      if (q.state === 'completed') return state === 'done';
+      if (q.state === 'overdue') return state === 'overdue';
+      return state !== 'done';
     };
 
-    type G = (typeof grouped)[number];
-    const bucketOf = (dim: string, g: G, state: string): Bucket => {
+    interface UnifiedSample {
+      typeLabel: string;
+      userId: string | null;
+      dueDate: Date;
+      state: 'overdue' | 'today' | 'planned' | 'done';
+      count: number;
+    }
+
+    const samples: UnifiedSample[] = [];
+    for (const g of recordGrouped) {
+      const tMeta = typeById.get(g.activityTypeId);
+      if (q.type && (!tMeta || inferCrmActivityCode(tMeta) !== q.type)) continue;
+      const d = g.dueDate.toISOString().slice(0, 10);
+      const state = g.status === 'DONE' ? 'done' : d < todayStr ? 'overdue' : d === todayStr ? 'today' : 'planned';
+      if (!matchesStateFilter(state)) continue;
+      const rawName = tMeta?.name ?? 'Activity';
+      const canonical =
+        rawName.toLowerCase() === 'call' ? 'Phone call' : rawName.toLowerCase() === 'to-do' || rawName.toLowerCase() === 'todo' ? 'To-do' : rawName;
+      samples.push({
+        typeLabel: canonical,
+        userId: g.assignedToId,
+        dueDate: g.dueDate,
+        state,
+        count: g._count._all,
+      });
+    }
+
+    for (const g of crmGrouped) {
+      const d = g.dueAt.toISOString().slice(0, 10);
+      const state = g.status === 'COMPLETED' ? 'done' : g.dueAt < now ? 'overdue' : d === todayStr ? 'today' : 'planned';
+      if (!matchesStateFilter(state)) continue;
+      samples.push({
+        typeLabel: CRM_ACT_TYPE_LABEL[g.type] ?? g.type,
+        userId: g.assignedToId,
+        dueDate: g.dueAt,
+        state,
+        count: g._count._all,
+      });
+    }
+
+    const bucketOf = (dim: string, s: UnifiedSample): Bucket => {
       switch (dim) {
-        case 'type': return { key: g.activityTypeId, label: typeNames.get(g.activityTypeId) ?? 'Unknown' };
-        case 'user': return { key: g.assignedToId, label: userNames.get(g.assignedToId) ?? 'Unknown' };
-        case 'state': return { key: state, label: STATE_LABEL[state]!, order: STATE_ORDER[state] };
-        default: return periodBucket('month', g.dueDate, 'No date');
+        case 'type':
+          return { key: `type:${s.typeLabel.toLowerCase()}`, label: s.typeLabel };
+        case 'user':
+          return s.userId ? { key: s.userId, label: userNames.get(s.userId) ?? 'Unknown' } : { key: NONE, label: 'Unassigned' };
+        case 'state':
+          return { key: s.state, label: STATE_LABEL[s.state]!, order: STATE_ORDER[s.state] };
+        default:
+          return periodBucket('month', s.dueDate, 'No date');
       }
     };
 
@@ -295,22 +485,21 @@ export class CrmReportsService {
     const rowCounts = new Map<string, number>();
     const colCounts = new Map<string, number>();
     const cells = new Map<string, { count: number; done: number; overdue: number }>();
-    for (const g of grouped) {
-      const n = g._count._all;
-      const state = stateOf(g.status, g.dueDate);
-      const rb = bucketOf(q.rowBy, g, state);
-      const cb = q.colBy ? bucketOf(q.colBy, g, state) : null;
+
+    for (const s of samples) {
+      const rb = bucketOf(q.rowBy, s);
+      const cb = q.colBy ? bucketOf(q.colBy, s) : null;
       rowBuckets.set(rb.key, rb);
-      rowCounts.set(rb.key, (rowCounts.get(rb.key) ?? 0) + n);
+      rowCounts.set(rb.key, (rowCounts.get(rb.key) ?? 0) + s.count);
       if (cb) {
         colBuckets.set(cb.key, cb);
-        colCounts.set(cb.key, (colCounts.get(cb.key) ?? 0) + n);
+        colCounts.set(cb.key, (colCounts.get(cb.key) ?? 0) + s.count);
       }
       const id = `${rb.key}${SEP}${cb?.key ?? ''}`;
       const cell = cells.get(id) ?? { count: 0, done: 0, overdue: 0 };
-      cell.count += n;
-      if (state === 'done') cell.done += n;
-      if (state === 'overdue') cell.overdue += n;
+      cell.count += s.count;
+      if (s.state === 'done') cell.done += s.count;
+      if (s.state === 'overdue') cell.overdue += s.count;
       cells.set(id, cell);
     }
 

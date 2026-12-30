@@ -157,6 +157,16 @@ export class CrmController {
     return this.crmService.convertLead(user.tenantId, companyId, user.userId, id, dto);
   }
 
+  @Post('leads/:id/enrich')
+  @RequirePermissions('crm.update')
+  async enrichLead(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.crmService.enrichRecord(user.tenantId, companyId, user.userId, id, 'LEAD');
+  }
+
   @Post('leads/:id/lost')
   @RequirePermissions('crm.update')
   async markLeadLost(
@@ -272,6 +282,16 @@ export class CrmController {
   ) {
     const companyId = this.getActiveCompanyId(user);
     return this.crmService.reopen(user.tenantId, companyId, user.userId, id);
+  }
+
+  @Post('opportunities/:id/enrich')
+  @RequirePermissions('crm.update')
+  async enrichOpportunity(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.crmService.enrichRecord(user.tenantId, companyId, user.userId, id, 'OPPORTUNITY');
   }
 
   @Post('opportunities/:id/archive')

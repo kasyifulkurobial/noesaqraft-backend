@@ -1,12 +1,15 @@
-import { IsEnum, IsIn, IsISO8601, IsOptional, IsUUID } from 'class-validator';
-import { CrmRecordStatus } from '@prisma/client';
+import { IsEnum, IsIn, IsISO8601, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { CrmActivityType, CrmPriority, CrmRecordStatus } from '@prisma/client';
 
 export const CRM_ANALYSIS_DATASETS = ['pipeline', 'leads', 'forecast'] as const;
+export const CRM_LEAD_GEN_CHANNELS = ['LEAD_MINING', 'VISIT_RULE', 'ORGANIC'] as const;
 export const CRM_ANALYSIS_GROUP_BY = [
-  'stage', 'salesperson', 'team', 'source', 'campaign', 'tag',
+  'stage', 'salesperson', 'team', 'memberLevel', 'leadGeneration',
+  'source', 'campaign', 'tag', 'country', 'city',
   'lostReason', 'month', 'quarter', 'year', 'status', 'priority',
 ] as const;
 export const CRM_ACTIVITY_ANALYSIS_GROUP_BY = ['type', 'user', 'state', 'month'] as const;
+export const CRM_ACTIVITY_STATE_FILTERS = ['pending', 'overdue', 'completed'] as const;
 
 const ISO_DATE = { strict: true, strictSeparator: true } as const;
 
@@ -44,6 +47,23 @@ export class CrmAnalysisQueryDto {
   @IsOptional()
   @IsEnum(CrmRecordStatus, { message: 'status must be ACTIVE, WON, LOST or ARCHIVED' })
   status?: CrmRecordStatus;
+
+  @IsOptional()
+  @IsEnum(CrmPriority, { message: 'priority must be LOW, MEDIUM, HIGH or URGENT' })
+  priority?: CrmPriority;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  source?: string;
+
+  @IsOptional()
+  @IsUUID(undefined, { message: 'memberLevelId must be a UUID' })
+  memberLevelId?: string;
+
+  @IsOptional()
+  @IsIn(CRM_LEAD_GEN_CHANNELS, { message: `leadGeneration must be one of: ${CRM_LEAD_GEN_CHANNELS.join(', ')}` })
+  leadGeneration?: (typeof CRM_LEAD_GEN_CHANNELS)[number];
 }
 
 export class CrmActivitiesAnalysisQueryDto {
@@ -69,4 +89,12 @@ export class CrmActivitiesAnalysisQueryDto {
   @IsOptional()
   @IsUUID(undefined, { message: 'typeId must be a UUID' })
   typeId?: string;
+
+  @IsOptional()
+  @IsEnum(CrmActivityType, { message: 'type must be CALL, EMAIL, MEETING or TODO' })
+  type?: CrmActivityType;
+
+  @IsOptional()
+  @IsIn(CRM_ACTIVITY_STATE_FILTERS, { message: `state must be one of: ${CRM_ACTIVITY_STATE_FILTERS.join(', ')}` })
+  state?: (typeof CRM_ACTIVITY_STATE_FILTERS)[number];
 }

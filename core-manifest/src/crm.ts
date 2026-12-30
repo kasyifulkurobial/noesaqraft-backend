@@ -52,10 +52,13 @@ export interface CrmRecordListItemDto {
   title: string;
   contactId: string | null;
   contactName: string | null;
+  companyName?: string | null;
   contactTitle?: string | null;
   email: string | null;
+  emailCc?: string | null;
   phone: string | null;
   website?: string | null;
+  language?: string | null;
   street?: string | null;
   street2?: string | null;
   city?: string | null;
@@ -63,6 +66,7 @@ export interface CrmRecordListItemDto {
   country?: string | null;
   postalCode?: string | null;
   source: string | null;
+  referred?: string | null;
   stageId: string | null;
   stageName?: string | null;
   ownerId: string | null;
@@ -70,6 +74,9 @@ export interface CrmRecordListItemDto {
   teamId?: string | null;
   teamName?: string | null;
   expectedRevenue: string; // Serialized Decimal string e.g. "50000000.00"
+  recurringRevenue?: string;
+  recurringPlanId?: string | null;
+  recurringPlanName?: string | null;
   currencyCode: string;
   probability: number;
   expectedClosingDate: string | null;
@@ -90,11 +97,14 @@ export interface CrmRecordListItemDto {
   utmSourceId?: string | null;
   utmSourceName?: string | null;
   leadMiningRequestId?: string | null;
+  leadMiningRequestName?: string | null;
   visitRuleId?: string | null;
+  visitRuleName?: string | null;
   tags?: Array<{ id: string; name: string; colorHex: string | null }>;
   version: number;
   autoAssigned?: boolean;
   assignedAt?: string | null;
+  enrichedAt?: string | null;
   pendingActivitiesCount?: number;
   createdAt: string;
   updatedAt: string;
@@ -105,10 +115,13 @@ export interface CreateCrmRecordDto {
   title: string;
   contactId?: string | null;
   contactName?: string | null;
+  companyName?: string | null;
   contactTitle?: string | null;
   email?: string | null;
+  emailCc?: string | null;
   phone?: string | null;
   website?: string | null;
+  language?: string | null;
   street?: string | null;
   street2?: string | null;
   city?: string | null;
@@ -117,10 +130,13 @@ export interface CreateCrmRecordDto {
   postalCode?: string | null;
   description?: string | null;
   source?: string | null;
+  referred?: string | null;
   stageId?: string | null;
   ownerId?: string | null;
   teamId?: string | null;
   expectedRevenue?: number | string;
+  recurringRevenue?: number | string;
+  recurringPlanId?: string | null;
   currencyCode?: string;
   probability?: number;
   expectedClosingDate?: string | null;
@@ -156,6 +172,13 @@ export interface CrmRecordDetailDto extends CrmRecordListItemDto {
     fullName: string;
     email: string;
   } | null;
+}
+
+export interface CrmEnrichResultDto {
+  enriched: boolean;
+  message: string;
+  fieldsUpdated: string[];
+  record: CrmRecordDetailDto;
 }
 
 export interface PaginatedCrmRecordsResponse {
@@ -287,8 +310,10 @@ export interface PaginatedCrmCustomersResponse {
 }
 
 export type CrmAnalysisDataset = 'pipeline' | 'leads' | 'forecast';
+export type CrmLeadGenerationChannel = 'LEAD_MINING' | 'VISIT_RULE' | 'ORGANIC';
 export type CrmAnalysisGroupBy =
-  | 'stage' | 'salesperson' | 'team' | 'source' | 'campaign' | 'tag'
+  | 'stage' | 'salesperson' | 'team' | 'memberLevel' | 'leadGeneration'
+  | 'source' | 'campaign' | 'tag' | 'country' | 'city'
   | 'lostReason' | 'month' | 'quarter' | 'year' | 'status' | 'priority';
 
 export interface CrmAnalysisGroupDto {

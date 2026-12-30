@@ -1090,6 +1090,22 @@ export class BootstrapService implements OnApplicationBootstrap {
       }
     }
 
+    // Winning moves an opportunity into the won stage; without one it stays where it was
+    for (const comp of [hqCompany, branchCompany]) {
+      const scope = { tenantId, companyId: comp.id };
+      if (await this.prisma.crmStage.findFirst({ where: { ...scope, isWonStage: true } })) continue;
+      const won = await this.prisma.crmStage.upsert({
+        where: { companyId_name: { companyId: comp.id, name: 'Won' } },
+        update: { isWonStage: true, isActive: true },
+        create: { ...scope, name: 'Won', sequence: 50, isWonStage: true },
+      });
+      // Runs only while the company had no won stage: opportunities won before it existed move in
+      await this.prisma.crmRecord.updateMany({
+        where: { ...scope, recordType: 'OPPORTUNITY', status: 'WON' },
+        data: { stageId: won.id },
+      });
+    }
+
     const existingCrmCount = await this.prisma.crmRecord.count({
       where: { tenantId, companyId: hqCompany.id },
     });

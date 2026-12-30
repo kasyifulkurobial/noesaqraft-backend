@@ -494,3 +494,101 @@ export function evaluateVisitAgainstRules(
 
   return { matchedRule, evaluations };
 }
+
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.id',
+  'ymail.com',
+  'hotmail.com',
+  'outlook.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'proton.me',
+  'protonmail.com',
+  'aol.com',
+]);
+
+export interface LeadEnrichInput {
+  email?: string | null;
+  website?: string | null;
+  companyName?: string | null;
+  phone?: string | null;
+  street?: string | null;
+  city?: string | null;
+  province?: string | null;
+  country?: string | null;
+  postalCode?: string | null;
+}
+
+export interface LeadEnrichPartnerMatch {
+  id: string;
+  name: string;
+  phone?: string | null;
+  website?: string | null;
+  street?: string | null;
+  city?: string | null;
+  province?: string | null;
+  country?: string | null;
+  postalCode?: string | null;
+}
+
+/**
+ * Extracts a corporate domain from email or website (skipping consumer webmail hosts like Gmail/Yahoo)
+ * and proposes non-destructive updates for blank company/website/address fields (Odoo crm_iap_enrich parity).
+ */
+export function deriveLeadEnrichmentFromDomain(
+  lead: LeadEnrichInput,
+  partnerMatch?: LeadEnrichPartnerMatch | null,
+): { domain: string | null; isFreeEmail: boolean; patch: Record<string, string> } {
+  let domain: string | null = null;
+  let isFreeEmail = false;
+
+  const email = (lead.email ?? '').trim().toLowerCase();
+  const atIdx = email.indexOf('@');
+  if (atIdx > 0 && atIdx < email.length - 1) {
+    const emailDomain = email.slice(atIdx + 1);
+    if (FREE_EMAIL_DOMAINS.has(emailDomain)) isFreeEmail = true;
+    else domain = emailDomain;
+  }
+
+  if (!domain && lead.website?.trim()) {
+    try {
+      const urlStr = lead.website.trim().startsWith('http') ? lead.website.trim() : `https://${lead.website.trim()}`;
+      const host = new URL(urlStr).hostname.replace(/^www\./i, '').toLowerCase();
+      if (host && !FREE_EMAIL_DOMAINS.has(host)) domain = host;
+    } catch {
+      // Ignore malformed website
+    }
+  }
+
+  const patch: Record<string, string> = {};
+  if (partnerMatch) {
+    if (!lead.companyName?.trim() && partnerMatch.name) patch.companyName = partnerMatch.name;
+    if (!lead.website?.trim() && partnerMatch.website) patch.website = partnerMatch.website;
+    if (!lead.phone?.trim() && partnerMatch.phone) patch.phone = partnerMatch.phone;
+    if (!lead.street?.trim() && partnerMatch.street) patch.street = partnerMatch.street;
+    if (!lead.city?.trim() && partnerMatch.city) patch.city = partnerMatch.city;
+    if (!lead.province?.trim() && partnerMatch.province) patch.province = partnerMatch.province;
+    if (!lead.country?.trim() && partnerMatch.country) patch.country = partnerMatch.country;
+    if (!lead.postalCode?.trim() && partnerMatch.postalCode) patch.postalCode = partnerMatch.postalCode;
+    return { domain, isFreeEmail, patch };
+  }
+
+  if (domain) {
+    if (!lead.website?.trim()) patch.website = `https://${domain}`;
+    if (!lead.companyName?.trim()) {
+      const root = domain.split('.')[0] ?? domain;
+      patch.companyName = root
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ');
+    }
+    if (!lead.country?.trim() && domain.endsWith('.id')) patch.country = 'Indonesia';
+  }
+
+  return { domain, isFreeEmail, patch };
+}

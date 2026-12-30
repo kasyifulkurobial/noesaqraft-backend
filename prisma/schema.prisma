@@ -494,8 +494,9 @@ model User {
 
   licenseActivations LicenseActivation[] @relation("LicenseActivator")
 
-  ledSalesTeams    SalesTeam[]       @relation("SalesTeamLeader")
-  salesTeamMembers SalesTeamMember[]
+  ledSalesTeams             SalesTeam[]            @relation("SalesTeamLeader")
+  salesTeamMembers          SalesTeamMember[]
+  utmCampaignsResponsible   UtmCampaign[]          @relation("UtmCampaignResponsible")
   commissionPlanUsers    CommissionPlanUser[]
   commissionAdjustments  CommissionAdjustment[]
 
@@ -1305,10 +1306,13 @@ model CrmRecord {
   title               String
   contactId           String?
   contactName         String?
+  companyName         String?         @db.VarChar(255)
   contactTitle        String?         @db.VarChar(100)
   email               String?
+  emailCc             String?         @db.VarChar(500)
   phone               String?
   website             String?         @db.VarChar(255)
+  language            String?         @db.VarChar(20)
   street              String?         @db.VarChar(255)
   street2             String?         @db.VarChar(255)
   city                String?         @db.VarChar(100)
@@ -1317,16 +1321,20 @@ model CrmRecord {
   postalCode          String?         @db.VarChar(20)
   description         String?
   source              String? // e.g. "Website", "Referral", "Cold Call", "Exhibition"
+  referred            String?         @db.VarChar(255)
   stageId             String?
   ownerId             String?
   teamId              String?
   expectedRevenue     Decimal         @default(0.00) @db.Decimal(15, 2)
+  recurringRevenue    Decimal         @default(0.00) @db.Decimal(15, 2)
+  recurringPlanId     String?
   currencyCode        String          @default("IDR")
   probability         Int             @default(0) // 0 - 100
   expectedClosingDate DateTime?
   // Rule-based auto-assignment flags
   autoAssigned        Boolean         @default(false)
   assignedAt          DateTime?
+  enrichedAt          DateTime?
   priority            CrmPriority     @default(MEDIUM)
   priorityStars       Int             @default(0) // 0 to 3 stars
   status              CrmRecordStatus @default(ACTIVE)
@@ -1360,6 +1368,7 @@ model CrmRecord {
   utmSource     UtmSource?     @relation(fields: [utmSourceId], references: [id], onDelete: SetNull)
   leadMiningRequest CrmLeadMiningRequest? @relation(fields: [leadMiningRequestId], references: [id], onDelete: SetNull)
   visitRule     CrmVisitRule?  @relation(fields: [visitRuleId], references: [id], onDelete: SetNull)
+  recurringPlan CrmRecurringPlan? @relation(fields: [recurringPlanId], references: [id], onDelete: SetNull)
   activities    CrmActivity[]
   salesOrders   SalesOrder[]
   tags          CrmRecordTag[]
@@ -1369,6 +1378,7 @@ model CrmRecord {
   @@index([tenantId, companyId, ownerId])
   @@index([tenantId, companyId, teamId])
   @@index([tenantId, companyId, contactId])
+  @@index([recurringPlanId])
   @@index([leadMiningRequestId])
   @@index([visitRuleId])
   @@index([title])
@@ -4303,21 +4313,26 @@ model SalesOrderTag {
 }
 
 model UtmCampaign {
-  id        String   @id @default(uuid())
-  tenantId  String
-  companyId String
-  name      String   @db.VarChar(100)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(uuid())
+  tenantId      String
+  companyId     String
+  name          String   @db.VarChar(100)
+  responsibleId String?
+  stage         String   @default("New") @db.VarChar(40)
+  tags          String[] @default([])
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  responsible User?        @relation("UtmCampaignResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
   crmRecords  CrmRecord[]
   salesOrders SalesOrder[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
+  @@index([responsibleId])
   @@map("mod_commercial_utm_campaigns")
 }
 
@@ -5800,8 +5815,9 @@ model CrmRecurringPlan {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company    Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  crmRecords CrmRecord[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])

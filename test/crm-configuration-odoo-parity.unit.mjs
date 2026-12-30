@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import {
   assertSafeUrlRegex,
   computeChainedActivityDueDate,
+  deriveLeadEnrichmentFromDomain,
   evaluateVisitAgainstRules,
   matchesAssignmentDomain,
   parseAssignmentDomain,
   planLeadAssignments,
 } from '../dist/modules/crm/crm-domain-engine.js';
+import {
+  classifyLeadGeneration,
+  inferCrmActivityCode,
+  resolveRecordMemberLevelId,
+} from '../dist/modules/crm/crm-reports.service.js';
 
 test('Assignment domain engine supports structured AND/OR rules, Odoo tuples, and legacy filters', () => {
   const highProbLead = {
@@ -178,4 +184,76 @@ test('Visits to Leads rule matcher enforces priority sequence, URL regex safety,
     rules,
   );
   assert.equal(smallCompanyFallback.matchedRule?.id, 'r-general');
+});
+
+test('CRM reporting classifies Lead Generation channels, resolves Member Levels, and maps Activity Type codes', () => {
+  assert.equal(classifyLeadGeneration({ leadMiningRequestId: 'lm-1', source: null }), 'LEAD_MINING');
+  assert.equal(classifyLeadGeneration({ leadMiningRequestId: null, source: 'Lead Mining' }), 'LEAD_MINING');
+  assert.equal(classifyLeadGeneration({ visitRuleId: 'vr-1', source: null }), 'VISIT_RULE');
+  assert.equal(classifyLeadGeneration({ visitRuleId: null, source: 'Website Visit' }), 'VISIT_RULE');
+  assert.equal(classifyLeadGeneration({ leadMiningRequestId: null, visitRuleId: null, source: 'Referral' }), 'ORGANIC');
+
+  const byTeamUser = new Map([['team-1:user-1', 'lvl-gold']]);
+  const byUser = new Map([['user-1', 'lvl-silver']]);
+  // Partner member level takes precedence (Odoo res.partner.grade), then team-member tier, then user tier
+  assert.equal(
+    resolveRecordMemberLevelId({ contactMemberLevelId: 'lvl-platinum', teamId: 'team-1', ownerId: 'user-1' }, byTeamUser, byUser),
+    'lvl-platinum',
+  );
+  assert.equal(
+    resolveRecordMemberLevelId({ contactMemberLevelId: null, teamId: 'team-1', ownerId: 'user-1' }, byTeamUser, byUser),
+    'lvl-gold',
+  );
+  assert.equal(
+    resolveRecordMemberLevelId({ contactMemberLevelId: null, teamId: null, ownerId: 'user-1' }, byTeamUser, byUser),
+    'lvl-silver',
+  );
+
+  assert.equal(inferCrmActivityCode({ name: 'Follow-up Phone Call', category: 'PHONECALL' }), 'CALL');
+  assert.equal(inferCrmActivityCode({ name: 'Send Proposal Email', category: 'NONE' }), 'EMAIL');
+  assert.equal(inferCrmActivityCode({ name: 'Demo Meeting', category: 'MEETING' }), 'MEETING');
+  assert.equal(inferCrmActivityCode({ name: 'Prepare Contract', category: 'NONE' }), 'TODO');
+});
+
+test('Lead enrichment extracts corporate domain, skips consumer webmail, and fills only blank fields', () => {
+  const freeMail = deriveLeadEnrichmentFromDomain({
+    email: 'buyer@gmail.com',
+    website: '',
+    companyName: '',
+  });
+  assert.equal(freeMail.isFreeEmail, true);
+  assert.equal(freeMail.domain, null);
+  assert.deepEqual(freeMail.patch, {});
+
+  const corpDomain = deriveLeadEnrichmentFromDomain({
+    email: 'procurement@solar-it.co.id',
+    website: '',
+    companyName: '',
+    country: '',
+  });
+  assert.equal(corpDomain.domain, 'solar-it.co.id');
+  assert.equal(corpDomain.patch.website, 'https://solar-it.co.id');
+  assert.equal(corpDomain.patch.companyName, 'Solar It');
+  assert.equal(corpDomain.patch.country, 'Indonesia');
+
+  // Existing user values must never be overwritten when directory partner matches
+  const matched = deriveLeadEnrichmentFromDomain(
+    {
+      email: 'jga@solar.example.com',
+      companyName: 'Custom Entered Name',
+      city: 'Bandung',
+    },
+    {
+      id: 'c-1',
+      name: 'Solar IT Corp',
+      phone: '+62 21 555 0199',
+      website: 'https://solar.example.com',
+      city: 'Jakarta',
+      country: 'Indonesia',
+    },
+  );
+  assert.equal(matched.patch.companyName, undefined);
+  assert.equal(matched.patch.city, undefined);
+  assert.equal(matched.patch.phone, '+62 21 555 0199');
+  assert.equal(matched.patch.country, 'Indonesia');
 });

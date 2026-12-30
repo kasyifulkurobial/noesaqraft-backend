@@ -1,7 +1,7 @@
 import { resolveOrderBy } from '../../common/sorting';
 import { CRM_SORT } from './crm-sort';
 import { assertOwned } from '../../core/commercial/ownership';
-import { planLeadAssignments } from './crm-domain-engine';
+import { deriveLeadEnrichmentFromDomain, planLeadAssignments } from './crm-domain-engine';
 import {
   Injectable,
   NotFoundException,
@@ -33,6 +33,7 @@ import {
 import {
   CrmRecordListItemDto,
   CrmRecordDetailDto,
+  CrmEnrichResultDto,
   PaginatedCrmRecordsResponse,
   PaginatedCrmActivitiesResponse,
   CrmActivityDto,
@@ -113,6 +114,74 @@ export class CrmService {
     }
   }
 
+  /** Builds composite Prisma AND clauses for date range, Member Level tier, and Lead Generation channel filters. */
+  private async buildExtraRecordFilters(
+    tenantId: string,
+    companyId: string,
+    query: QueryCrmRecordDto,
+    dateField: 'createdAt' | 'expectedClosingDate',
+  ): Promise<Prisma.CrmRecordWhereInput[]> {
+    const and: Prisma.CrmRecordWhereInput[] = [];
+
+    if (query.dateFrom || query.dateTo) {
+      const gte = query.dateFrom ? new Date(`${query.dateFrom.slice(0, 10)}T00:00:00.000Z`) : undefined;
+      const lt = query.dateTo
+        ? new Date(new Date(`${query.dateTo.slice(0, 10)}T00:00:00.000Z`).getTime() + 86_400_000)
+        : undefined;
+      and.push({ [dateField]: { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}) } });
+    }
+
+    if (query.leadGeneration === 'LEAD_MINING') {
+      and.push({
+        OR: [
+          { leadMiningRequestId: { not: null } },
+          { source: { equals: 'Lead Mining', mode: 'insensitive' } },
+        ],
+      });
+    } else if (query.leadGeneration === 'VISIT_RULE') {
+      and.push({
+        OR: [
+          { visitRuleId: { not: null } },
+          { source: { equals: 'Website Visit', mode: 'insensitive' } },
+        ],
+      });
+    } else if (query.leadGeneration === 'ORGANIC') {
+      and.push({
+        leadMiningRequestId: null,
+        visitRuleId: null,
+        OR: [
+          { source: null },
+          {
+            AND: [
+              { NOT: { source: { equals: 'Lead Mining', mode: 'insensitive' } } },
+              { NOT: { source: { equals: 'Website Visit', mode: 'insensitive' } } },
+            ],
+          },
+        ],
+      });
+    }
+
+    if (query.memberLevelId) {
+      const teamMembers = await this.prisma.salesTeamMember.findMany({
+        where: { tenantId, companyId, levelId: query.memberLevelId },
+        select: { teamId: true, userId: true },
+      });
+      const orClauses: Prisma.CrmRecordWhereInput[] = [
+        { contact: { memberLevelId: query.memberLevelId } },
+      ];
+      for (const tm of teamMembers) {
+        orClauses.push({ teamId: tm.teamId, ownerId: tm.userId });
+      }
+      const userIds = Array.from(new Set(teamMembers.map((m) => m.userId)));
+      if (userIds.length) {
+        orClauses.push({ teamId: null, ownerId: { in: userIds } });
+      }
+      and.push({ OR: orClauses });
+    }
+
+    return and;
+  }
+
   async createLead(
     tenantId: string,
     companyId: string,
@@ -134,9 +203,19 @@ export class CrmService {
       }
     }
 
+    if (dto.contactId) {
+      await assertOwned(this.prisma, { tenantId, companyId }, { contact: [dto.contactId] });
+    }
+
     const { priority, priorityStars } = normalizePriority(dto.priority, dto.priorityStars);
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { utmCampaign: [dto.utmCampaignId], utmMedium: [dto.utmMediumId], utmSource: [dto.utmSourceId], tag: dto.tagIds });
+    await assertOwned(this.prisma, { tenantId, companyId }, {
+      utmCampaign: [dto.utmCampaignId],
+      utmMedium: [dto.utmMediumId],
+      utmSource: [dto.utmSourceId],
+      crmRecurringPlan: [dto.recurringPlanId],
+      tag: dto.tagIds,
+    });
 
     const lead = await this.crmRepo.createRecord({
       tenant: { connect: { id: tenantId } },
@@ -144,25 +223,34 @@ export class CrmService {
       recordType: 'LEAD',
       title: dto.title,
       contactName: dto.contactName || null,
+      companyName: dto.companyName || null,
       contactTitle: dto.contactTitle || null,
       email: dto.email || null,
+      emailCc: dto.emailCc || null,
       phone: dto.phone || null,
       website: dto.website || null,
+      language: dto.language || null,
       street: dto.street || null,
       street2: dto.street2 || null,
       city: dto.city || null,
       province: dto.province || null,
+      country: dto.country || null,
       postalCode: dto.postalCode || null,
       description: dto.description || null,
       source: dto.source || null,
+      referred: dto.referred || null,
       expectedRevenue: dto.expectedRevenue != null ? new Prisma.Decimal(dto.expectedRevenue) : new Prisma.Decimal(0),
+      recurringRevenue: dto.recurringRevenue != null ? new Prisma.Decimal(dto.recurringRevenue) : new Prisma.Decimal(0),
       probability: dto.probability != null ? dto.probability : 0,
+      expectedClosingDate: dto.expectedClosingDate ? new Date(dto.expectedClosingDate) : null,
       priority,
       priorityStars,
       status: 'ACTIVE',
       createdById: userId,
+      ...(dto.contactId ? { contact: { connect: { id: dto.contactId } } } : {}),
       ...(dto.ownerId ? { owner: { connect: { id: dto.ownerId } } } : {}),
       ...(dto.teamId ? { team: { connect: { id: dto.teamId } } } : {}),
+      ...(dto.recurringPlanId ? { recurringPlan: { connect: { id: dto.recurringPlanId } } } : {}),
       ...(dto.utmCampaignId ? { utmCampaign: { connect: { id: dto.utmCampaignId } } } : {}),
       ...(dto.utmMediumId ? { utmMedium: { connect: { id: dto.utmMediumId } } } : {}),
       ...(dto.utmSourceId ? { utmSource: { connect: { id: dto.utmSourceId } } } : {}),
@@ -233,10 +321,14 @@ export class CrmService {
       where.tags = { some: { tagId: query.tagId } };
     }
 
+    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt');
+    if (andFilters.length) where.AND = andFilters;
+
     if (query.search && query.search.trim()) {
       const q = query.search.trim();
       where.OR = [
         { title: { contains: q, mode: 'insensitive' } },
+        { companyName: { contains: q, mode: 'insensitive' } },
         { contactName: { contains: q, mode: 'insensitive' } },
         { email: { contains: q, mode: 'insensitive' } },
         { phone: { contains: q, mode: 'insensitive' } },
@@ -253,58 +345,7 @@ export class CrmService {
       }),
     ]);
 
-    const data: CrmRecordListItemDto[] = records.map((r: any) => ({
-      id: r.id,
-      companyId: r.companyId,
-      recordType: r.recordType,
-      title: r.title,
-      contactId: r.contactId,
-      contactName: r.contactName || r.contact?.name || null,
-      contactTitle: r.contactTitle || null,
-      email: r.email,
-      phone: r.phone,
-      website: r.website || null,
-      street: r.street || null,
-      street2: r.street2 || null,
-      city: r.city || null,
-      province: r.province || null,
-      country: r.country || null,
-      postalCode: r.postalCode || null,
-      source: r.source,
-      stageId: r.stageId,
-      stageName: r.stage?.name || null,
-      ownerId: r.ownerId,
-      ownerName: r.owner?.fullName || null,
-      teamId: r.teamId || null,
-      teamName: r.team?.name || null,
-      expectedRevenue: r.expectedRevenue.toFixed(2),
-      currencyCode: r.currencyCode,
-      probability: r.probability,
-      expectedClosingDate: r.expectedClosingDate ? r.expectedClosingDate.toISOString() : null,
-      priority: r.priority,
-      priorityStars: r.priorityStars ?? 0,
-      status: r.status,
-      lostReason: r.lostReason,
-      lostReasonId: r.lostReasonId || null,
-      lostReasonName: r.lostReasonRef?.name || null,
-      lostReasonDetail: r.lostReasonDetail || null,
-      convertedAt: r.convertedAt ? r.convertedAt.toISOString() : null,
-      dateClosed: r.dateClosed ? r.dateClosed.toISOString() : null,
-      dateStageChange: r.dateStageChange ? r.dateStageChange.toISOString() : null,
-      utmCampaignId: r.utmCampaignId || null,
-      utmCampaignName: r.utmCampaign?.name || null,
-      utmMediumId: r.utmMediumId || null,
-      utmMediumName: r.utmMedium?.name || null,
-      utmSourceId: r.utmSourceId || null,
-      utmSourceName: r.utmSource?.name || null,
-      leadMiningRequestId: r.leadMiningRequestId || null,
-      visitRuleId: r.visitRuleId || null,
-      tags: (r.tags || []).map((t: any) => t.tag),
-      version: r.version,
-      pendingActivitiesCount: r._count?.activities || 0,
-      createdAt: r.createdAt.toISOString(),
-      updatedAt: r.updatedAt.toISOString(),
-    }));
+    const data: CrmRecordListItemDto[] = records.map((r: any) => this.mapToListItemDto(r));
 
     return {
       data,
@@ -365,7 +406,14 @@ export class CrmService {
       }
     }
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { utmCampaign: [dto.utmCampaignId], utmMedium: [dto.utmMediumId], utmSource: [dto.utmSourceId], tag: dto.tagIds });
+    await assertOwned(this.prisma, { tenantId, companyId }, {
+      contact: [dto.contactId],
+      utmCampaign: [dto.utmCampaignId],
+      utmMedium: [dto.utmMediumId],
+      utmSource: [dto.utmSourceId],
+      crmRecurringPlan: [dto.recurringPlanId],
+      tag: dto.tagIds,
+    });
 
     const updateData: Prisma.CrmRecordUpdateInput = {
       updatedById: userId,
@@ -373,20 +421,37 @@ export class CrmService {
     };
 
     if (dto.title !== undefined) updateData.title = dto.title;
+    if (dto.contactId !== undefined) {
+      updateData.contact = dto.contactId ? { connect: { id: dto.contactId } } : { disconnect: true };
+    }
     if (dto.contactName !== undefined) updateData.contactName = dto.contactName || null;
+    if (dto.companyName !== undefined) updateData.companyName = dto.companyName || null;
     if (dto.contactTitle !== undefined) updateData.contactTitle = dto.contactTitle || null;
     if (dto.email !== undefined) updateData.email = dto.email || null;
+    if (dto.emailCc !== undefined) updateData.emailCc = dto.emailCc || null;
     if (dto.phone !== undefined) updateData.phone = dto.phone || null;
     if (dto.website !== undefined) updateData.website = dto.website || null;
+    if (dto.language !== undefined) updateData.language = dto.language || null;
     if (dto.street !== undefined) updateData.street = dto.street || null;
     if (dto.street2 !== undefined) updateData.street2 = dto.street2 || null;
     if (dto.city !== undefined) updateData.city = dto.city || null;
     if (dto.province !== undefined) updateData.province = dto.province || null;
+    if (dto.country !== undefined) updateData.country = dto.country || null;
     if (dto.postalCode !== undefined) updateData.postalCode = dto.postalCode || null;
     if (dto.description !== undefined) updateData.description = dto.description || null;
     if (dto.source !== undefined) updateData.source = dto.source || null;
+    if (dto.referred !== undefined) updateData.referred = dto.referred || null;
     if (dto.expectedRevenue !== undefined) {
       updateData.expectedRevenue = new Prisma.Decimal(dto.expectedRevenue);
+    }
+    if (dto.recurringRevenue !== undefined) {
+      updateData.recurringRevenue = new Prisma.Decimal(dto.recurringRevenue);
+    }
+    if (dto.recurringPlanId !== undefined) {
+      updateData.recurringPlan = dto.recurringPlanId ? { connect: { id: dto.recurringPlanId } } : { disconnect: true };
+    }
+    if (dto.expectedClosingDate !== undefined) {
+      updateData.expectedClosingDate = dto.expectedClosingDate ? new Date(dto.expectedClosingDate) : null;
     }
     if (dto.probability !== undefined) updateData.probability = dto.probability;
     if (dto.priority !== undefined || dto.priorityStars !== undefined) {
@@ -513,7 +578,7 @@ export class CrmService {
         if (sameEmail) {
           contactId = sameEmail.id;
         } else {
-          const contactName = (dto.newContactName || lead.contactName || lead.title).trim();
+          const contactName = (dto.newContactName || lead.companyName || lead.contactName || lead.title).trim();
           const newContact = await tx.contact.create({
             data: {
               tenantId,
@@ -521,7 +586,9 @@ export class CrmService {
               name: contactName,
               email: lead.email,
               phone: lead.phone,
-              type: 'PERSON',
+              website: lead.website,
+              jobPosition: lead.contactTitle,
+              type: lead.companyName && !lead.contactName ? 'COMPANY' : 'PERSON',
               isCustomer: true,
               notes: `Created automatically when the CRM lead was converted: ${lead.title}`,
               createdById: userId,
@@ -632,7 +699,13 @@ export class CrmService {
       }
     }
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { utmCampaign: [dto.utmCampaignId], utmMedium: [dto.utmMediumId], utmSource: [dto.utmSourceId], tag: dto.tagIds });
+    await assertOwned(this.prisma, { tenantId, companyId }, {
+      utmCampaign: [dto.utmCampaignId],
+      utmMedium: [dto.utmMediumId],
+      utmSource: [dto.utmSourceId],
+      crmRecurringPlan: [dto.recurringPlanId],
+      tag: dto.tagIds,
+    });
 
     let stageId = dto.stageId;
     let targetStage: any = null;
@@ -658,18 +731,24 @@ export class CrmService {
       recordType: 'OPPORTUNITY',
       title: dto.title,
       contactName: dto.contactName || null,
+      companyName: dto.companyName || null,
       contactTitle: dto.contactTitle || null,
       email: dto.email || null,
+      emailCc: dto.emailCc || null,
       phone: dto.phone || null,
       website: dto.website || null,
+      language: dto.language || null,
       street: dto.street || null,
       street2: dto.street2 || null,
       city: dto.city || null,
       province: dto.province || null,
+      country: dto.country || null,
       postalCode: dto.postalCode || null,
       description: dto.description || null,
       source: dto.source || null,
+      referred: dto.referred || null,
       expectedRevenue: dto.expectedRevenue != null ? new Prisma.Decimal(dto.expectedRevenue) : new Prisma.Decimal(0),
+      recurringRevenue: dto.recurringRevenue != null ? new Prisma.Decimal(dto.recurringRevenue) : new Prisma.Decimal(0),
       probability: isWon ? 100 : (dto.probability != null ? dto.probability : 20),
       expectedClosingDate: dto.expectedClosingDate ? new Date(dto.expectedClosingDate) : null,
       priority,
@@ -682,6 +761,7 @@ export class CrmService {
       ...(dto.contactId ? { contact: { connect: { id: dto.contactId } } } : {}),
       ...(dto.ownerId ? { owner: { connect: { id: dto.ownerId } } } : {}),
       ...(dto.teamId ? { team: { connect: { id: dto.teamId } } } : {}),
+      ...(dto.recurringPlanId ? { recurringPlan: { connect: { id: dto.recurringPlanId } } } : {}),
       ...(dto.utmCampaignId ? { utmCampaign: { connect: { id: dto.utmCampaignId } } } : {}),
       ...(dto.utmMediumId ? { utmMedium: { connect: { id: dto.utmMediumId } } } : {}),
       ...(dto.utmSourceId ? { utmSource: { connect: { id: dto.utmSourceId } } } : {}),
@@ -742,10 +822,14 @@ export class CrmService {
       where.tags = { some: { tagId: query.tagId } };
     }
 
+    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt');
+    if (andFilters.length) where.AND = andFilters;
+
     if (query.search && query.search.trim()) {
       const q = query.search.trim();
       where.OR = [
         { title: { contains: q, mode: 'insensitive' } },
+        { companyName: { contains: q, mode: 'insensitive' } },
         { contactName: { contains: q, mode: 'insensitive' } },
         { email: { contains: q, mode: 'insensitive' } },
         { phone: { contains: q, mode: 'insensitive' } },
@@ -762,58 +846,7 @@ export class CrmService {
       }),
     ]);
 
-    const data: CrmRecordListItemDto[] = records.map((r: any) => ({
-      id: r.id,
-      companyId: r.companyId,
-      recordType: r.recordType,
-      title: r.title,
-      contactId: r.contactId,
-      contactName: r.contactName || r.contact?.name || null,
-      contactTitle: r.contactTitle || null,
-      email: r.email,
-      phone: r.phone,
-      website: r.website || null,
-      street: r.street || null,
-      street2: r.street2 || null,
-      city: r.city || null,
-      province: r.province || null,
-      country: r.country || null,
-      postalCode: r.postalCode || null,
-      source: r.source,
-      stageId: r.stageId,
-      stageName: r.stage?.name || null,
-      ownerId: r.ownerId,
-      ownerName: r.owner?.fullName || null,
-      teamId: r.teamId || null,
-      teamName: r.team?.name || null,
-      expectedRevenue: r.expectedRevenue.toFixed(2),
-      currencyCode: r.currencyCode,
-      probability: r.probability,
-      expectedClosingDate: r.expectedClosingDate ? r.expectedClosingDate.toISOString() : null,
-      priority: r.priority,
-      priorityStars: r.priorityStars ?? 0,
-      status: r.status,
-      lostReason: r.lostReason,
-      lostReasonId: r.lostReasonId || null,
-      lostReasonName: r.lostReasonRef?.name || null,
-      lostReasonDetail: r.lostReasonDetail || null,
-      convertedAt: r.convertedAt ? r.convertedAt.toISOString() : null,
-      dateClosed: r.dateClosed ? r.dateClosed.toISOString() : null,
-      dateStageChange: r.dateStageChange ? r.dateStageChange.toISOString() : null,
-      utmCampaignId: r.utmCampaignId || null,
-      utmCampaignName: r.utmCampaign?.name || null,
-      utmMediumId: r.utmMediumId || null,
-      utmMediumName: r.utmMedium?.name || null,
-      utmSourceId: r.utmSourceId || null,
-      utmSourceName: r.utmSource?.name || null,
-      leadMiningRequestId: r.leadMiningRequestId || null,
-      visitRuleId: r.visitRuleId || null,
-      tags: (r.tags || []).map((t: any) => t.tag),
-      version: r.version,
-      pendingActivitiesCount: r._count?.activities || 0,
-      createdAt: r.createdAt.toISOString(),
-      updatedAt: r.updatedAt.toISOString(),
-    }));
+    const data: CrmRecordListItemDto[] = records.map((r: any) => this.mapToListItemDto(r));
 
     return {
       data,
@@ -877,7 +910,16 @@ export class CrmService {
     await assertOwned(
       this.prisma,
       { tenantId, companyId },
-      { contact: [dto.contactId], crmLostReason: [dto.lostReasonId], crmStage: [dto.stageId], utmCampaign: [dto.utmCampaignId], utmMedium: [dto.utmMediumId], utmSource: [dto.utmSourceId], tag: dto.tagIds },
+      {
+        contact: [dto.contactId],
+        crmLostReason: [dto.lostReasonId],
+        crmStage: [dto.stageId],
+        crmRecurringPlan: [dto.recurringPlanId],
+        utmCampaign: [dto.utmCampaignId],
+        utmMedium: [dto.utmMediumId],
+        utmSource: [dto.utmSourceId],
+        tag: dto.tagIds,
+      },
     );
 
     if (dto.stageId === null) {
@@ -909,19 +951,30 @@ export class CrmService {
       updateData.contact = dto.contactId ? { connect: { id: dto.contactId } } : { disconnect: true };
     }
     if (dto.contactName !== undefined) updateData.contactName = dto.contactName || null;
+    if (dto.companyName !== undefined) updateData.companyName = dto.companyName || null;
     if (dto.contactTitle !== undefined) updateData.contactTitle = dto.contactTitle || null;
     if (dto.email !== undefined) updateData.email = dto.email || null;
+    if (dto.emailCc !== undefined) updateData.emailCc = dto.emailCc || null;
     if (dto.phone !== undefined) updateData.phone = dto.phone || null;
     if (dto.website !== undefined) updateData.website = dto.website || null;
+    if (dto.language !== undefined) updateData.language = dto.language || null;
     if (dto.street !== undefined) updateData.street = dto.street || null;
     if (dto.street2 !== undefined) updateData.street2 = dto.street2 || null;
     if (dto.city !== undefined) updateData.city = dto.city || null;
     if (dto.province !== undefined) updateData.province = dto.province || null;
+    if (dto.country !== undefined) updateData.country = dto.country || null;
     if (dto.postalCode !== undefined) updateData.postalCode = dto.postalCode || null;
     if (dto.description !== undefined) updateData.description = dto.description || null;
     if (dto.source !== undefined) updateData.source = dto.source || null;
+    if (dto.referred !== undefined) updateData.referred = dto.referred || null;
     if (dto.expectedRevenue !== undefined) {
       updateData.expectedRevenue = new Prisma.Decimal(dto.expectedRevenue);
+    }
+    if (dto.recurringRevenue !== undefined) {
+      updateData.recurringRevenue = new Prisma.Decimal(dto.recurringRevenue);
+    }
+    if (dto.recurringPlanId !== undefined) {
+      updateData.recurringPlan = dto.recurringPlanId ? { connect: { id: dto.recurringPlanId } } : { disconnect: true };
     }
     if (dto.probability !== undefined) updateData.probability = dto.probability;
     if (dto.expectedClosingDate !== undefined) {
@@ -1198,6 +1251,14 @@ export class CrmService {
 
     if (existing.status === 'ACTIVE') throw new BadRequestException('This record is already open');
 
+    // A reopened opportunity must not stay in the won stage: it goes back to the last open one
+    const inWonStage = existing.status === 'WON' && existing.stageId
+      ? await this.prisma.crmStage.findFirst({ where: { id: existing.stageId, tenantId, companyId, isWonStage: true } })
+      : null;
+    const backTo = inWonStage
+      ? await this.prisma.crmStage.findFirst({ where: { tenantId, companyId, isActive: true, isWonStage: false }, orderBy: { sequence: 'desc' } })
+      : null;
+
     // Restoring an archived opportunity gives it back as it was; a won or lost one starts again
     await this.crmRepo.updateRecord(id, existing.version, existing.status === 'ARCHIVED'
       ? { status: 'ACTIVE', updatedById: userId, version: { increment: 1 } }
@@ -1208,6 +1269,7 @@ export class CrmService {
         lostReasonDetail: null,
         dateClosed: null,
         probability: type === 'LEAD' ? 0 : 20,
+        ...(backTo ? { stage: { connect: { id: backTo.id } } } : {}),
         updatedById: userId,
         version: { increment: 1 },
       });
@@ -1333,6 +1395,18 @@ export class CrmService {
     if (query.isOverdue) {
       where.status = 'PENDING';
       where.dueAt = { lt: new Date() };
+    } else if (query.dateFrom || query.dateTo) {
+      const gte = query.dateFrom ? new Date(`${query.dateFrom.slice(0, 10)}T00:00:00.000Z`) : undefined;
+      const lt = query.dateTo ? new Date(new Date(`${query.dateTo.slice(0, 10)}T00:00:00.000Z`).getTime() + 86_400_000) : undefined;
+      where.dueAt = { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}) };
+    }
+
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { crmRecord: { title: { contains: q, mode: 'insensitive' } } },
+      ];
     }
 
     const [total, activities] = await Promise.all([
@@ -1645,63 +1719,185 @@ export class CrmService {
     return this.crmRepo.findDuplicates(tenantId, companyId, dto);
   }
 
+  async enrichRecord(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    id: string,
+    recordType: 'LEAD' | 'OPPORTUNITY',
+  ): Promise<CrmEnrichResultDto> {
+    await this.assertModuleActive(tenantId);
+    const existing = await this.crmRepo.findRecordById(tenantId, companyId, id);
+    if (!existing || existing.recordType !== recordType) {
+      throw new NotFoundException(`${recordType === 'LEAD' ? 'Lead' : 'Opportunity'} "${id}" not found`);
+    }
+
+    const { domain, isFreeEmail, patch: initialPatch } = deriveLeadEnrichmentFromDomain({
+      email: existing.email,
+      website: existing.website,
+      companyName: existing.companyName,
+      phone: existing.phone,
+      street: existing.street,
+      city: existing.city,
+      province: existing.province,
+      country: existing.country,
+      postalCode: existing.postalCode,
+    });
+
+    let partnerMatch = null;
+    if (domain) {
+      const contact = await this.prisma.contact.findFirst({
+        where: {
+          tenantId,
+          companyId,
+          isActive: true,
+          OR: [
+            { website: { contains: domain, mode: 'insensitive' } },
+            { email: { endsWith: `@${domain}`, mode: 'insensitive' } },
+          ],
+        },
+        include: { addresses: { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], take: 1 } },
+      });
+      if (contact) {
+        const addr = contact.addresses[0];
+        partnerMatch = {
+          id: contact.id,
+          name: contact.name,
+          phone: contact.phone ?? contact.mobile,
+          website: contact.website,
+          street: addr?.street ?? null,
+          city: addr?.city ?? null,
+          province: addr?.province ?? null,
+          country: addr?.countryCode === 'ID' ? 'Indonesia' : (addr?.countryCode ?? null),
+          postalCode: addr?.postalCode ?? null,
+        };
+      }
+    }
+
+    const resolved = partnerMatch
+      ? deriveLeadEnrichmentFromDomain(
+          {
+            email: existing.email,
+            website: existing.website,
+            companyName: existing.companyName,
+            phone: existing.phone,
+            street: existing.street,
+            city: existing.city,
+            province: existing.province,
+            country: existing.country,
+            postalCode: existing.postalCode,
+          },
+          partnerMatch,
+        )
+      : { domain, isFreeEmail, patch: initialPatch };
+
+    const fieldsUpdated = Object.keys(resolved.patch);
+    const updateData: Prisma.CrmRecordUpdateInput = {
+      enrichedAt: new Date(),
+      updatedById: userId,
+      version: { increment: 1 },
+      ...resolved.patch,
+      ...(partnerMatch && !existing.contactId ? { contact: { connect: { id: partnerMatch.id } } } : {}),
+    };
+    await this.crmRepo.updateRecord(id, existing.version, updateData);
+
+    await this.audit.log({
+      tenantId,
+      companyId,
+      userId,
+      action: 'CRM_RECORD_ENRICHED',
+      entity: 'CrmRecord',
+      entityId: id,
+      payload: { domain: resolved.domain, isFreeEmail: resolved.isFreeEmail, fieldsUpdated },
+    });
+
+    const record = recordType === 'LEAD'
+      ? await this.findLeadById(tenantId, companyId, id)
+      : await this.findOpportunityById(tenantId, companyId, id);
+
+    const message = fieldsUpdated.length
+      ? `Enriched ${fieldsUpdated.length} field(s) from ${resolved.domain ?? 'directory'}.`
+      : resolved.isFreeEmail && !resolved.domain
+        ? 'Consumer webmail domain skipped; enter a corporate email or website to enrich company info.'
+        : 'Enrichment checked; no blank fields needed updates.';
+
+    return { enriched: fieldsUpdated.length > 0, message, fieldsUpdated, record };
+  }
+
+  private mapToListItemDto(r: any): CrmRecordListItemDto {
+    return {
+      id: r.id,
+      companyId: r.companyId,
+      recordType: r.recordType,
+      title: r.title,
+      contactId: r.contactId,
+      contactName: r.contactName || r.contact?.name || null,
+      companyName: r.companyName || null,
+      contactTitle: r.contactTitle || null,
+      email: r.email,
+      emailCc: r.emailCc || null,
+      phone: r.phone,
+      website: r.website || null,
+      language: r.language || null,
+      street: r.street || null,
+      street2: r.street2 || null,
+      city: r.city || null,
+      province: r.province || null,
+      country: r.country || null,
+      postalCode: r.postalCode || null,
+      source: r.source,
+      referred: r.referred || null,
+      stageId: r.stageId,
+      stageName: r.stage?.name || null,
+      ownerId: r.ownerId,
+      ownerName: r.owner?.fullName || null,
+      teamId: r.teamId || null,
+      teamName: r.team?.name || null,
+      expectedRevenue: r.expectedRevenue.toFixed(2),
+      recurringRevenue: r.recurringRevenue ? r.recurringRevenue.toFixed(2) : '0.00',
+      recurringPlanId: r.recurringPlanId || null,
+      recurringPlanName: r.recurringPlan?.name || null,
+      currencyCode: r.currencyCode,
+      probability: r.probability,
+      expectedClosingDate: r.expectedClosingDate ? r.expectedClosingDate.toISOString() : null,
+      priority: r.priority,
+      priorityStars: r.priorityStars ?? 0,
+      status: r.status,
+      lostReason: r.lostReason,
+      lostReasonId: r.lostReasonId || null,
+      lostReasonName: r.lostReasonRef?.name || null,
+      lostReasonDetail: r.lostReasonDetail || null,
+      convertedAt: r.convertedAt ? r.convertedAt.toISOString() : null,
+      dateClosed: r.dateClosed ? r.dateClosed.toISOString() : null,
+      dateStageChange: r.dateStageChange ? r.dateStageChange.toISOString() : null,
+      utmCampaignId: r.utmCampaignId || null,
+      utmCampaignName: r.utmCampaign?.name || null,
+      utmMediumId: r.utmMediumId || null,
+      utmMediumName: r.utmMedium?.name || null,
+      utmSourceId: r.utmSourceId || null,
+      utmSourceName: r.utmSource?.name || null,
+      leadMiningRequestId: r.leadMiningRequestId || null,
+      leadMiningRequestName: r.leadMiningRequest?.name || null,
+      visitRuleId: r.visitRuleId || null,
+      visitRuleName: r.visitRule?.name || null,
+      tags: (r.tags || []).map((t: any) => t.tag),
+      version: r.version,
+      autoAssigned: r.autoAssigned ?? false,
+      assignedAt: r.assignedAt ? r.assignedAt.toISOString() : null,
+      enrichedAt: r.enrichedAt ? r.enrichedAt.toISOString() : null,
+      pendingActivitiesCount: r._count?.activities || 0,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    };
+  }
+
   private mapToDetailDto(record: any): CrmRecordDetailDto {
     const now = new Date();
     return {
-      id: record.id,
-      companyId: record.companyId,
-      recordType: record.recordType,
-      title: record.title,
-      contactId: record.contactId,
-      contactName: record.contactName || record.contact?.name || null,
-      contactTitle: record.contactTitle || null,
-      email: record.email,
-      phone: record.phone,
-      website: record.website || null,
-      street: record.street || null,
-      street2: record.street2 || null,
-      city: record.city || null,
-      province: record.province || null,
-      country: record.country || null,
-      postalCode: record.postalCode || null,
+      ...this.mapToListItemDto(record),
       description: record.description,
-      source: record.source,
-      stageId: record.stageId,
-      stageName: record.stage?.name || null,
-      ownerId: record.ownerId,
-      ownerName: record.owner?.fullName || null,
-      teamId: record.teamId || null,
-      teamName: record.team?.name || null,
-      expectedRevenue: record.expectedRevenue.toFixed(2),
-      currencyCode: record.currencyCode,
-      probability: record.probability,
-      expectedClosingDate: record.expectedClosingDate ? record.expectedClosingDate.toISOString() : null,
-      priority: record.priority,
-      priorityStars: record.priorityStars ?? 0,
-      status: record.status,
-      lostReason: record.lostReason,
-      lostReasonId: record.lostReasonId || null,
-      lostReasonName: record.lostReasonRef?.name || null,
-      lostReasonDetail: record.lostReasonDetail || null,
-      convertedAt: record.convertedAt ? record.convertedAt.toISOString() : null,
-      dateClosed: record.dateClosed ? record.dateClosed.toISOString() : null,
-      dateStageChange: record.dateStageChange ? record.dateStageChange.toISOString() : null,
-      utmCampaignId: record.utmCampaignId || null,
-      utmCampaignName: record.utmCampaign?.name || null,
-      utmMediumId: record.utmMediumId || null,
-      utmMediumName: record.utmMedium?.name || null,
-      utmSourceId: record.utmSourceId || null,
-      utmSourceName: record.utmSource?.name || null,
-      leadMiningRequestId: record.leadMiningRequestId || null,
-      visitRuleId: record.visitRuleId || null,
-      tags: (record.tags || []).map((t: any) => t.tag),
-      version: record.version,
-      autoAssigned: record.autoAssigned ?? false,
-      assignedAt: record.assignedAt ? record.assignedAt.toISOString() : null,
       createdById: record.createdById,
       updatedById: record.updatedById,
-      createdAt: record.createdAt.toISOString(),
-      updatedAt: record.updatedAt.toISOString(),
       contact: record.contact
         ? {
           id: record.contact.id,

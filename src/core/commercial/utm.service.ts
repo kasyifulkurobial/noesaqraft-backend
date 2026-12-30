@@ -3,12 +3,60 @@ import type { CreateUtmDto, UpdateUtmDto, UtmCampaignDto, UtmMediumDto, UtmSourc
 import { PrismaService } from '../prisma/prisma.service';
 import { CommercialActor } from './sales-teams.service';
 
-const DEFAULT_MEDIUMS = ['Email', 'Social Media', 'Organic Search', 'Direct', 'Banner', 'Referral'];
-const DEFAULT_SOURCES = ['Google', 'Facebook', 'Instagram', 'LinkedIn', 'WhatsApp', 'Newsletter'];
+const DEFAULT_MEDIUMS = [
+  'Banner',
+  'Direct',
+  'Email',
+  'Facebook',
+  'Google Adwords',
+  'LinkedIn',
+  'Phone',
+  'Television',
+  'Website',
+  'X',
+];
+const DEFAULT_SOURCES = [
+  'Search engine',
+  'Lead Recall',
+  'Newsletter',
+  'Facebook',
+  'X',
+  'LinkedIn',
+  'Monster',
+  'Glassdoor',
+  'Craigslist',
+  'Referral',
+];
 
 @Injectable()
 export class UtmService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private mapCampaign(r: {
+    id: string;
+    companyId: string;
+    name: string;
+    responsibleId: string | null;
+    responsible?: { fullName: string } | null;
+    stage: string;
+    tags: string[];
+    isActive: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  }): UtmCampaignDto {
+    return {
+      id: r.id,
+      companyId: r.companyId,
+      name: r.name,
+      responsibleId: r.responsibleId || null,
+      responsibleName: r.responsible?.fullName || null,
+      stage: r.stage || 'New',
+      tags: Array.isArray(r.tags) ? r.tags : [],
+      isActive: r.isActive,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    };
+  }
 
   async ensureDefaults(tenantId: string, companyId: string): Promise<void> {
     const mediumCount = await this.prisma.utmMedium.count({ where: { companyId } });
@@ -35,9 +83,10 @@ export class UtmService {
         companyId: actor.companyId,
         ...(includeInactive ? {} : { isActive: true }),
       },
+      include: { responsible: { select: { fullName: true } } },
       orderBy: { name: 'asc' },
     });
-    return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() }));
+    return rows.map((r) => this.mapCampaign(r));
   }
 
   async createCampaign(actor: CommercialActor, dto: CreateUtmDto): Promise<UtmCampaignDto> {
@@ -46,10 +95,29 @@ export class UtmService {
     const existing = await this.prisma.utmCampaign.findFirst({ where: { companyId: actor.companyId, name } });
     if (existing) throw new ConflictException(`Campaign "${name}" already exists`);
 
+    const responsibleId = dto.responsibleId === undefined ? actor.userId : dto.responsibleId || null;
+    if (responsibleId) {
+      const member = await this.prisma.membership.findFirst({
+        where: { tenantId: actor.tenantId, companyId: actor.companyId, userId: responsibleId, isActive: true },
+        select: { id: true },
+      });
+      if (!member) throw new BadRequestException('Responsible user is not an active member of this company');
+    }
+
+    const cleanTags = Array.from(new Set((dto.tags ?? []).map((t) => t.trim()).filter(Boolean)));
     const created = await this.prisma.utmCampaign.create({
-      data: { tenantId: actor.tenantId, companyId: actor.companyId, name, isActive: dto.isActive ?? true },
+      data: {
+        tenantId: actor.tenantId,
+        companyId: actor.companyId,
+        name,
+        responsibleId,
+        stage: dto.stage?.trim() || 'New',
+        tags: cleanTags,
+        isActive: dto.isActive ?? true,
+      },
+      include: { responsible: { select: { fullName: true } } },
     });
-    return { ...created, createdAt: created.createdAt.toISOString(), updatedAt: created.updatedAt.toISOString() };
+    return this.mapCampaign(created);
   }
 
   async listMediums(actor: CommercialActor, includeInactive = false): Promise<UtmMediumDto[]> {

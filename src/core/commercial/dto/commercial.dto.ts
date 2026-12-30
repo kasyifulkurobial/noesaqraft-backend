@@ -159,3 +159,32 @@ export class UpdateTagDto extends TagFields {
   @MaxLength(TAG_NAME_MAX, { message: `Tag name must be at most ${TAG_NAME_MAX} characters` })
   name?: string;
 }
+
+export class CreateUtmDto {
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty({ message: 'Name is required' })
+  @MaxLength(100, { message: 'Name must be at most 100 characters' })
+  name: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid responsible user' })
+  responsibleId?: string | null;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(40, { message: 'Stage must be at most 40 characters' })
+  stage?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20, { message: 'Too many tags' })
+  @IsString({ each: true })
+  @MaxLength(50, { each: true, message: 'Tag must be at most 50 characters' })
+  tags?: string[];
+}

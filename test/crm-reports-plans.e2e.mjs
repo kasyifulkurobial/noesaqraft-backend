@@ -141,6 +141,8 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     ctx.D = await fresh(ctx.oppD);
     assert.equal(ctx.C.status, 'WON');
     assert.equal(ctx.D.status, 'LOST');
+    ctx.wonStage = ctx.C.stageId;
+    assert.equal((await prisma.crmStage.findUniqueOrThrow({ where: { id: ctx.wonStage } })).isWonStage, true, 'winning moves into the won stage');
   });
 
   await t.test('1. pipeline by stage: ordered by stage sequence, sums and won/lost counts', async () => {
@@ -149,8 +151,8 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     assert.equal(r.data.dataset, 'pipeline');
     assert.equal(r.data.rowBy, 'stage');
     assert.equal(r.data.colBy, null);
-    assert.deepEqual(r.data.groups.map((g) => g.rowKey), [ctx.s1.id, ctx.s2.id]);
-    const [g1, g2] = r.data.groups;
+    assert.deepEqual(r.data.groups.map((g) => g.rowKey), [ctx.s1.id, ctx.s2.id, ctx.wonStage]);
+    const [g1, g2, g3] = r.data.groups;
     assert.equal(g1.rowLabel, ctx.s1.name);
     assert.equal(g1.colKey, null);
     assert.equal(g1.colLabel, null);
@@ -158,12 +160,13 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     assert.equal(g1.expectedRevenue, 3000);
     assert.equal(g1.weightedRevenue, 1000);
     assert.equal(g1.wonCount, 0);
-    assert.equal(g2.count, 3);
-    assert.equal(g2.expectedRevenue, 4800);
-    assert.equal(g2.wonCount, 1);
+    assert.equal(g2.count, 2);
+    assert.equal(g2.expectedRevenue, 800);
+    assert.equal(g2.wonCount, 0);
     assert.equal(g2.lostCount, 1);
-    const weighted = (4000 * ctx.C.probability) / 100 + (500 * ctx.D.probability) / 100 + 300 * 0.4;
+    const weighted = (500 * ctx.D.probability) / 100 + 300 * 0.4;
     assert.equal(g2.weightedRevenue, Math.round(weighted * 100) / 100);
+    assert.deepEqual([g3.count, g3.wonCount, g3.expectedRevenue, g3.weightedRevenue], [1, 1, 4000, 4000]);
     assert.equal(typeof g2.expectedRevenue, 'number');
   });
 
@@ -172,10 +175,10 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     ok(r, 'stage x status');
     const cell = (row, col) => r.data.groups.find((g) => g.rowKey === row && g.colKey === col);
     assert.equal(cell(ctx.s1.id, 'ACTIVE').count, 2);
-    assert.equal(cell(ctx.s2.id, 'WON').count, 1);
+    assert.equal(cell(ctx.wonStage, 'WON').count, 1);
     assert.equal(cell(ctx.s2.id, 'LOST').count, 1);
     assert.equal(cell(ctx.s2.id, 'ACTIVE').count, 1);
-    assert.equal(cell(ctx.s2.id, 'WON').colLabel, 'Won');
+    assert.equal(cell(ctx.wonStage, 'WON').colLabel, 'Won');
     assert.equal(r.data.groups.length, 4);
 
     const won = await mine('dataset=pipeline&rowBy=status&status=WON');
@@ -217,24 +220,27 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     assert.deepEqual(camp.data.groups.map((g) => [g.rowKey, g.rowLabel, g.count]), [['none', 'No campaign', 5]]);
   });
 
-  await t.test('4. forecast: ACTIVE opportunities by expected closing month, no date last, date range on the closing date', async () => {
+  await t.test('4. forecast: open and won opportunities by expected closing month, no date last, date range on the closing date', async () => {
     const r = await mine('dataset=forecast&rowBy=month');
     ok(r, 'forecast');
-    assert.deepEqual(r.data.groups.map((g) => g.rowKey), ['2026-01', 'none']);
+    assert.deepEqual(r.data.groups.map((g) => g.rowKey), ['2026-01', '2026-04', 'none']);
     assert.equal(r.data.groups[0].rowLabel, 'Jan 2026');
     assert.equal(r.data.groups[0].count, 2);
     assert.equal(r.data.groups[0].expectedRevenue, 3000);
     assert.equal(r.data.groups[0].weightedRevenue, 1000);
-    assert.equal(r.data.groups[1].rowLabel, 'No closing date');
-    assert.equal(r.data.groups[1].count, 1, 'only E is active without a closing date (D is lost)');
-    assert.equal(r.data.groups.reduce((s, g) => s + g.wonCount + g.lostCount, 0), 0);
+    assert.deepEqual([r.data.groups[1].count, r.data.groups[1].wonCount, r.data.groups[1].weightedRevenue], [1, 1, 4000], 'won C counts in full');
+    assert.equal(r.data.groups[2].rowLabel, 'No closing date');
+    assert.equal(r.data.groups[2].count, 1, 'only E has no closing date (D is lost)');
+    assert.equal(r.data.groups.reduce((s, g) => s + g.lostCount, 0), 0);
+    const open = await mine('dataset=forecast&rowBy=month&status=ACTIVE');
+    assert.deepEqual(open.data.groups.map((g) => g.rowKey), ['2026-01', 'none']);
 
     const range = await mine('dataset=forecast&rowBy=month&dateFrom=2026-01-16&dateTo=2026-01-20');
     assert.deepEqual(range.data.groups.map((g) => [g.rowKey, g.count]), [['2026-01', 1]], 'dateTo is inclusive');
     const quarter = await mine('dataset=forecast&rowBy=quarter');
-    assert.deepEqual(quarter.data.groups.map((g) => [g.rowLabel, g.count]), [['Q1 2026', 2], ['No closing date', 1]]);
+    assert.deepEqual(quarter.data.groups.map((g) => [g.rowLabel, g.count]), [['Q1 2026', 2], ['Q2 2026', 1], ['No closing date', 1]]);
     const year = await mine('dataset=forecast&rowBy=year&colBy=stage');
-    assert.deepEqual(year.data.groups.map((g) => [g.rowKey, g.colKey, g.count]), [['2026', ctx.s1.id, 2], ['none', ctx.s2.id, 1]]);
+    assert.deepEqual(year.data.groups.map((g) => [g.rowKey, g.colKey, g.count]), [['2026', ctx.s1.id, 2], ['2026', ctx.wonStage, 1], ['none', ctx.s2.id, 1]]);
   });
 
   await t.test('5. leads dataset, creation date range and month order', async () => {
@@ -257,7 +263,7 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
       'dataset=pipeline&rowBy=stage&dateFrom=2026-02-30', 'dataset=pipeline&rowBy=stage&dateFrom=yesterday',
       'dataset=pipeline&rowBy=stage&dateTo=2026-13-01', 'dataset=pipeline&rowBy=stage&dateFrom=2026-05-02&dateTo=2026-05-01',
       'dataset=pipeline&rowBy=stage&stageId=abc', 'dataset=pipeline&rowBy=stage&teamId=1', 'dataset=pipeline&rowBy=stage&ownerId=zzz',
-      'dataset=pipeline&rowBy=stage&status=FOO', 'dataset=forecast&rowBy=month&status=WON', 'dataset=pipeline&rowBy=stage&unknown=1',
+      'dataset=pipeline&rowBy=stage&status=FOO', 'dataset=forecast&rowBy=month&status=LOST', 'dataset=pipeline&rowBy=stage&unknown=1',
     ];
     for (const qs of bad) {
       const r = await analysis(qs);
@@ -596,7 +602,8 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     };
     const l1 = await mkLead(1);
     const l2 = await mkLead(2);
-    const run = async (id) => (await api('POST', '/crm/assignment/run', { ...A(), body: { leadIds: [id] } })).data;
+    // Only the QA team: other teams of the company with assignment on would take the lead and hide the limit
+    const run = async (id) => (await api('POST', '/crm/assignment/run', { ...A(), body: { leadIds: [id], teamId: ctx.team } })).data;
     // With the window at 5 days: the first lead is assigned 10 days ago, so the member is free again
     await prisma.crmRecord.updateMany({ where: { teamId: ctx.team, autoAssigned: true }, data: { autoAssigned: false } });
     assert.equal((await run(l1)).totalAssigned, 1, 'first lead assigned');
@@ -611,5 +618,12 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
     // Leave the company as found
     ok(await api('PUT', '/crm/settings', { ...A(), body: { scheduledAssignmentEnabled: before?.scheduledAssignmentEnabled ?? true, assignmentWindowDays: before?.assignmentWindowDays ?? 30 } }), 'restore settings');
     await api('PATCH', `/sales-teams/${ctx.team}`, { ...A(), body: { assignmentEnabled: false } });
+  });
+
+  await t.test('15. reopening a won opportunity takes it out of the won stage', async () => {
+    const r = await api('POST', `/crm/opportunities/${ctx.oppC.id}/reopen`, A());
+    ok(r, 'reopen C');
+    assert.equal(r.data.status, 'ACTIVE');
+    assert.notEqual(r.data.stageId, ctx.wonStage);
   });
 });

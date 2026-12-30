@@ -29,11 +29,23 @@ export class CreateLeadDto {
 
   @IsString()
   @IsOptional()
+  contactId?: string;
+
+  @IsString()
+  @IsOptional()
   contactName?: string;
+
+  @IsString()
+  @IsOptional()
+  companyName?: string;
 
   @IsEmail({}, { message: 'Invalid email format' })
   @IsOptional()
   email?: string;
+
+  @IsString()
+  @IsOptional()
+  emailCc?: string;
 
   @IsString()
   @IsOptional()
@@ -46,6 +58,14 @@ export class CreateLeadDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  referred?: string;
+
+  @IsString()
+  @IsOptional()
+  language?: string;
 
   @IsString()
   @IsOptional()
@@ -64,6 +84,20 @@ export class CreateLeadDto {
   @IsOptional()
   @Type(() => Number)
   expectedRevenue?: number;
+
+  @IsNumber({}, { message: 'Recurring revenue must be a number' })
+  @Min(0, { message: 'Recurring revenue cannot be negative' })
+  @IsOptional()
+  @Type(() => Number)
+  recurringRevenue?: number;
+
+  @IsString()
+  @IsOptional()
+  recurringPlanId?: string;
+
+  @IsDateString()
+  @IsOptional()
+  expectedClosingDate?: string;
 
   @IsInt({ message: 'Probability must be a whole number' })
   @Min(0, { message: 'Probability must be at least 0%' })
@@ -143,11 +177,23 @@ export class UpdateLeadDto {
 
   @IsString()
   @IsOptional()
+  contactId?: string;
+
+  @IsString()
+  @IsOptional()
   contactName?: string;
+
+  @IsString()
+  @IsOptional()
+  companyName?: string;
 
   @IsEmail({}, { message: 'Invalid email format' })
   @IsOptional()
   email?: string;
+
+  @IsString()
+  @IsOptional()
+  emailCc?: string;
 
   @IsString()
   @IsOptional()
@@ -160,6 +206,14 @@ export class UpdateLeadDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  referred?: string;
+
+  @IsString()
+  @IsOptional()
+  language?: string;
 
   @IsString()
   @IsOptional()
@@ -178,6 +232,20 @@ export class UpdateLeadDto {
   @IsOptional()
   @Type(() => Number)
   expectedRevenue?: number;
+
+  @IsNumber({}, { message: 'Recurring revenue must be a number' })
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  recurringRevenue?: number;
+
+  @IsString()
+  @IsOptional()
+  recurringPlanId?: string;
+
+  @IsDateString()
+  @IsOptional()
+  expectedClosingDate?: string;
 
   @IsInt()
   @Min(0)
@@ -307,9 +375,17 @@ export class CreateOpportunityDto {
   @IsOptional()
   contactName?: string;
 
+  @IsString()
+  @IsOptional()
+  companyName?: string;
+
   @IsEmail({}, { message: 'Invalid email format' })
   @IsOptional()
   email?: string;
+
+  @IsString()
+  @IsOptional()
+  emailCc?: string;
 
   @IsString()
   @IsOptional()
@@ -322,6 +398,14 @@ export class CreateOpportunityDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  referred?: string;
+
+  @IsString()
+  @IsOptional()
+  language?: string;
 
   @IsString()
   @IsOptional()
@@ -344,6 +428,16 @@ export class CreateOpportunityDto {
   @IsOptional()
   @Type(() => Number)
   expectedRevenue?: number;
+
+  @IsNumber({}, { message: 'Recurring revenue must be a number' })
+  @Min(0, { message: 'Recurring revenue cannot be negative' })
+  @IsOptional()
+  @Type(() => Number)
+  recurringRevenue?: number;
+
+  @IsString()
+  @IsOptional()
+  recurringPlanId?: string;
 
   @IsInt({ message: 'Probability must be a whole number' })
   @Min(0)
@@ -433,9 +527,17 @@ export class UpdateOpportunityDto {
   @IsOptional()
   contactName?: string;
 
+  @IsString()
+  @IsOptional()
+  companyName?: string;
+
   @IsEmail({}, { message: 'Invalid email format' })
   @IsOptional()
   email?: string;
+
+  @IsString()
+  @IsOptional()
+  emailCc?: string;
 
   @IsString()
   @IsOptional()
@@ -448,6 +550,14 @@ export class UpdateOpportunityDto {
   @IsString()
   @IsOptional()
   source?: string;
+
+  @IsString()
+  @IsOptional()
+  referred?: string;
+
+  @IsString()
+  @IsOptional()
+  language?: string;
 
   @IsString()
   @IsOptional()
@@ -470,6 +580,16 @@ export class UpdateOpportunityDto {
   @IsOptional()
   @Type(() => Number)
   expectedRevenue?: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  recurringRevenue?: number;
+
+  @IsString()
+  @IsOptional()
+  recurringPlanId?: string;
 
   @IsInt()
   @Min(0)
@@ -640,6 +760,22 @@ export class QueryCrmRecordDto {
   @IsOptional()
   visitRuleId?: string;
 
+  @IsString()
+  @IsOptional()
+  memberLevelId?: string;
+
+  @IsIn(['LEAD_MINING', 'VISIT_RULE', 'ORGANIC'])
+  @IsOptional()
+  leadGeneration?: 'LEAD_MINING' | 'VISIT_RULE' | 'ORGANIC';
+
+  @IsDateString()
+  @IsOptional()
+  dateFrom?: string;
+
+  @IsDateString()
+  @IsOptional()
+  dateTo?: string;
+
   @IsInt()
   @Min(1)
   @IsOptional()
@@ -739,6 +875,18 @@ export class QueryActivityDto {
   @IsOptional()
   @Type(() => Boolean)
   isOverdue?: boolean;
+
+  @IsString()
+  @IsOptional()
+  search?: string;
+
+  @IsDateString()
+  @IsOptional()
+  dateFrom?: string;
+
+  @IsDateString()
+  @IsOptional()
+  dateTo?: string;
 
   @IsInt()
   @Min(1)

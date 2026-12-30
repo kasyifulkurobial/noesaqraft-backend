@@ -116,6 +116,10 @@ export interface UtmCampaignDto {
   id: string;
   companyId: string;
   name: string;
+  responsibleId?: string | null;
+  responsibleName?: string | null;
+  stage: string;
+  tags: string[];
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -142,11 +146,17 @@ export interface UtmSourceDto {
 export interface CreateUtmDto {
   name: string;
   isActive?: boolean;
+  responsibleId?: string | null;
+  stage?: string;
+  tags?: string[];
 }
 
 export interface UpdateUtmDto {
   name?: string;
   isActive?: boolean;
+  responsibleId?: string | null;
+  stage?: string;
+  tags?: string[];
 }
 
 export interface CrmLostReasonDto {

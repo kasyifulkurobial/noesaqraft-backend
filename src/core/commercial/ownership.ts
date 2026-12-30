@@ -13,6 +13,7 @@ const COMPANY_OWNED = {
   crmLostReason: 'lost reason',
   crmStage: 'stage',
   crmMemberLevel: 'member level',
+  crmRecurringPlan: 'recurring plan',
   salesTeam: 'sales team',
   priceList: 'price list',
   paymentTerm: 'payment term',

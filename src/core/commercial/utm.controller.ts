@@ -6,7 +6,7 @@ import { RequireAnyPermission } from '../auth/decorators/require-permissions.dec
 import { CurrentUser, AuthenticatedRequestUser } from '../auth/decorators/current-user.decorator';
 import { CommercialActor } from './sales-teams.service';
 import { UtmService } from './utm.service';
-import type { CreateUtmDto } from '@nusa-erp/core-manifest';
+import { CreateUtmDto } from './dto/commercial.dto';
 
 const actorOf = (u: AuthenticatedRequestUser): CommercialActor => ({
   tenantId: u.tenantId,

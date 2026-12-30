@@ -220,6 +220,15 @@ export class CrmRepository {
         utmSource: {
           select: { id: true, name: true },
         },
+        recurringPlan: {
+          select: { id: true, name: true, numberOfMonths: true },
+        },
+        leadMiningRequest: {
+          select: { id: true, name: true },
+        },
+        visitRule: {
+          select: { id: true, name: true },
+        },
         tags: {
           select: {
             tag: { select: { id: true, name: true, colorHex: true } },
@@ -264,6 +273,15 @@ export class CrmRepository {
         utmSource: {
           select: { id: true, name: true },
         },
+        recurringPlan: {
+          select: { id: true, name: true, numberOfMonths: true },
+        },
+        leadMiningRequest: {
+          select: { id: true, name: true },
+        },
+        visitRule: {
+          select: { id: true, name: true },
+        },
         tags: {
           select: {
             tag: { select: { id: true, name: true, colorHex: true } },
@@ -290,6 +308,9 @@ export class CrmRepository {
         contact: { select: { id: true, name: true, email: true, phone: true } },
         team: { select: { id: true, name: true } },
         lostReasonRef: { select: { id: true, name: true } },
+        recurringPlan: { select: { id: true, name: true } },
+        leadMiningRequest: { select: { id: true, name: true } },
+        visitRule: { select: { id: true, name: true } },
         tags: {
           select: {
             tag: { select: { id: true, name: true, colorHex: true } },
@@ -310,6 +331,9 @@ export class CrmRepository {
         contact: { select: { id: true, name: true, email: true, phone: true } },
         team: { select: { id: true, name: true } },
         lostReasonRef: { select: { id: true, name: true } },
+        recurringPlan: { select: { id: true, name: true } },
+        leadMiningRequest: { select: { id: true, name: true } },
+        visitRule: { select: { id: true, name: true } },
         tags: {
           select: {
             tag: { select: { id: true, name: true, colorHex: true } },
@@ -418,6 +442,9 @@ export class CrmRepository {
             contact: { select: { id: true, name: true } },
             team: { select: { id: true, name: true } },
             lostReasonRef: { select: { id: true, name: true } },
+        recurringPlan: { select: { id: true, name: true } },
+        leadMiningRequest: { select: { id: true, name: true } },
+        visitRule: { select: { id: true, name: true } },
             tags: {
               select: {
                 tag: { select: { id: true, name: true, colorHex: true } },
