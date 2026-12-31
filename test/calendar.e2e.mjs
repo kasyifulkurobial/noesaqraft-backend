@@ -8,11 +8,15 @@ test('Nusa ERP Calendar Module — E2E API & Activity Sync Suite', async (t) => 
   let singleId = '';
   let seriesIds = [];
   let createdContactId = '';
+  let createdActivityId = '';
   let syncedCalId = '';
 
   t.after(async () => {
     for (const id of [singleId, syncedCalId, ...seriesIds].filter(Boolean)) {
       await fetch(`${BASE_URL}/calendar/events/${id}?scope=ALL_EVENTS`, { method: 'DELETE', headers }).catch(() => {});
+    }
+    if (createdActivityId) {
+      await fetch(`${BASE_URL}/activities/${createdActivityId}/cancel`, { method: 'POST', headers }).catch(() => {});
     }
     if (createdContactId) {
       await fetch(`${BASE_URL}/contacts/${createdContactId}/archive`, {
@@ -164,6 +168,7 @@ test('Nusa ERP Calendar Module — E2E API & Activity Sync Suite', async (t) => 
     });
     assert.equal(actRes.status, 201);
     const act = await actRes.json();
+    createdActivityId = act.id;
     assert.ok(act.calendarEventId, 'Meeting activity should auto-create linked CalendarEvent');
     syncedCalId = act.calendarEventId;
 
