@@ -20,7 +20,19 @@ import type {
   PurchaseAnalysisDto,
   PurchaseAnalysisRowDto,
   PurchaseAnalysisGroupBy,
+  PurchasePivotDimension,
+  PurchasePivotReportDto,
+  PurchaseReportDateField,
+  PurchaseReportLinesResponseDto,
+  PurchaseReportScope,
 } from '@nusa-erp/core-manifest';
+import {
+  buildPurchasePivotReport,
+  buildPurchaseReportLineWhere,
+  mapPurchaseReportLines,
+  PURCHASE_REPORT_LINE_INCLUDE,
+  type PurchaseReportFilterInput,
+} from './purchase-report.helper';
 
 @Injectable()
 export class PurchaseRepository {
@@ -374,6 +386,14 @@ export class PurchaseRepository {
       doubleValidation: row?.doubleValidation ?? false,
       doubleValidationAmount: (row?.doubleValidationAmount ?? new Prisma.Decimal(20000000)).toString(),
       lockConfirmedOrders: row?.lockConfirmedOrders ?? false,
+      orderWarnings: row?.orderWarnings ?? false,
+      purchaseAgreementsEnabled: row?.purchaseAgreementsEnabled ?? false,
+      compareAlternativesEnabled: row?.compareAlternativesEnabled ?? false,
+      receiptReminderEnabled: row?.receiptReminderEnabled ?? false,
+      receiptReminderDaysBefore: row?.receiptReminderDaysBefore ?? 2,
+      threeWayMatching: row?.threeWayMatching ?? false,
+      defaultBillingPolicy: (row?.defaultBillingPolicy === 'ORDERED' ? 'ORDERED' : 'RECEIVED'),
+      variantGridEntry: row?.variantGridEntry ?? false,
     };
   }
 
@@ -381,12 +401,32 @@ export class PurchaseRepository {
     tenantId: string,
     companyId: string,
     userId: string,
-    data: { doubleValidation: boolean; doubleValidationAmount: number; lockConfirmedOrders?: boolean },
+    data: {
+      doubleValidation: boolean;
+      doubleValidationAmount: number;
+      lockConfirmedOrders?: boolean;
+      orderWarnings?: boolean;
+      purchaseAgreementsEnabled?: boolean;
+      compareAlternativesEnabled?: boolean;
+      receiptReminderEnabled?: boolean;
+      receiptReminderDaysBefore?: number;
+      threeWayMatching?: boolean;
+      defaultBillingPolicy?: 'ORDERED' | 'RECEIVED';
+      variantGridEntry?: boolean;
+    },
   ): Promise<PurchaseSettingsDto> {
     const payload = {
       doubleValidation: data.doubleValidation,
       doubleValidationAmount: data.doubleValidationAmount,
       ...(data.lockConfirmedOrders !== undefined ? { lockConfirmedOrders: data.lockConfirmedOrders } : {}),
+      ...(data.orderWarnings !== undefined ? { orderWarnings: data.orderWarnings } : {}),
+      ...(data.purchaseAgreementsEnabled !== undefined ? { purchaseAgreementsEnabled: data.purchaseAgreementsEnabled } : {}),
+      ...(data.compareAlternativesEnabled !== undefined ? { compareAlternativesEnabled: data.compareAlternativesEnabled } : {}),
+      ...(data.receiptReminderEnabled !== undefined ? { receiptReminderEnabled: data.receiptReminderEnabled } : {}),
+      ...(data.receiptReminderDaysBefore !== undefined ? { receiptReminderDaysBefore: data.receiptReminderDaysBefore } : {}),
+      ...(data.threeWayMatching !== undefined ? { threeWayMatching: data.threeWayMatching } : {}),
+      ...(data.defaultBillingPolicy !== undefined ? { defaultBillingPolicy: data.defaultBillingPolicy } : {}),
+      ...(data.variantGridEntry !== undefined ? { variantGridEntry: data.variantGridEntry } : {}),
     };
     const row = await this.prisma.purchaseSettings.upsert({
       where: { companyId },
@@ -397,6 +437,14 @@ export class PurchaseRepository {
       doubleValidation: row.doubleValidation,
       doubleValidationAmount: row.doubleValidationAmount.toString(),
       lockConfirmedOrders: row.lockConfirmedOrders,
+      orderWarnings: row.orderWarnings,
+      purchaseAgreementsEnabled: row.purchaseAgreementsEnabled,
+      compareAlternativesEnabled: row.compareAlternativesEnabled,
+      receiptReminderEnabled: row.receiptReminderEnabled,
+      receiptReminderDaysBefore: row.receiptReminderDaysBefore,
+      threeWayMatching: row.threeWayMatching,
+      defaultBillingPolicy: row.defaultBillingPolicy === 'ORDERED' ? 'ORDERED' : 'RECEIVED',
+      variantGridEntry: row.variantGridEntry,
     };
   }
 
@@ -494,6 +542,55 @@ export class PurchaseRepository {
     };
   }
 
+  /** Odoo 19 purchase.report 2D Pivot / Graph aggregation with fulfilment & billing measures. */
+  async getPivotReport(
+    tenantId: string,
+    companyId: string,
+    query: PurchaseReportFilterInput & { rowBy?: PurchasePivotDimension; colBy?: PurchasePivotDimension },
+  ): Promise<PurchasePivotReportDto> {
+    const where = buildPurchaseReportLineWhere(tenantId, companyId, query);
+    const lines = await this.prisma.purchaseOrderLine.findMany({
+      where,
+      include: PURCHASE_REPORT_LINE_INCLUDE,
+    });
+    const { received, billed } = await this.fulfilment.purchaseQuantities(this.prisma, {
+      tenantId,
+      lineIds: lines.map((l) => l.id),
+    });
+    return buildPurchasePivotReport(lines, received, billed, {
+      rowBy: query.rowBy ?? 'confirmationDay',
+      colBy: query.colBy ?? null,
+      scope: query.scope ?? 'ORDERS',
+      dateField: query.dateField ?? 'confirmationDate',
+    });
+  }
+
+  /** Odoo 19 purchase.report line-level list view matching the active analytical filters. */
+  async getReportLines(
+    tenantId: string,
+    companyId: string,
+    query: PurchaseReportFilterInput & { page?: number; limit?: number },
+  ): Promise<PurchaseReportLinesResponseDto> {
+    const page = query.page && query.page > 0 ? query.page : 1;
+    const limit = query.limit && query.limit > 0 ? Math.min(200, query.limit) : 20;
+    const where = buildPurchaseReportLineWhere(tenantId, companyId, query);
+    const [total, lines] = await Promise.all([
+      this.prisma.purchaseOrderLine.count({ where }),
+      this.prisma.purchaseOrderLine.findMany({
+        where,
+        include: PURCHASE_REPORT_LINE_INCLUDE,
+        orderBy: [{ purchaseOrder: { orderDate: 'desc' } }, { sequence: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+    const { received, billed } = await this.fulfilment.purchaseQuantities(this.prisma, {
+      tenantId,
+      lineIds: lines.map((l) => l.id),
+    });
+    return mapPurchaseReportLines(lines, received, billed, page, limit, total);
+  }
+
   async getKpis(tenantId: string, companyId: string): Promise<PurchaseOverviewKpiDto> {
     const [draftCount, rfqSentCount, toApproveCount, confirmedCount, cancelledCount, confirmedAgg, recent] =
       await Promise.all([
@@ -572,34 +669,55 @@ export class PurchaseRepository {
 
     const prices = await this.prisma.vendorProductPrice.findMany({
       where,
-      orderBy: [{ productId: 'asc' }, { minQuantity: 'asc' }],
+      orderBy: [{ productId: 'asc' }, { sequence: 'asc' }, { minQuantity: 'asc' }],
       include: {
+        company: { select: { name: true } },
         vendor: { select: { name: true } },
-        product: { select: { name: true, internalReference: true } },
+        product: {
+          select: {
+            name: true,
+            internalReference: true,
+            templateId: true,
+            variantValues: { include: { attributeValue: { select: { name: true } } } },
+          },
+        },
         uom: { select: { name: true, symbol: true } },
       },
     });
 
-    return prices.map((p) => ({
-      id: p.id,
-      companyId: p.companyId,
-      vendorId: p.vendorId,
-      vendorName: p.vendor.name,
-      productId: p.productId,
-      productName: p.product.name,
-      productSku: p.product.internalReference,
-      minQuantity: p.minQuantity.toString(),
-      uomId: p.uomId,
-      uomName: p.uom.name,
-      currencyCode: p.currencyCode,
-      unitPrice: p.unitPrice.toString(),
-      leadTimeDays: p.leadTimeDays,
-      validFrom: p.validFrom?.toISOString() || null,
-      validTo: p.validTo?.toISOString() || null,
-      isActive: p.isActive,
-      createdAt: p.createdAt.toISOString(),
-      updatedAt: p.updatedAt.toISOString(),
-    }));
+    return prices.map((p) => {
+      const variantLabel = p.product.variantValues.length
+        ? p.product.variantValues.map((vv) => vv.attributeValue.name).join(', ')
+        : null;
+      return {
+        id: p.id,
+        companyId: p.companyId,
+        companyName: p.company.name,
+        vendorId: p.vendorId,
+        vendorName: p.vendor.name,
+        productId: p.productId,
+        productTemplateId: p.product.templateId,
+        productName: p.product.name,
+        productSku: p.product.internalReference,
+        variantLabel,
+        vendorProductName: p.vendorProductName,
+        vendorProductCode: p.vendorProductCode,
+        agreementReference: p.agreementReference,
+        sequence: p.sequence,
+        minQuantity: p.minQuantity.toString(),
+        uomId: p.uomId,
+        uomName: p.uom.name,
+        currencyCode: p.currencyCode,
+        unitPrice: p.unitPrice.toString(),
+        discountPercent: p.discountPercent.toString(),
+        leadTimeDays: p.leadTimeDays,
+        validFrom: p.validFrom?.toISOString() || null,
+        validTo: p.validTo?.toISOString() || null,
+        isActive: p.isActive,
+        createdAt: p.createdAt.toISOString(),
+        updatedAt: p.updatedAt.toISOString(),
+      };
+    });
   }
 
   /**
@@ -631,8 +749,17 @@ export class PurchaseRepository {
         AND: [{ OR: [{ validTo: null }, { validTo: { gte: startOfLocalDay(date) } }] }],
       },
       include: {
+        company: { select: { name: true } },
         vendor: { select: { name: true } },
-        product: { select: { name: true, internalReference: true, baseUomId: true } },
+        product: {
+          select: {
+            name: true,
+            internalReference: true,
+            templateId: true,
+            baseUomId: true,
+            variantValues: { include: { attributeValue: { select: { name: true } } } },
+          },
+        },
         uom: { select: { name: true, symbol: true, conversionFactor: true } },
       },
     });
@@ -643,26 +770,41 @@ export class PurchaseRepository {
     const qty = new Prisma.Decimal(quantity);
     const factor = requested ? requested.conversionFactor : null;
     const inPriceUnit = (c: (typeof candidates)[number]) => (factor ? qty.mul(factor).div(c.uom.conversionFactor) : qty);
-    const perRequested = (c: (typeof candidates)[number]) => (factor ? c.unitPrice.mul(factor).div(c.uom.conversionFactor) : c.unitPrice);
+    const netUnitPrice = (c: (typeof candidates)[number]) => {
+      const gross = factor ? c.unitPrice.mul(factor).div(c.uom.conversionFactor) : c.unitPrice;
+      return c.discountPercent.gt(0)
+        ? gross.mul(new Prisma.Decimal(100).sub(c.discountPercent)).div(100)
+        : gross;
+    };
     const candidate = candidates
       .filter((c) => inPriceUnit(c).gte(c.minQuantity))
-      .sort((a, b) => b.minQuantity.comparedTo(a.minQuantity) || perRequested(a).comparedTo(perRequested(b)) || a.id.localeCompare(b.id))[0];
+      .sort((a, b) => a.sequence - b.sequence || b.minQuantity.comparedTo(a.minQuantity) || netUnitPrice(a).comparedTo(netUnitPrice(b)) || a.id.localeCompare(b.id))[0];
     if (!candidate) return null;
-    const perRequestedUnit = perRequested(candidate).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const perRequestedUnit = netUnitPrice(candidate).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
     return {
       id: candidate.id,
       companyId: candidate.companyId,
+      companyName: candidate.company.name,
       vendorId: candidate.vendorId,
       vendorName: candidate.vendor.name,
       productId: candidate.productId,
+      productTemplateId: candidate.product.templateId,
       productName: candidate.product.name,
       productSku: candidate.product.internalReference,
+      variantLabel: candidate.product.variantValues.length
+        ? candidate.product.variantValues.map((vv) => vv.attributeValue.name).join(', ')
+        : null,
+      vendorProductName: candidate.vendorProductName,
+      vendorProductCode: candidate.vendorProductCode,
+      agreementReference: candidate.agreementReference,
+      sequence: candidate.sequence,
       minQuantity: candidate.minQuantity.toString(),
       uomId: requested?.id ?? candidate.uomId,
       uomName: requested?.name ?? candidate.uom.name,
       currencyCode: candidate.currencyCode,
       unitPrice: perRequestedUnit.toString(),
+      discountPercent: candidate.discountPercent.toString(),
       leadTimeDays: candidate.leadTimeDays,
       validFrom: candidate.validFrom?.toISOString() || null,
       validTo: candidate.validTo?.toISOString() || null,
@@ -677,14 +819,57 @@ export class PurchaseRepository {
     companyId: string,
     data: Omit<Prisma.VendorProductPriceUncheckedCreateInput, 'tenantId' | 'companyId'>,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
-  ): Promise<any> {
-    return db.vendorProductPrice.create({
+  ): Promise<VendorProductPriceDto> {
+    const created = await db.vendorProductPrice.create({
       data: {
         ...data,
         tenantId,
         companyId,
       },
+      include: {
+        company: { select: { name: true } },
+        vendor: { select: { name: true } },
+        product: {
+          select: {
+            name: true,
+            internalReference: true,
+            templateId: true,
+            variantValues: { include: { attributeValue: { select: { name: true } } } },
+          },
+        },
+        uom: { select: { name: true, symbol: true } },
+      },
     });
+    return {
+      id: created.id,
+      companyId: created.companyId,
+      companyName: created.company.name,
+      vendorId: created.vendorId,
+      vendorName: created.vendor.name,
+      productId: created.productId,
+      productTemplateId: created.product.templateId,
+      productName: created.product.name,
+      productSku: created.product.internalReference,
+      variantLabel: created.product.variantValues.length
+        ? created.product.variantValues.map((vv) => vv.attributeValue.name).join(', ')
+        : null,
+      vendorProductName: created.vendorProductName,
+      vendorProductCode: created.vendorProductCode,
+      agreementReference: created.agreementReference,
+      sequence: created.sequence,
+      minQuantity: created.minQuantity.toString(),
+      uomId: created.uomId,
+      uomName: created.uom.name,
+      currencyCode: created.currencyCode,
+      unitPrice: created.unitPrice.toString(),
+      discountPercent: created.discountPercent.toString(),
+      leadTimeDays: created.leadTimeDays,
+      validFrom: created.validFrom?.toISOString() || null,
+      validTo: created.validTo?.toISOString() || null,
+      isActive: created.isActive,
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    };
   }
 
   async updateVendorPrice(
@@ -693,11 +878,54 @@ export class PurchaseRepository {
     id: string,
     data: Prisma.VendorProductPriceUncheckedUpdateInput,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
-  ): Promise<any> {
-    return db.vendorProductPrice.update({
+  ): Promise<VendorProductPriceDto> {
+    const updated = await db.vendorProductPrice.update({
       where: { id, tenantId, companyId },
       data,
+      include: {
+        company: { select: { name: true } },
+        vendor: { select: { name: true } },
+        product: {
+          select: {
+            name: true,
+            internalReference: true,
+            templateId: true,
+            variantValues: { include: { attributeValue: { select: { name: true } } } },
+          },
+        },
+        uom: { select: { name: true, symbol: true } },
+      },
     });
+    return {
+      id: updated.id,
+      companyId: updated.companyId,
+      companyName: updated.company.name,
+      vendorId: updated.vendorId,
+      vendorName: updated.vendor.name,
+      productId: updated.productId,
+      productTemplateId: updated.product.templateId,
+      productName: updated.product.name,
+      productSku: updated.product.internalReference,
+      variantLabel: updated.product.variantValues.length
+        ? updated.product.variantValues.map((vv) => vv.attributeValue.name).join(', ')
+        : null,
+      vendorProductName: updated.vendorProductName,
+      vendorProductCode: updated.vendorProductCode,
+      agreementReference: updated.agreementReference,
+      sequence: updated.sequence,
+      minQuantity: updated.minQuantity.toString(),
+      uomId: updated.uomId,
+      uomName: updated.uom.name,
+      currencyCode: updated.currencyCode,
+      unitPrice: updated.unitPrice.toString(),
+      discountPercent: updated.discountPercent.toString(),
+      leadTimeDays: updated.leadTimeDays,
+      validFrom: updated.validFrom?.toISOString() || null,
+      validTo: updated.validTo?.toISOString() || null,
+      isActive: updated.isActive,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+    };
   }
 
   async deleteVendorPrice(tenantId: string, companyId: string, id: string): Promise<any> {

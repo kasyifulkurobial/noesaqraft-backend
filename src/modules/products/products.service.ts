@@ -222,6 +222,7 @@ export class ProductsService {
       averageCost: p.averageCost.toFixed(2),
       purchasePolicy: p.purchasePolicy,
       salesInvoicePolicy: p.salesInvoicePolicy,
+      serviceTracking: (p.serviceTracking as 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT') || 'NOTHING',
       landedCostOk: p.landedCostOk,
       trackingMethod: p.trackingMethod,
       useExpirationDate: p.useExpirationDate,
@@ -370,6 +371,7 @@ export class ProductsService {
       averageCost: product.averageCost.toFixed(2),
       purchasePolicy: product.purchasePolicy,
       salesInvoicePolicy: product.salesInvoicePolicy,
+      serviceTracking: (product.serviceTracking as 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT') || 'NOTHING',
       landedCostOk: product.landedCostOk,
       landedCostSplitMethod: product.landedCostSplitMethod,
       weight: product.weight.toFixed(4),
@@ -396,6 +398,8 @@ export class ProductsService {
       isFavorite: Boolean(product.isFavorite),
       quotationDescription: product.quotationDescription ?? null,
       saleWarning: product.saleWarning ?? null,
+      descriptionPurchase: product.descriptionPurchase ?? null,
+      purchaseWarning: product.purchaseWarning ?? null,
       optionalProductIds: product.optionalProductIds ?? [],
       comboIds: product.comboIds ?? [],
       tagIds: (product.productTagLinks ?? []).map((l) => l.tag.id),
@@ -532,6 +536,7 @@ export class ProductsService {
       productType: dto.productType || 'GOODS',
       purchasePolicy: dto.purchasePolicy || 'ORDERED',
       salesInvoicePolicy: dto.salesInvoicePolicy || 'ORDERED',
+      serviceTracking: dto.serviceTracking || 'NOTHING',
       landedCostOk: dto.landedCostOk ?? false,
       landedCostSplitMethod: dto.landedCostOk ? dto.landedCostSplitMethod ?? 'EQUAL' : null,
       weight: dto.weight ?? 0,
@@ -552,6 +557,8 @@ export class ProductsService {
       isFavorite: dto.isFavorite ?? false,
       quotationDescription: dto.quotationDescription ?? null,
       saleWarning: dto.saleWarning ?? null,
+      descriptionPurchase: dto.descriptionPurchase ?? null,
+      purchaseWarning: dto.purchaseWarning ?? null,
       optionalProductIds: dto.optionalProductIds ?? [],
       comboIds: dto.comboIds ?? [],
       ...(dto.tagIds?.length
@@ -686,6 +693,7 @@ export class ProductsService {
     if (dto.productType !== undefined) updateData.productType = dto.productType;
     if (dto.purchasePolicy !== undefined) updateData.purchasePolicy = dto.purchasePolicy;
     if (dto.salesInvoicePolicy !== undefined) updateData.salesInvoicePolicy = dto.salesInvoicePolicy;
+    if (dto.serviceTracking !== undefined) updateData.serviceTracking = dto.serviceTracking;
     if (dto.landedCostOk !== undefined) {
       updateData.landedCostOk = dto.landedCostOk;
       if (!dto.landedCostOk) updateData.landedCostSplitMethod = null;
@@ -730,6 +738,8 @@ export class ProductsService {
     if (dto.isFavorite !== undefined) updateData.isFavorite = dto.isFavorite;
     if (dto.quotationDescription !== undefined) updateData.quotationDescription = dto.quotationDescription;
     if (dto.saleWarning !== undefined) updateData.saleWarning = dto.saleWarning;
+    if (dto.descriptionPurchase !== undefined) updateData.descriptionPurchase = dto.descriptionPurchase;
+    if (dto.purchaseWarning !== undefined) updateData.purchaseWarning = dto.purchaseWarning;
     if (dto.optionalProductIds !== undefined) updateData.optionalProductIds = dto.optionalProductIds;
     if (dto.comboIds !== undefined) updateData.comboIds = dto.comboIds;
     if (dto.tagIds !== undefined) {

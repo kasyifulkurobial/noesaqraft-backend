@@ -28,6 +28,8 @@ import {
   CreateAlternativeRfqDto,
   CreateVendorProductPriceDto,
   UpdateVendorProductPriceDto,
+  PurchasePivotQueryDto,
+  PurchaseReportLinesQueryDto,
 } from './dto/purchase.dto.js';
 import { AuthGuard } from '../../core/auth/guards/auth.guard.js';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard.js';
@@ -324,6 +326,30 @@ export class PurchaseController {
     assertFilterDate(startDate, 'startDate');
     assertFilterDate(endDate, 'endDate');
     return this.purchaseService.getAnalysis(user.tenantId, this.getActiveCompanyId(user), { groupBy, startDate, endDate });
+  }
+
+  /** Odoo 19 purchase.report 2D Pivot / Graph aggregation */
+  @Get('reports/pivot')
+  @RequirePermissions('purchase.reports.read')
+  async getPivotReport(
+    @CurrentUser() user: TenantContext,
+    @Query() query: PurchasePivotQueryDto,
+  ) {
+    assertFilterDate(query.dateFrom, 'dateFrom');
+    assertFilterDate(query.dateTo, 'dateTo');
+    return this.purchaseService.getPivotReport(user.tenantId, this.getActiveCompanyId(user), query);
+  }
+
+  /** Odoo 19 purchase.report order-line level list */
+  @Get('reports/lines')
+  @RequirePermissions('purchase.reports.read')
+  async getReportLines(
+    @CurrentUser() user: TenantContext,
+    @Query() query: PurchaseReportLinesQueryDto,
+  ) {
+    assertFilterDate(query.dateFrom, 'dateFrom');
+    assertFilterDate(query.dateTo, 'dateTo');
+    return this.purchaseService.getReportLines(user.tenantId, this.getActiveCompanyId(user), query);
   }
 
   @Post('orders/:id/cancel')

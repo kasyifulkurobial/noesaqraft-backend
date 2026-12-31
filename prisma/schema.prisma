@@ -1191,6 +1191,7 @@ model Product {
   averageCost           Decimal                @default(0.00) @db.Decimal(15, 2)
   purchasePolicy        PurchaseBillingPolicy  @default(ORDERED)
   salesInvoicePolicy    SalesInvoicePolicy     @default(ORDERED)
+  serviceTracking       String                 @default("NOTHING") @db.VarChar(30)
   /// Landed cost product (Odoo stock_landed_costs): a service whose bill lines can be spread over receipts
   landedCostOk          Boolean                @default(false)
   landedCostSplitMethod LandedCostSplitMethod?
@@ -1219,6 +1220,8 @@ model Product {
   isFavorite            Boolean                @default(false)
   quotationDescription  String?                @db.Text
   saleWarning           String?                @db.Text
+  descriptionPurchase   String?                @db.Text
+  purchaseWarning       String?                @db.Text
   optionalProductIds    String[]               @default([])
   comboIds              String[]               @default([])
 
@@ -1839,18 +1842,33 @@ enum PurchaseOrderReceiptStatus {
   FULL
 }
 
-/// Purchase configuration per company: two-step PO approval like Odoo 19 "Purchase Order Approval"
+/// Purchase configuration
 model PurchaseSettings {
-  id                     String   @id @default(uuid())
-  tenantId               String
-  companyId              String   @unique
-  doubleValidation       Boolean  @default(false)
-  doubleValidationAmount Decimal  @default(20000000) @db.Decimal(15, 2)
+  id                        String   @id @default(uuid())
+  tenantId                  String
+  companyId                 String   @unique
+  doubleValidation          Boolean  @default(false)
+  doubleValidationAmount    Decimal  @default(20000000) @db.Decimal(15, 2)
   /// Auto-lock confirmed POs to prevent edits/cancellation until unlocked (Odoo lock_confirmed_po)
-  lockConfirmedOrders    Boolean  @default(false)
-  updatedById            String?
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
+  lockConfirmedOrders       Boolean  @default(false)
+  /// Show vendor & product purchase warnings on RFQs/POs (Odoo group_warning_purchase)
+  orderWarnings             Boolean  @default(false)
+  /// Enable Blanket Orders / Call for Tenders purchase agreements (Odoo module_purchase_requisition)
+  purchaseAgreementsEnabled Boolean  @default(false)
+  /// Enable alternative RFQ comparison workflow (Odoo group_purchase_alternatives)
+  compareAlternativesEnabled Boolean @default(false)
+  /// Automatically remind vendors before expected receipt date (Odoo group_send_reminder)
+  receiptReminderEnabled    Boolean  @default(false)
+  receiptReminderDaysBefore Int      @default(2)
+  /// 3-Way Matching: bills vs orders vs receipts (Odoo module_account_3way_match)
+  threeWayMatching          Boolean  @default(false)
+  /// Default bill control policy for new products: ORDERED or RECEIVED (Odoo default_purchase_method)
+  defaultBillingPolicy      String   @default("RECEIVED") @db.VarChar(20)
+  /// Variant grid matrix entry on RFQs/POs (Odoo module_purchase_product_matrix)
+  variantGridEntry          Boolean  @default(false)
+  updatedById               String?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
@@ -1990,21 +2008,27 @@ model PurchaseOrderLine {
 }
 
 model VendorProductPrice {
-  id           String    @id @default(uuid())
-  tenantId     String
-  companyId    String
-  vendorId     String
-  productId    String
-  minQuantity  Decimal   @default(1.0000) @db.Decimal(15, 4)
-  uomId        String
-  currencyCode String    @default("IDR") @db.VarChar(10)
-  unitPrice    Decimal   @default(0.00) @db.Decimal(15, 2)
-  leadTimeDays Int       @default(1)
-  validFrom    DateTime?
-  validTo      DateTime?
-  isActive     Boolean   @default(true)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  id                String    @id @default(uuid())
+  tenantId          String
+  companyId         String
+  vendorId          String
+  productId         String
+  /// Vendor's own product name & code printed on RFQs (Odoo product.supplierinfo product_name/product_code)
+  vendorProductName  String?   @db.VarChar(255)
+  vendorProductCode  String?   @db.VarChar(100)
+  agreementReference String?   @db.VarChar(120)
+  sequence           Int       @default(10)
+  minQuantity       Decimal   @default(1.0000) @db.Decimal(15, 4)
+  uomId             String
+  currencyCode      String    @default("IDR") @db.VarChar(10)
+  unitPrice         Decimal   @default(0.00) @db.Decimal(15, 2)
+  discountPercent   Decimal   @default(0.00) @db.Decimal(5, 2)
+  leadTimeDays      Int       @default(1)
+  validFrom         DateTime?
+  validTo           DateTime?
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -3846,10 +3870,13 @@ model ProductTemplate {
   purchasePrice         Decimal               @default(0) @db.Decimal(15, 2)
   purchasePolicy        PurchaseBillingPolicy @default(ORDERED)
   salesInvoicePolicy    SalesInvoicePolicy    @default(ORDERED)
+  serviceTracking       String                @default("NOTHING") @db.VarChar(30)
   trackingMethod        TrackingMethod        @default(NONE)
   description           String?               @db.Text
   quotationDescription  String?               @db.Text
   saleWarning           String?               @db.Text
+  descriptionPurchase   String?               @db.Text
+  purchaseWarning       String?               @db.Text
   optionalProductIds    String[]              @default([])
   comboIds              String[]              @default([])
   variantSelection      String                @default("CONFIGURATOR") @db.VarChar(20)

@@ -8,6 +8,7 @@ export type CostingMethod = 'AVCO' | 'FIFO' | 'STANDARD';
 export type ValuationMode = 'AUTOMATED' | 'MANUAL';
 export type PurchaseBillingPolicy = 'ORDERED' | 'RECEIVED';
 export type SalesInvoicePolicy = 'ORDERED' | 'DELIVERED';
+export type ServiceTrackingMode = 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT';
 export type TrackingMethod = 'NONE' | 'LOT' | 'SERIAL';
 
 export interface AvataxCategoryDto {
@@ -99,6 +100,7 @@ export interface ProductListItemDto {
   averageCost?: string | null;
   purchasePolicy?: PurchaseBillingPolicy;
   salesInvoicePolicy?: SalesInvoicePolicy;
+  serviceTracking?: ServiceTrackingMode;
   landedCostOk?: boolean;
   landedCostSplitMethod?: 'EQUAL' | 'BY_QUANTITY' | 'BY_CURRENT_COST' | 'BY_WEIGHT' | 'BY_VOLUME' | null;
   weight?: string;
@@ -120,6 +122,8 @@ export interface ProductListItemDto {
   isFavorite?: boolean;
   quotationDescription?: string | null;
   saleWarning?: string | null;
+  descriptionPurchase?: string | null;
+  purchaseWarning?: string | null;
   optionalProductIds?: string[];
   comboIds?: string[];
   tagIds?: string[];

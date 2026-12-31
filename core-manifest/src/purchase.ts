@@ -1,4 +1,5 @@
 import type { TaxedDocumentFields, TaxedLineFields } from './tax-calc.js';
+import type { PurchaseBillingPolicy } from './products.js';
 export type PurchaseOrderStatus = 'DRAFT' | 'RFQ_SENT' | 'TO_APPROVE' | 'CONFIRMED' | 'CANCELLED';
 
 /** Tax fields via TaxedLineFields. */
@@ -147,6 +148,14 @@ export interface PurchaseSettingsDto {
   doubleValidationAmount: number | string;
   /** Automatically lock confirmed orders (Odoo lock_confirmed_po) */
   lockConfirmedOrders: boolean;
+  orderWarnings?: boolean;
+  purchaseAgreementsEnabled?: boolean;
+  compareAlternativesEnabled?: boolean;
+  receiptReminderEnabled?: boolean;
+  receiptReminderDaysBefore?: number;
+  threeWayMatching?: boolean;
+  defaultBillingPolicy?: PurchaseBillingPolicy;
+  variantGridEntry?: boolean;
 }
 
 export interface ConfirmPurchaseOrderPayload {
@@ -188,6 +197,116 @@ export interface PurchaseAnalysisDto {
   rows: PurchaseAnalysisRowDto[];
 }
 
+export type PurchasePivotDimension =
+  | 'confirmationDay'
+  | 'confirmationMonth'
+  | 'confirmationQuarter'
+  | 'confirmationYear'
+  | 'orderDay'
+  | 'orderMonth'
+  | 'orderQuarter'
+  | 'orderYear'
+  | 'vendor'
+  | 'vendorCountry'
+  | 'buyer'
+  | 'product'
+  | 'productCategory'
+  | 'status'
+  | 'company'
+  | 'order';
+
+export type PurchasePivotMeasure =
+  | 'untaxedTotal'
+  | 'priceTotal'
+  | 'orderCount'
+  | 'lineCount'
+  | 'qtyOrdered'
+  | 'qtyReceived'
+  | 'qtyBilled'
+  | 'qtyToBeBilled'
+  | 'averageCost'
+  | 'avgOrderValue'
+  | 'daysToConfirm'
+  | 'daysToReceive'
+  | 'grossWeight'
+  | 'volume';
+
+export type PurchaseReportScope = 'ORDERS' | 'RFQ' | 'TO_APPROVE' | 'CANCELLED' | 'ALL';
+export type PurchaseReportDateField = 'confirmationDate' | 'orderDate';
+
+export interface PurchasePivotGroupDto {
+  rowKey: string;
+  rowLabel: string;
+  colKey: string | null;
+  colLabel: string | null;
+  orderCount: number;
+  lineCount: number;
+  untaxedTotal: number;
+  priceTotal: number;
+  qtyOrdered: number;
+  qtyReceived: number;
+  qtyBilled: number;
+  qtyToBeBilled: number;
+  averageCost: number;
+  avgOrderValue: number;
+  daysToConfirm: number;
+  daysToReceive: number;
+  grossWeight: number;
+  volume: number;
+}
+
+export interface PurchasePivotReportDto {
+  rowBy: PurchasePivotDimension;
+  colBy: PurchasePivotDimension | null;
+  scope: PurchaseReportScope;
+  dateField: PurchaseReportDateField;
+  totals: {
+    orderCount: number;
+    lineCount: number;
+    untaxedTotal: number;
+    priceTotal: number;
+    avgOrderValue: number;
+    qtyOrdered: number;
+    qtyReceived: number;
+    qtyBilled: number;
+    qtyToBeBilled: number;
+    avgDaysToConfirm: number;
+    avgDaysToReceive: number;
+  };
+  groups: PurchasePivotGroupDto[];
+}
+
+export interface PurchaseReportLineDto {
+  id: string;
+  orderId: string;
+  documentNumber: string;
+  orderDate: string;
+  confirmedAt: string | null;
+  vendorId: string;
+  vendorName: string;
+  productId: string | null;
+  productName: string;
+  productSku: string | null;
+  categoryName: string | null;
+  buyerName: string | null;
+  uomName: string;
+  qtyOrdered: number;
+  qtyReceived: number;
+  qtyBilled: number;
+  qtyToBeBilled: number;
+  untaxedTotal: number;
+  priceTotal: number;
+  status: PurchaseOrderStatus;
+}
+
+export interface PurchaseReportLinesResponseDto {
+  items: PurchaseReportLineDto[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
 export interface CancelPurchaseOrderPayload {
   reason: string;
 }
@@ -195,16 +314,24 @@ export interface CancelPurchaseOrderPayload {
 export interface VendorProductPriceDto {
   id: string;
   companyId: string;
+  companyName?: string;
   vendorId: string;
   vendorName?: string;
   productId: string;
+  productTemplateId?: string | null;
   productName?: string;
   productSku?: string | null;
+  variantLabel?: string | null;
+  vendorProductName?: string | null;
+  vendorProductCode?: string | null;
+  agreementReference?: string | null;
+  sequence: number;
   minQuantity: number | string;
   uomId: string;
   uomName?: string;
   currencyCode: string;
   unitPrice: number | string;
+  discountPercent: number | string;
   leadTimeDays: number;
   validFrom: string | null;
   validTo: string | null;
@@ -216,10 +343,15 @@ export interface VendorProductPriceDto {
 export interface CreateVendorProductPricePayload {
   vendorId: string;
   productId: string;
+  vendorProductName?: string | null;
+  vendorProductCode?: string | null;
+  agreementReference?: string | null;
+  sequence?: number;
   minQuantity?: number;
   uomId: string;
   currencyCode?: string;
   unitPrice: number;
+  discountPercent?: number;
   leadTimeDays?: number;
   validFrom?: string | null;
   validTo?: string | null;
@@ -227,10 +359,17 @@ export interface CreateVendorProductPricePayload {
 }
 
 export interface UpdateVendorProductPricePayload {
+  vendorId?: string;
+  productId?: string;
+  vendorProductName?: string | null;
+  vendorProductCode?: string | null;
+  agreementReference?: string | null;
+  sequence?: number;
   minQuantity?: number;
   uomId?: string;
   currencyCode?: string;
   unitPrice?: number;
+  discountPercent?: number;
   leadTimeDays?: number;
   validFrom?: string | null;
   validTo?: string | null;

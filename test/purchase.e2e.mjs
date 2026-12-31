@@ -327,7 +327,7 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
   });
 
   await t.test('10. Manage Vendor Product Prices (Pricelists)', async () => {
-    // Create vendor price rule (an identical price, left by an earlier run or added when an order was confirmed, would be a 409)
+    // Create vendor price rule with Odoo supplierinfo fields (discountPercent, sequence, vendor SKU)
     await prisma.vendorProductPrice.deleteMany({ where: { vendorId: vendorContactId, productId: purchasableProductId, uomId: baseUomId, minQuantity: 10, currencyCode: 'IDR', validFrom: null, validTo: null } });
     const createRes = await fetch(`${BASE_URL}/purchase/pricelists`, {
       method: 'POST',
@@ -335,9 +335,13 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
       body: JSON.stringify({
         vendorId: vendorContactId,
         productId: purchasableProductId,
+        vendorProductName: 'Supplier Reference Pack',
+        vendorProductCode: 'SUP-REF-10',
+        sequence: 5,
         minQuantity: 10,
         uomId: baseUomId,
-        unitPrice: 85000,
+        unitPrice: 100000,
+        discountPercent: 15,
         leadTimeDays: 2,
         isActive: true,
       }),
@@ -345,6 +349,9 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     assert.strictEqual(createRes.status, 201, 'Failed to create vendor price');
     const createdPrice = await createRes.json();
     testVendorPriceId = createdPrice.id;
+    assert.strictEqual(createdPrice.vendorProductCode, 'SUP-REF-10');
+    assert.strictEqual(createdPrice.sequence, 5);
+    assert.ok(createdPrice.companyName, 'Expected companyName on VendorProductPriceDto');
 
     const suggestRes = await fetch(
       `${BASE_URL}/purchase/pricelists/suggest?vendorId=${vendorContactId}&productId=${purchasableProductId}&quantity=15`,
@@ -354,6 +361,29 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     const suggested = await suggestRes.json();
     assert.ok(suggested, 'Expected matched vendor price rule');
     assert.strictEqual(Math.round(parseFloat(suggested.unitPrice)), 85000);
+    assert.strictEqual(suggested.vendorProductCode, 'SUP-REF-10');
+
+    const updateRes = await fetch(`${BASE_URL}/purchase/pricelists/${testVendorPriceId}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        vendorId: secondVendorContactId,
+        discountPercent: 10,
+        vendorProductCode: 'SUP-REF-10-UPDATED',
+      }),
+    });
+    assert.strictEqual(updateRes.status, 200, 'Failed to update vendor price');
+    const updatedPrice = await updateRes.json();
+    assert.strictEqual(updatedPrice.vendorId, secondVendorContactId);
+    assert.strictEqual(updatedPrice.vendorProductCode, 'SUP-REF-10-UPDATED');
+    assert.strictEqual(Number(updatedPrice.discountPercent), 10);
+
+    // Restore original vendorId so teardown/subsequent lookups stay consistent
+    await fetch(`${BASE_URL}/purchase/pricelists/${testVendorPriceId}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ vendorId: vendorContactId }),
+    });
   });
 
   await t.test('11. Generate PDF for Purchase Order (Binary Stream)', async () => {
@@ -377,5 +407,62 @@ test('Nusa ERP Core — Purchase Module E2E Test Suite (Phase 9)', async (t) => 
     assert.ok(kpis.confirmedCount >= 1, 'Should have at least 1 confirmed order');
     assert.ok(kpis.cancelledCount >= 1, 'Should have at least 1 cancelled order');
     assert.ok(parseFloat(kpis.totalConfirmedAmount) > 0);
+  });
+
+  await t.test('13. Manage Purchase Configuration Settings (Odoo 19 Parity)', async () => {
+    const initialRes = await fetch(`${BASE_URL}/purchase/settings`, { headers: adminHeaders });
+    assert.strictEqual(initialRes.status, 200, 'Failed to read purchase settings');
+    const before = await initialRes.json();
+
+    const saveRes = await fetch(`${BASE_URL}/purchase/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        doubleValidation: true,
+        doubleValidationAmount: 15000000,
+        lockConfirmedOrders: true,
+        orderWarnings: true,
+        purchaseAgreementsEnabled: true,
+        compareAlternativesEnabled: true,
+        receiptReminderEnabled: true,
+        receiptReminderDaysBefore: 5,
+        threeWayMatching: true,
+        defaultBillingPolicy: 'ORDERED',
+        variantGridEntry: true,
+      }),
+    });
+    assert.strictEqual(saveRes.status, 200, 'Failed to save extended purchase settings');
+    const saved = await saveRes.json();
+    assert.strictEqual(saved.doubleValidation, true);
+    assert.strictEqual(Number(saved.doubleValidationAmount), 15000000);
+    assert.strictEqual(saved.lockConfirmedOrders, true);
+    assert.strictEqual(saved.orderWarnings, true);
+    assert.strictEqual(saved.purchaseAgreementsEnabled, true);
+    assert.strictEqual(saved.compareAlternativesEnabled, true);
+    assert.strictEqual(saved.receiptReminderEnabled, true);
+    assert.strictEqual(saved.receiptReminderDaysBefore, 5);
+    assert.strictEqual(saved.threeWayMatching, true);
+    assert.strictEqual(saved.defaultBillingPolicy, 'ORDERED');
+    assert.strictEqual(saved.variantGridEntry, true);
+
+    // Restore original settings cleanly
+    const restoreRes = await fetch(`${BASE_URL}/purchase/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        doubleValidation: Boolean(before.doubleValidation),
+        doubleValidationAmount: Number(before.doubleValidationAmount),
+        lockConfirmedOrders: Boolean(before.lockConfirmedOrders),
+        orderWarnings: Boolean(before.orderWarnings),
+        purchaseAgreementsEnabled: Boolean(before.purchaseAgreementsEnabled),
+        compareAlternativesEnabled: Boolean(before.compareAlternativesEnabled),
+        receiptReminderEnabled: Boolean(before.receiptReminderEnabled),
+        receiptReminderDaysBefore: Number(before.receiptReminderDaysBefore ?? 2),
+        threeWayMatching: Boolean(before.threeWayMatching),
+        defaultBillingPolicy: before.defaultBillingPolicy || 'RECEIVED',
+        variantGridEntry: Boolean(before.variantGridEntry),
+      }),
+    });
+    assert.strictEqual(restoreRes.status, 200, 'Failed to restore purchase settings');
   });
 });

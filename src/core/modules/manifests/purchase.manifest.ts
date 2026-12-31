@@ -102,7 +102,7 @@ export const purchaseManifest: ModuleManifest = {
       permissions: ['products.read'],
       children: [
         { id: 'purchase-products', label: 'Products', icon: 'mdi-package-variant-closed', path: '/products', order: 10, permissions: ['products.read'] },
-        { id: 'purchase-product-variants', label: 'Product Variants', icon: 'mdi-shape-plus-outline', path: '/products/templates', order: 20, permissions: ['products.read'] },
+        { id: 'purchase-product-variants', label: 'Product Variants', icon: 'mdi-shape-plus-outline', path: '/products/variants', order: 20, permissions: ['products.read'] },
       ],
     },
     {
@@ -123,14 +123,24 @@ export const purchaseManifest: ModuleManifest = {
       id: 'purchase-configuration-group',
       label: 'Configuration',
       icon: 'mdi-cog-outline',
-      path: '/purchase/settings',
+      path: '/purchase/pricelists',
       order: 40,
       permissions: ['purchase.manage', 'purchase.pricelists.manage'],
       children: [
-        { id: 'purchase-settings', label: 'Settings', icon: 'mdi-tune', path: '/purchase/settings', order: 10, permissions: ['purchase.manage'] },
-        { id: 'purchase-pricelists', label: 'Vendor Price Lists', icon: 'mdi-tag-multiple-outline', path: '/purchase/pricelists', order: 20, permissions: ['purchase.pricelists.manage', 'purchase.manage'] },
-        { id: 'purchase-product-categories', label: 'Product Categories', icon: 'mdi-shape-outline', path: '/products/categories', order: 30, permissions: ['products.categories.manage'] },
-        { id: 'purchase-product-uom', label: 'Units of Measure', icon: 'mdi-scale-balance', path: '/products/uom', order: 40, permissions: ['products.uom.manage'] },
+        { id: 'purchase-pricelists', label: 'Vendor Pricelists', icon: 'mdi-tag-multiple-outline', path: '/purchase/pricelists', order: 10, permissions: ['purchase.pricelists.manage', 'purchase.manage'] },
+        {
+          id: 'purchase-config-products-section',
+          label: 'Products',
+          icon: 'mdi-package-variant-closed',
+          path: '',
+          order: 20,
+          permissions: ['products.read'],
+          children: [
+            { id: 'purchase-product-attributes', label: 'Attributes', icon: 'mdi-palette-swatch-outline', path: '/products/attributes', order: 10, permissions: ['products.read'] },
+            { id: 'purchase-product-categories', label: 'Categories', icon: 'mdi-shape-outline', path: '/products/categories', order: 20, permissions: ['products.categories.manage'] },
+            { id: 'purchase-product-uom', label: 'Units & Packagings', icon: 'mdi-scale-balance', path: '/products/uom', order: 30, permissions: ['products.uom.manage'] },
+          ],
+        },
       ],
     },
   ],

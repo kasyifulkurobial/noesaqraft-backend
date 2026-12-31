@@ -191,6 +191,10 @@ export class CreateTemplateDto {
   salesInvoicePolicy?: 'ORDERED' | 'DELIVERED';
 
   @IsOptional()
+  @IsIn(['NOTHING', 'TASK', 'TASK_IN_PROJECT', 'PROJECT'])
+  serviceTracking?: 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT';
+
+  @IsOptional()
   @IsIn(['NONE', 'LOT', 'SERIAL'])
   trackingMethod?: 'NONE' | 'LOT' | 'SERIAL';
 
@@ -241,6 +245,10 @@ export class UpdateTemplateDto {
   salesInvoicePolicy?: 'ORDERED' | 'DELIVERED';
 
   @IsOptional()
+  @IsIn(['NOTHING', 'TASK', 'TASK_IN_PROJECT', 'PROJECT'])
+  serviceTracking?: 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT';
+
+  @IsOptional()
   @IsIn(['NONE', 'LOT', 'SERIAL'])
   trackingMethod?: 'NONE' | 'LOT' | 'SERIAL';
 
@@ -259,6 +267,14 @@ export class UpdateTemplateDto {
   @IsOptional()
   @IsString()
   saleWarning?: string | null;
+
+  @IsOptional()
+  @IsString()
+  descriptionPurchase?: string | null;
+
+  @IsOptional()
+  @IsString()
+  purchaseWarning?: string | null;
 
   @IsOptional()
   @IsArray()

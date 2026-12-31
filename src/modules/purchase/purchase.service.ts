@@ -33,6 +33,11 @@ import type {
   PurchaseSettingsDto,
   PurchaseAnalysisDto,
   PurchaseAnalysisGroupBy,
+  PurchasePivotDimension,
+  PurchasePivotReportDto,
+  PurchaseReportDateField,
+  PurchaseReportLinesResponseDto,
+  PurchaseReportScope,
   PurchaseBulkAction,
   PurchaseBulkActionResultDto,
 } from '@nusa-erp/core-manifest';
@@ -828,12 +833,36 @@ export class PurchaseService {
     tenantId: string,
     companyId: string,
     userId: string,
-    data: { doubleValidation: boolean; doubleValidationAmount: number; lockConfirmedOrders?: boolean },
+    data: {
+      doubleValidation: boolean;
+      doubleValidationAmount: number;
+      lockConfirmedOrders?: boolean;
+      orderWarnings?: boolean;
+      purchaseAgreementsEnabled?: boolean;
+      compareAlternativesEnabled?: boolean;
+      receiptReminderEnabled?: boolean;
+      receiptReminderDaysBefore?: number;
+      threeWayMatching?: boolean;
+      defaultBillingPolicy?: 'ORDERED' | 'RECEIVED';
+      variantGridEntry?: boolean;
+    },
   ): Promise<PurchaseSettingsDto> {
     const before = await this.purchaseRepository.getSettings(tenantId, companyId);
     const saved = await this.purchaseRepository.saveSettings(tenantId, companyId, userId, data);
     // The approval threshold gates large orders: a change (and the value it replaced) must leave a trace
-    await this.trace(tenantId, companyId, userId, 'purchase.settings.updated', 'PurchaseSettings', null, changesOf(before as unknown as Record<string, unknown>, data, ['doubleValidation', 'doubleValidationAmount', 'lockConfirmedOrders']));
+    await this.trace(tenantId, companyId, userId, 'purchase.settings.updated', 'PurchaseSettings', null, changesOf(before as unknown as Record<string, unknown>, data, [
+      'doubleValidation',
+      'doubleValidationAmount',
+      'lockConfirmedOrders',
+      'orderWarnings',
+      'purchaseAgreementsEnabled',
+      'compareAlternativesEnabled',
+      'receiptReminderEnabled',
+      'receiptReminderDaysBefore',
+      'threeWayMatching',
+      'defaultBillingPolicy',
+      'variantGridEntry',
+    ]));
     return saved;
   }
 
@@ -843,6 +872,55 @@ export class PurchaseService {
     query: { groupBy?: PurchaseAnalysisGroupBy; startDate?: string; endDate?: string },
   ): Promise<PurchaseAnalysisDto> {
     return this.purchaseRepository.getAnalysis(tenantId, companyId, query);
+  }
+
+  async getPivotReport(
+    tenantId: string,
+    companyId: string,
+    query: {
+      rowBy?: PurchasePivotDimension;
+      colBy?: PurchasePivotDimension;
+      scope?: PurchaseReportScope;
+      dateField?: PurchaseReportDateField;
+      dateFrom?: string;
+      dateTo?: string;
+      vendorId?: string;
+      buyerId?: string;
+      productId?: string;
+      categoryId?: string;
+      search?: string;
+    },
+  ): Promise<PurchasePivotReportDto> {
+    if (query.colBy && query.colBy === (query.rowBy ?? 'confirmationDay')) {
+      throw new BadRequestException('colBy must differ from rowBy');
+    }
+    if (query.dateFrom && query.dateTo && query.dateFrom.slice(0, 10) > query.dateTo.slice(0, 10)) {
+      throw new BadRequestException('dateFrom must not be after dateTo');
+    }
+    return this.purchaseRepository.getPivotReport(tenantId, companyId, query);
+  }
+
+  async getReportLines(
+    tenantId: string,
+    companyId: string,
+    query: {
+      scope?: PurchaseReportScope;
+      dateField?: PurchaseReportDateField;
+      dateFrom?: string;
+      dateTo?: string;
+      vendorId?: string;
+      buyerId?: string;
+      productId?: string;
+      categoryId?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    },
+  ): Promise<PurchaseReportLinesResponseDto> {
+    if (query.dateFrom && query.dateTo && query.dateFrom.slice(0, 10) > query.dateTo.slice(0, 10)) {
+      throw new BadRequestException('dateFrom must not be after dateTo');
+    }
+    return this.purchaseRepository.getReportLines(tenantId, companyId, query);
   }
 
   /**
@@ -1002,10 +1080,15 @@ export class PurchaseService {
       return this.purchaseRepository.createVendorPrice(tenantId, companyId, {
         vendorId: payload.vendorId,
         productId: payload.productId,
+        vendorProductName: payload.vendorProductName?.trim() || null,
+        vendorProductCode: payload.vendorProductCode?.trim() || null,
+        agreementReference: payload.agreementReference?.trim() || null,
+        sequence: payload.sequence ?? 10,
         minQuantity,
         uomId: payload.uomId,
         currencyCode,
         unitPrice: new Prisma.Decimal(payload.unitPrice),
+        discountPercent: new Prisma.Decimal(payload.discountPercent ?? 0),
         leadTimeDays: payload.leadTimeDays ?? 1,
         validFrom,
         validTo,
@@ -1034,14 +1117,26 @@ export class PurchaseService {
     });
     if (!existing) throw new NotFoundException('Vendor price not found');
 
-    // The unit must exist, belong to the tenant and be of the unit category of the product (as when the price is created)
-    if (payload.uomId && payload.uomId !== existing.uomId) {
+    const finalVendorId = payload.vendorId ?? existing.vendorId;
+    const finalProductId = payload.productId ?? existing.productId;
+    const finalUomId = payload.uomId ?? existing.uomId;
+
+    if (payload.vendorId && payload.vendorId !== existing.vendorId) {
+      const vendor = await this.prisma.contact.findFirst({
+        where: { id: payload.vendorId, tenantId, companyId, isActive: true },
+        select: { id: true },
+      });
+      if (!vendor) throw new NotFoundException('Vendor not found');
+    }
+
+    if ((payload.productId && payload.productId !== existing.productId) || (payload.uomId && payload.uomId !== existing.uomId)) {
       const [uom, product] = await Promise.all([
-        this.prisma.uom.findFirst({ where: { id: payload.uomId, tenantId, isActive: true } }),
-        this.prisma.product.findFirst({ where: { id: existing.productId, tenantId, companyId }, include: { baseUom: { select: { categoryId: true } } } }),
+        this.prisma.uom.findFirst({ where: { id: finalUomId, tenantId, isActive: true } }),
+        this.prisma.product.findFirst({ where: { id: finalProductId, tenantId, companyId, isActive: true }, include: { baseUom: { select: { categoryId: true } } } }),
       ]);
+      if (!product) throw new NotFoundException('Product not found');
       if (!uom) throw new NotFoundException('Invalid unit of measure');
-      if (product && uom.categoryId !== product.baseUom.categoryId) {
+      if (uom.categoryId !== product.baseUom.categoryId) {
         throw new BadRequestException(`Unit "${uom.name}" is not compatible with the unit category of product "${product.name}"`);
       }
     }
@@ -1055,19 +1150,26 @@ export class PurchaseService {
     assertValidityRange(finalFrom, finalTo);
     const minQuantity = payload.minQuantity !== undefined ? new Prisma.Decimal(payload.minQuantity) : undefined;
     const updatedPrice = await this.prisma.$transaction(async (tx) => {
-      await this.lockVendorPrices(tx, companyId, existing.productId);
+      await this.lockVendorPrices(tx, companyId, finalProductId);
       await this.assertNoIdenticalPrice(
         tenantId,
         companyId,
-        { vendorId: existing.vendorId, productId: existing.productId, uomId: payload.uomId ?? existing.uomId, minQuantity: minQuantity ?? existing.minQuantity, currencyCode: currencyCode ?? existing.currencyCode, validFrom: finalFrom, validTo: finalTo },
+        { vendorId: finalVendorId, productId: finalProductId, uomId: finalUomId, minQuantity: minQuantity ?? existing.minQuantity, currencyCode: currencyCode ?? existing.currencyCode, validFrom: finalFrom, validTo: finalTo },
         id,
         tx,
       );
       return this.purchaseRepository.updateVendorPrice(tenantId, companyId, id, {
+        ...(payload.vendorId ? { vendorId: payload.vendorId } : {}),
+        ...(payload.productId ? { productId: payload.productId } : {}),
+        ...(payload.vendorProductName !== undefined ? { vendorProductName: payload.vendorProductName?.trim() || null } : {}),
+        ...(payload.vendorProductCode !== undefined ? { vendorProductCode: payload.vendorProductCode?.trim() || null } : {}),
+        ...(payload.agreementReference !== undefined ? { agreementReference: payload.agreementReference?.trim() || null } : {}),
+        sequence: payload.sequence,
         minQuantity,
         uomId: payload.uomId,
         currencyCode,
         unitPrice: payload.unitPrice !== undefined ? new Prisma.Decimal(payload.unitPrice) : undefined,
+        discountPercent: payload.discountPercent !== undefined ? new Prisma.Decimal(payload.discountPercent) : undefined,
         leadTimeDays: payload.leadTimeDays,
         validFrom,
         validTo,
@@ -1075,9 +1177,24 @@ export class PurchaseService {
       }, tx);
     });
     await this.trace(tenantId, companyId, userId, 'purchase.vendor_price.updated', 'VendorProductPrice', id, {
-      vendorId: existing.vendorId,
-      productId: existing.productId,
-      ...changesOf(existing as unknown as Record<string, unknown>, payload as unknown as Record<string, unknown>, ['unitPrice', 'minQuantity', 'uomId', 'currencyCode', 'leadTimeDays', 'validFrom', 'validTo', 'isActive']),
+      vendorId: finalVendorId,
+      productId: finalProductId,
+      ...changesOf(existing as unknown as Record<string, unknown>, payload as unknown as Record<string, unknown>, [
+        'vendorId',
+        'productId',
+        'vendorProductName',
+        'vendorProductCode',
+        'sequence',
+        'unitPrice',
+        'discountPercent',
+        'minQuantity',
+        'uomId',
+        'currencyCode',
+        'leadTimeDays',
+        'validFrom',
+        'validTo',
+        'isActive',
+      ]),
     });
     return updatedPrice;
   }

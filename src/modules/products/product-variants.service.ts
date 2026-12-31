@@ -397,10 +397,13 @@ export class ProductVariantsService {
       purchasePrice: t.purchasePrice.toFixed(2),
       purchasePolicy: t.purchasePolicy,
       salesInvoicePolicy: t.salesInvoicePolicy,
+      serviceTracking: (t.serviceTracking as 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT') || 'NOTHING',
       trackingMethod: t.trackingMethod,
       description: t.description ?? null,
       quotationDescription: t.quotationDescription ?? null,
       saleWarning: t.saleWarning ?? null,
+      descriptionPurchase: t.descriptionPurchase ?? null,
+      purchaseWarning: t.purchaseWarning ?? null,
       optionalProductIds: t.optionalProductIds ?? [],
       comboIds: t.comboIds ?? [],
       variantSelection: (t.variantSelection === 'GRID' ? 'GRID' : 'CONFIGURATOR') as 'CONFIGURATOR' | 'GRID',
@@ -501,10 +504,13 @@ export class ProductVariantsService {
     if (dto.purchasePrice !== undefined) data.purchasePrice = new Prisma.Decimal(dto.purchasePrice);
     if (dto.purchasePolicy !== undefined) data.purchasePolicy = dto.purchasePolicy;
     if (dto.salesInvoicePolicy !== undefined) data.salesInvoicePolicy = dto.salesInvoicePolicy;
+    if (dto.serviceTracking !== undefined) data.serviceTracking = dto.serviceTracking;
     if (dto.trackingMethod !== undefined) data.trackingMethod = dto.trackingMethod;
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.quotationDescription !== undefined) data.quotationDescription = dto.quotationDescription;
     if (dto.saleWarning !== undefined) data.saleWarning = dto.saleWarning;
+    if (dto.descriptionPurchase !== undefined) data.descriptionPurchase = dto.descriptionPurchase;
+    if (dto.purchaseWarning !== undefined) data.purchaseWarning = dto.purchaseWarning;
     if (dto.optionalProductIds !== undefined) data.optionalProductIds = dto.optionalProductIds;
     if (dto.comboIds !== undefined) data.comboIds = dto.comboIds;
     if (dto.variantSelection !== undefined) data.variantSelection = dto.variantSelection;
@@ -624,10 +630,13 @@ export class ProductVariantsService {
           purchasePrice: prod.purchasePrice,
           purchasePolicy: prod.purchasePolicy,
           salesInvoicePolicy: prod.salesInvoicePolicy,
+          serviceTracking: prod.serviceTracking,
           trackingMethod: prod.trackingMethod,
           description: prod.description,
           quotationDescription: prod.quotationDescription,
           saleWarning: prod.saleWarning,
+          descriptionPurchase: prod.descriptionPurchase,
+          purchaseWarning: prod.purchaseWarning,
           optionalProductIds: prod.optionalProductIds,
           comboIds: prod.comboIds,
           variantSelection: variantSelection === 'GRID' ? 'GRID' : 'CONFIGURATOR',
@@ -876,10 +885,13 @@ export class ProductVariantsService {
               purchasePrice: t.purchasePrice,
               purchasePolicy: t.purchasePolicy,
               salesInvoicePolicy: t.salesInvoicePolicy,
+              serviceTracking: t.serviceTracking,
               trackingMethod: t.trackingMethod,
               description: t.description,
               quotationDescription: t.quotationDescription,
               saleWarning: t.saleWarning,
+              descriptionPurchase: t.descriptionPurchase,
+              purchaseWarning: t.purchaseWarning,
               optionalProductIds: t.optionalProductIds,
               comboIds: t.comboIds,
               isFavorite: t.isFavorite,
@@ -1045,6 +1057,7 @@ export class ProductVariantsService {
               purchasePrice: t.purchasePrice,
               purchasePolicy: t.purchasePolicy,
               salesInvoicePolicy: t.salesInvoicePolicy,
+              serviceTracking: t.serviceTracking,
               trackingMethod: t.trackingMethod,
               templateId: t.id,
               variantKey: p.key,

@@ -11,6 +11,7 @@ import {
   Max,
   IsUUID,
   IsBoolean,
+  IsIn,
   IsObject,
   IsEmail,
   ArrayMinSize,
@@ -280,6 +281,28 @@ export class CreateVendorProductPriceDto {
   productId: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Vendor product name is too long (255 characters at most)' })
+  vendorProductName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100, { message: 'Vendor product code is too long (100 characters at most)' })
+  vendorProductCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Agreement reference is too long (120 characters at most)' })
+  agreementReference?: string | null;
+
+  @IsOptional()
+  @IsInt({ message: 'Priority sequence must be a whole number' })
+  @Min(0, { message: 'Sequence cannot be negative' })
+  @Max(9999)
+  @Type(() => Number)
+  sequence?: number = 10;
+
+  @IsOptional()
   @IsNumber({}, { message: 'Minimum quantity must be a number' })
   @Min(0.0001, { message: 'Quantity must be at least 0.0001' })
   @Max(MAX_QUANTITY, { message: 'Quantity is too large' })
@@ -303,6 +326,13 @@ export class CreateVendorProductPriceDto {
   unitPrice: number;
 
   @IsOptional()
+  @IsNumber({}, { message: 'Discount percentage must be a number' })
+  @Min(0, { message: 'Discount cannot be negative' })
+  @Max(100, { message: 'Discount cannot exceed 100%' })
+  @Type(() => Number)
+  discountPercent?: number = 0;
+
+  @IsOptional()
   @IsInt({ message: 'Lead time must be a whole number of days' })
   @Min(0, { message: 'Lead time must be at least 0 days' })
   @Max(MAX_LEAD_TIME_DAYS, { message: 'Lead time is too long' })
@@ -323,6 +353,36 @@ export class CreateVendorProductPriceDto {
 }
 
 export class UpdateVendorProductPriceDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsUUID('all', { message: 'Invalid vendor ID' })
+  vendorId?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsUUID('all', { message: 'Invalid product ID' })
+  productId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255, { message: 'Vendor product name is too long (255 characters at most)' })
+  vendorProductName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100, { message: 'Vendor product code is too long (100 characters at most)' })
+  vendorProductCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Agreement reference is too long (120 characters at most)' })
+  agreementReference?: string | null;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt({ message: 'Priority sequence must be a whole number' })
+  @Min(0, { message: 'Sequence cannot be negative' })
+  @Max(9999)
+  @Type(() => Number)
+  sequence?: number;
+
   @ValidateIf((_, value) => value !== undefined)
   @IsNumber({}, { message: 'Minimum quantity must be a number' })
   @Min(0.0001, { message: 'Quantity must be at least 0.0001' })
@@ -345,6 +405,13 @@ export class UpdateVendorProductPriceDto {
   @Max(MAX_PRICE, { message: 'The vendor price is too large' })
   @Type(() => Number)
   unitPrice?: number;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsNumber({}, { message: 'Discount percentage must be a number' })
+  @Min(0, { message: 'Discount cannot be negative' })
+  @Max(100, { message: 'Discount cannot exceed 100%' })
+  @Type(() => Number)
+  discountPercent?: number;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsInt({ message: 'Lead time must be a whole number of days' })
@@ -379,6 +446,41 @@ export class PurchaseSettingsDto {
   @IsOptional()
   @IsBoolean()
   lockConfirmedOrders?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  orderWarnings?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  purchaseAgreementsEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  compareAlternativesEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  receiptReminderEnabled?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  @Type(() => Number)
+  receiptReminderDaysBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  threeWayMatching?: boolean;
+
+  @IsOptional()
+  @IsIn(['ORDERED', 'RECEIVED'], { message: 'Billing policy must be ORDERED or RECEIVED' })
+  defaultBillingPolicy?: 'ORDERED' | 'RECEIVED';
+
+  @IsOptional()
+  @IsBoolean()
+  variantGridEntry?: boolean;
 }
 
 export class PurchaseBulkActionDto {
@@ -392,4 +494,92 @@ export class PurchaseBulkActionDto {
   @IsString()
   @MaxLength(255, { message: 'The reason is too long (255 characters at most)' })
   reason?: string;
+}
+
+export const PURCHASE_PIVOT_DIMENSIONS = [
+  'confirmationDay',
+  'confirmationMonth',
+  'confirmationQuarter',
+  'confirmationYear',
+  'orderDay',
+  'orderMonth',
+  'orderQuarter',
+  'orderYear',
+  'vendor',
+  'vendorCountry',
+  'buyer',
+  'product',
+  'productCategory',
+  'status',
+  'company',
+  'order',
+] as const;
+
+export const PURCHASE_REPORT_SCOPES = ['ORDERS', 'RFQ', 'TO_APPROVE', 'CANCELLED', 'ALL'] as const;
+export const PURCHASE_REPORT_DATE_FIELDS = ['confirmationDate', 'orderDate'] as const;
+
+export class PurchaseReportFilterQueryDto {
+  @IsOptional()
+  @IsIn(PURCHASE_REPORT_SCOPES, { message: `scope must be one of: ${PURCHASE_REPORT_SCOPES.join(', ')}` })
+  scope?: (typeof PURCHASE_REPORT_SCOPES)[number];
+
+  @IsOptional()
+  @IsIn(PURCHASE_REPORT_DATE_FIELDS, { message: `dateField must be one of: ${PURCHASE_REPORT_DATE_FIELDS.join(', ')}` })
+  dateField?: (typeof PURCHASE_REPORT_DATE_FIELDS)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  dateFrom?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  dateTo?: string;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid vendor ID' })
+  vendorId?: string;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid buyer ID' })
+  buyerId?: string;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid product ID' })
+  productId?: string;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid category ID' })
+  categoryId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}
+
+export class PurchasePivotQueryDto extends PurchaseReportFilterQueryDto {
+  @IsOptional()
+  @IsIn(PURCHASE_PIVOT_DIMENSIONS, { message: `rowBy must be one of: ${PURCHASE_PIVOT_DIMENSIONS.join(', ')}` })
+  rowBy?: (typeof PURCHASE_PIVOT_DIMENSIONS)[number];
+
+  @IsOptional()
+  @IsIn(PURCHASE_PIVOT_DIMENSIONS, { message: `colBy must be one of: ${PURCHASE_PIVOT_DIMENSIONS.join(', ')}` })
+  colBy?: (typeof PURCHASE_PIVOT_DIMENSIONS)[number];
+}
+
+export class PurchaseReportLinesQueryDto extends PurchaseReportFilterQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
 }

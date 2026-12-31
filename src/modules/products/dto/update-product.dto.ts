@@ -69,6 +69,10 @@ export class UpdateProductDto {
   salesInvoicePolicy?: SalesInvoicePolicy;
 
   @IsOptional()
+  @IsIn(['NOTHING', 'TASK', 'TASK_IN_PROJECT', 'PROJECT'], { message: 'Invalid Create on Order tracking mode' })
+  serviceTracking?: 'NOTHING' | 'TASK' | 'TASK_IN_PROJECT' | 'PROJECT';
+
+  @IsOptional()
   @IsBoolean()
   landedCostOk?: boolean;
 
@@ -205,6 +209,16 @@ export class UpdateProductDto {
   @IsString()
   @MaxLength(DESCRIPTION_MAX)
   saleWarning?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  descriptionPurchase?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  purchaseWarning?: string | null;
 
   @IsOptional()
   @IsArray()
