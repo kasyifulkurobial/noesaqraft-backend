@@ -18,6 +18,7 @@ export interface CrmStageDto {
   isDefault: boolean;
   isWonStage?: boolean;
   isFolded?: boolean;
+  rottingThresholdDays?: number;
   requirements?: string | null;
   opportunityCount?: number;
   totalExpectedRevenue?: string;
@@ -79,9 +80,12 @@ export interface CrmRecordListItemDto {
   recurringPlanName?: string | null;
   currencyCode: string;
   probability: number;
+  automatedProbability?: number;
+  isAutomatedProbability?: boolean;
   expectedClosingDate: string | null;
   priority: CrmPriority;
   priorityStars?: number;
+  colorHex?: string | null;
   status: CrmRecordStatus;
   lostReason: string | null;
   lostReasonId?: string | null;
@@ -106,8 +110,24 @@ export interface CrmRecordListItemDto {
   assignedAt?: string | null;
   enrichedAt?: string | null;
   pendingActivitiesCount?: number;
+  daysInStage?: number;
+  isRotting?: boolean;
+  nextActivity?: CrmNextActivityDto | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CrmNextActivityDto {
+  id: string;
+  source: 'RECORD' | 'CRM';
+  typeId?: string | null;
+  typeName: string;
+  typeIcon: string;
+  summary: string;
+  dueDate: string;
+  urgency: 'OVERDUE' | 'TODAY' | 'PLANNED';
+  assignedToId?: string | null;
+  assignedToName?: string | null;
 }
 
 export interface CreateCrmRecordDto {
@@ -142,6 +162,8 @@ export interface CreateCrmRecordDto {
   expectedClosingDate?: string | null;
   priority?: CrmPriority;
   priorityStars?: number;
+  colorHex?: string | null;
+  syncContact?: boolean;
   tagIds?: string[];
   utmCampaignId?: string | null;
   utmMediumId?: string | null;
@@ -242,6 +264,25 @@ export interface LeadConversionRequestDto {
   expectedRevenue?: number | string;
   probability?: number;
   expectedClosingDate?: string;
+}
+
+export interface MergeCrmOpportunitiesDto {
+  opportunityIds: string[];
+  ownerId?: string | null;
+  teamId?: string | null;
+}
+
+export interface CrmProbabilityPredictionFactorDto {
+  field: string;
+  label: string;
+  impact: 'positive' | 'negative' | 'neutral';
+  winRate: number;
+}
+
+export interface CrmProbabilityPredictionDto {
+  automatedProbability: number;
+  sampleSize: number;
+  factors: CrmProbabilityPredictionFactorDto[];
 }
 
 export interface AutoAssignLeadsResultDto {

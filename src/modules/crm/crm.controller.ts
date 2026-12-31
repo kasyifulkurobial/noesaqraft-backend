@@ -29,6 +29,8 @@ import {
   CreateStageDto,
   UpdateStageDto,
   CheckDuplicatesDto,
+  MergeOpportunitiesDto,
+  PredictProbabilityDto,
 } from './dto/crm.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
@@ -109,10 +111,10 @@ export class CrmController {
     @Query() query: QueryCrmRecordDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    if (query.myOnly) {
+    if (query.myOnly && !query.hasActivity) {
       query.ownerId = user.userId;
     }
-    return this.crmService.findLeads(user.tenantId, companyId, query);
+    return this.crmService.findLeads(user.tenantId, companyId, query, user.userId);
   }
 
   @Post('leads')
@@ -205,10 +207,30 @@ export class CrmController {
     @Query() query: QueryCrmRecordDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    if (query.myOnly) {
+    if (query.myOnly && !query.hasActivity) {
       query.ownerId = user.userId;
     }
-    return this.crmService.findOpportunities(user.tenantId, companyId, query);
+    return this.crmService.findOpportunities(user.tenantId, companyId, query, user.userId);
+  }
+
+  @Post('opportunities/merge')
+  @RequirePermissions('crm.update')
+  async mergeOpportunities(
+    @CurrentUser() user: TenantContext,
+    @Body() dto: MergeOpportunitiesDto,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.crmService.mergeOpportunities(user.tenantId, companyId, user.userId, dto);
+  }
+
+  @Post('opportunities/predict-probability')
+  @RequirePermissions('crm.read')
+  async predictProbability(
+    @CurrentUser() user: TenantContext,
+    @Body() dto: PredictProbabilityDto,
+  ) {
+    const companyId = this.getActiveCompanyId(user);
+    return this.crmService.predictOpportunityProbability(user.tenantId, companyId, dto);
   }
 
   @Post('opportunities')
@@ -308,15 +330,13 @@ export class CrmController {
   @RequirePermissions('crm.read')
   async getPipeline(
     @CurrentUser() user: TenantContext,
-    @Query('teamId') teamId?: string,
-    @Query('myOnly') myOnly?: string,
+    @Query() query: QueryCrmRecordDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
-    const isMyOnly = myOnly === 'true' || myOnly === '1';
-    return this.crmService.getPipeline(user.tenantId, companyId, {
-      teamId: teamId || undefined,
-      ownerId: isMyOnly ? user.userId : undefined,
-    });
+    if (query.myOnly && !query.hasActivity) {
+      query.ownerId = user.userId;
+    }
+    return this.crmService.getPipeline(user.tenantId, companyId, query, user.userId);
   }
 
   @Get('activities')

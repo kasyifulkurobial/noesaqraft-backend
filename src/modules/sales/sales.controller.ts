@@ -86,6 +86,9 @@ export class SalesController {
     @Query() query: QuerySalesOrderDto,
   ) {
     const companyId = this.getActiveCompanyId(user);
+    if (query.myOnly) {
+      query.salespersonId = user.userId;
+    }
     return this.salesService.findQuotations(user.tenantId, companyId, query);
   }
 

@@ -99,6 +99,14 @@ export const crmManifest: ModuleManifest = {
           permissions: ['sales.read'],
         },
         {
+          id: 'crm-teams',
+          label: 'Teams',
+          icon: 'mdi-account-group-outline',
+          path: '/crm/teams',
+          order: 35,
+          permissions: ['crm.read'],
+        },
+        {
           id: 'crm-customers',
           label: 'Customers',
           icon: 'mdi-account-box-multiple-outline',

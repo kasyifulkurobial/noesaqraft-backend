@@ -257,3 +257,103 @@ test('Lead enrichment extracts corporate domain, skips consumer webmail, and fil
   assert.equal(matched.patch.phone, '+62 21 555 0199');
   assert.equal(matched.patch.country, 'Indonesia');
 });
+
+test('Opportunity merge planner selects primary ACTIVE/highest-revenue record, excludes LOST sums, and coalesces fields & tags', async () => {
+  const { planOpportunityMerge } = await import('../dist/modules/crm/crm-domain-engine.js');
+
+  const plan = planOpportunityMerge(
+    [
+      {
+        id: 'opp-lost',
+        title: 'Old Dropped Deal',
+        status: 'LOST',
+        createdAt: '2026-10-01T00:00:00Z',
+        expectedRevenue: 99999999,
+        recurringRevenue: 5000000,
+        ownerId: 'u-old',
+        contactName: 'Fallback Contact',
+        phone: '+62 811 222 333',
+        description: 'Lost due to budget',
+        tags: [{ tagId: 'tag-a' }, { tagId: 'tag-b' }],
+      },
+      {
+        id: 'opp-small',
+        title: 'Initial License',
+        status: 'ACTIVE',
+        createdAt: '2026-11-01T00:00:00Z',
+        expectedRevenue: 25000000,
+        recurringRevenue: 1500000,
+        ownerId: 'u-1',
+        email: 'buyer@solar.co.id',
+        description: 'First request',
+        tags: [{ tagId: 'tag-b' }, { tagId: 'tag-c' }],
+      },
+      {
+        id: 'opp-big',
+        title: 'Enterprise Suite',
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00Z',
+        expectedRevenue: 80000000,
+        recurringRevenue: 4000000,
+        ownerId: 'u-2',
+        teamId: 'team-1',
+        companyName: 'PT Solar Nusantara',
+        description: 'Expanded scope',
+        tags: [{ tagId: 'tag-a' }],
+      },
+    ],
+    { ownerId: 'u-lead' },
+  );
+
+  assert.equal(plan.primary.id, 'opp-big');
+  assert.deepEqual(plan.secondaryIds, ['opp-small', 'opp-lost']);
+  // Sums only non-LOST deals: 80M + 25M = 105M; 4M + 1.5M = 5.5M
+  assert.equal(plan.expectedRevenueTotal, 105000000);
+  assert.equal(plan.recurringRevenueTotal, 5500000);
+  assert.deepEqual(plan.mergedTagIds.sort(), ['tag-a', 'tag-b', 'tag-c']);
+  assert.equal(plan.patch.companyName, 'PT Solar Nusantara');
+  assert.equal(plan.patch.email, 'buyer@solar.co.id');
+  assert.equal(plan.patch.phone, '+62 811 222 333');
+  assert.equal(plan.patch.ownerId, 'u-lead');
+  assert.equal(plan.patch.teamId, 'team-1');
+  assert.match(plan.patch.description ?? '', /\[Enterprise Suite\][\s\S]*\[Initial License\][\s\S]*\[Old Dropped Deal\]/);
+});
+
+test('Predictive Lead Scoring computes Naive Bayes win probabilities & stage rotting thresholds', async () => {
+  const { computePredictiveProbability, isRecordStageRotting } = await import('../dist/modules/crm/crm-domain-engine.js');
+
+  // Historical deals: stage s-prop + team-a strongly WON; s-new + no email mostly LOST
+  const history = [
+    { status: 'WON', stageId: 's-prop', teamId: 'team-a', source: 'Website', email: 'a@corp.co.id', phone: '+62811' },
+    { status: 'WON', stageId: 's-prop', teamId: 'team-a', source: 'Website', email: 'b@corp.co.id', phone: '+62812' },
+    { status: 'WON', stageId: 's-prop', teamId: 'team-a', source: 'Referral', email: 'c@corp.co.id', phone: '+62813' },
+    { status: 'LOST', stageId: 's-new', teamId: 'team-b', source: 'Cold Call', email: null, phone: null },
+    { status: 'LOST', stageId: 's-new', teamId: 'team-b', source: 'Cold Call', email: null, phone: null },
+    { status: 'LOST', stageId: 's-new', teamId: 'team-b', source: 'Cold Call', email: 'd@x.com', phone: null },
+  ];
+
+  const hotDeal = computePredictiveProbability(
+    { stageId: 's-prop', teamId: 'team-a', source: 'Website', email: 'ceo@ptmaju.co.id', phone: '+6281999' },
+    history,
+    { name: 'Proposition', sequence: 3, maxSequence: 4, isWonStage: false },
+  );
+  const coldDeal = computePredictiveProbability(
+    { stageId: 's-new', teamId: 'team-b', source: 'Cold Call', email: null, phone: null },
+    history,
+    { name: 'New', sequence: 1, maxSequence: 4, isWonStage: false },
+  );
+  assert.ok(hotDeal.automatedProbability > 80, `expected > 80, got ${hotDeal.automatedProbability}`);
+  assert.ok(coldDeal.automatedProbability < 20, `expected < 20, got ${coldDeal.automatedProbability}`);
+  assert.equal(hotDeal.sampleSize, 6);
+  assert.ok(hotDeal.factors.length > 0);
+
+  // Small sample fallback & Won stage override
+  const wonOverride = computePredictiveProbability({}, history, { isWonStage: true, name: 'Won' });
+  assert.equal(wonOverride.automatedProbability, 100);
+
+  // Rotting calculation
+  assert.equal(isRecordStageRotting({ status: 'ACTIVE', daysInStage: 14, rottingThresholdDays: 10 }), true);
+  assert.equal(isRecordStageRotting({ status: 'ACTIVE', daysInStage: 9, rottingThresholdDays: 10 }), false);
+  assert.equal(isRecordStageRotting({ status: 'WON', daysInStage: 30, rottingThresholdDays: 10 }), false);
+  assert.equal(isRecordStageRotting({ status: 'ACTIVE', daysInStage: 30, rottingThresholdDays: 0 }), false);
+});

@@ -55,6 +55,14 @@ interface TeamTelemetry {
   dayLoads: Map<string, number>;
   unassignedByTeam: Map<string, number>;
   matchingByTeam: Map<string, number>;
+  leadsCountByTeam: Map<string, number>;
+  oppCountByTeam: Map<string, number>;
+  oppRevenueByTeam: Map<string, number>;
+  overdueOppByTeam: Map<string, number>;
+  quoteCountByTeam: Map<string, number>;
+  quoteTotalByTeam: Map<string, number>;
+  orderCountByTeam: Map<string, number>;
+  invoicedByTeam: Map<string, number>;
   autoEnabled: boolean;
 }
 
@@ -95,6 +103,7 @@ function toDto(t: TeamWithRelations, telemetry?: TeamTelemetry): SalesTeamDto {
     leaderEmail: t.leader?.email ?? null,
     invoicingTarget: t.invoicingTarget.toFixed(2),
     currencyCode: t.currencyCode,
+    colorHex: t.colorHex ?? null,
     sequence: t.sequence,
     isActive: t.isActive,
     useOpportunities: t.useOpportunities ?? true,
@@ -109,6 +118,14 @@ function toDto(t: TeamWithRelations, telemetry?: TeamTelemetry): SalesTeamDto {
     leadsAssignedMonthCount: totalAssignedMonth,
     unassignedLeadCount: telemetry?.unassignedByTeam.get(t.id) ?? 0,
     matchingDomainCount: telemetry?.matchingByTeam.get(t.id) ?? 0,
+    leadsCount: telemetry?.leadsCountByTeam.get(t.id) ?? 0,
+    openOpportunitiesCount: telemetry?.oppCountByTeam.get(t.id) ?? 0,
+    openOpportunitiesRevenue: (telemetry?.oppRevenueByTeam.get(t.id) ?? 0).toFixed(2),
+    overdueOpportunitiesCount: telemetry?.overdueOppByTeam.get(t.id) ?? 0,
+    quotationsCount: telemetry?.quoteCountByTeam.get(t.id) ?? 0,
+    quotationsTotal: (telemetry?.quoteTotalByTeam.get(t.id) ?? 0).toFixed(2),
+    ordersCount: telemetry?.orderCountByTeam.get(t.id) ?? 0,
+    invoicedThisMonth: (telemetry?.invoicedByTeam.get(t.id) ?? 0).toFixed(2),
     memberCount: members.length,
     members,
     createdAt: t.createdAt.toISOString(),
@@ -192,8 +209,10 @@ export class SalesTeamsService {
 
     const memberUserIds = Array.from(new Set(teams.flatMap((t) => t.members.map((m) => m.userId))));
     const teamIds = teams.map((t) => t.id);
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
-    const [assignedRecords, unassignedPool] = await Promise.all([
+    const [assignedRecords, unassignedPool, activeOppsGrouped, overdueOppsGrouped, activeLeadsGrouped, salesOrdersGrouped, monthInvoices] = await Promise.all([
       memberUserIds.length > 0
         ? this.prisma.crmRecord.findMany({
             where: {
@@ -231,6 +250,60 @@ export class SalesTeamsService {
           tags: { select: { tagId: true } },
         },
       }),
+      teamIds.length > 0
+        ? this.prisma.crmRecord.groupBy({
+            by: ['teamId'],
+            where: { tenantId, companyId, teamId: { in: teamIds }, recordType: 'OPPORTUNITY', status: 'ACTIVE' },
+            _count: { _all: true },
+            _sum: { expectedRevenue: true },
+          })
+        : Promise.resolve([]),
+      teamIds.length > 0
+        ? this.prisma.crmRecord.groupBy({
+            by: ['teamId'],
+            where: {
+              tenantId,
+              companyId,
+              teamId: { in: teamIds },
+              recordType: 'OPPORTUNITY',
+              status: 'ACTIVE',
+              expectedClosingDate: { lt: sinceDay },
+            },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+      teamIds.length > 0
+        ? this.prisma.crmRecord.groupBy({
+            by: ['teamId'],
+            where: { tenantId, companyId, teamId: { in: teamIds }, recordType: 'LEAD', status: 'ACTIVE' },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+      teamIds.length > 0
+        ? this.prisma.salesOrder.groupBy({
+            by: ['teamId', 'status'],
+            where: { tenantId, companyId, teamId: { in: teamIds }, status: { in: ['DRAFT', 'SENT', 'CONFIRMED'] } },
+            _count: { _all: true },
+            _sum: { totalAmount: true },
+          })
+        : Promise.resolve([]),
+      teamIds.length > 0
+        ? this.prisma.invoice.findMany({
+            where: {
+              tenantId,
+              companyId,
+              documentType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_CREDIT_NOTE'] },
+              status: 'POSTED',
+              invoiceDate: { gte: monthStart, lte: now },
+              salesOrder: { teamId: { in: teamIds } },
+            },
+            select: {
+              documentType: true,
+              subtotal: true,
+              salesOrder: { select: { teamId: true } },
+            },
+          })
+        : Promise.resolve([]),
     ]);
 
     const monthLoads = new Map<string, number>();
@@ -248,6 +321,14 @@ export class SalesTeamsService {
 
     const unassignedByTeam = new Map<string, number>();
     const matchingByTeam = new Map<string, number>();
+    const leadsCountByTeam = new Map<string, number>();
+    const oppCountByTeam = new Map<string, number>();
+    const oppRevenueByTeam = new Map<string, number>();
+    const overdueOppByTeam = new Map<string, number>();
+    const quoteCountByTeam = new Map<string, number>();
+    const quoteTotalByTeam = new Map<string, number>();
+    const orderCountByTeam = new Map<string, number>();
+    const invoicedByTeam = new Map<string, number>();
     for (const tid of teamIds) {
       unassignedByTeam.set(tid, 0);
       matchingByTeam.set(tid, 0);
@@ -263,8 +344,49 @@ export class SalesTeamsService {
         }
       }
     }
+    for (const g of activeLeadsGrouped) {
+      if (g.teamId) leadsCountByTeam.set(g.teamId, g._count._all);
+    }
+    for (const g of activeOppsGrouped) {
+      if (g.teamId) {
+        oppCountByTeam.set(g.teamId, g._count._all);
+        oppRevenueByTeam.set(g.teamId, Number(g._sum.expectedRevenue ?? 0));
+      }
+    }
+    for (const g of overdueOppsGrouped) {
+      if (g.teamId) overdueOppByTeam.set(g.teamId, g._count._all);
+    }
+    for (const g of salesOrdersGrouped) {
+      if (!g.teamId) continue;
+      if (g.status === 'CONFIRMED') {
+        orderCountByTeam.set(g.teamId, (orderCountByTeam.get(g.teamId) ?? 0) + g._count._all);
+      } else {
+        quoteCountByTeam.set(g.teamId, (quoteCountByTeam.get(g.teamId) ?? 0) + g._count._all);
+        quoteTotalByTeam.set(g.teamId, (quoteTotalByTeam.get(g.teamId) ?? 0) + Number(g._sum.totalAmount ?? 0));
+      }
+    }
+    for (const inv of monthInvoices) {
+      const tid = inv.salesOrder?.teamId;
+      if (!tid) continue;
+      const sign = inv.documentType === 'CUSTOMER_CREDIT_NOTE' ? -1 : 1;
+      invoicedByTeam.set(tid, (invoicedByTeam.get(tid) ?? 0) + sign * Number(inv.subtotal ?? 0));
+    }
 
-    return { monthLoads, dayLoads, unassignedByTeam, matchingByTeam, autoEnabled };
+    return {
+      monthLoads,
+      dayLoads,
+      unassignedByTeam,
+      matchingByTeam,
+      leadsCountByTeam,
+      oppCountByTeam,
+      oppRevenueByTeam,
+      overdueOppByTeam,
+      quoteCountByTeam,
+      quoteTotalByTeam,
+      orderCountByTeam,
+      invoicedByTeam,
+      autoEnabled,
+    };
   }
 
   async previewDomain(actor: CommercialActor, dto: PreviewSalesTeamDomainDto): Promise<SalesTeamDomainPreviewDto> {
@@ -453,6 +575,7 @@ export class SalesTeamsService {
           name,
           leaderId: dto.leaderId || null,
           invoicingTarget: new Prisma.Decimal(dto.invoicingTarget || 0),
+          colorHex: dto.colorHex ?? null,
           sequence: dto.sequence ?? 10,
           isActive: dto.isActive ?? true,
           useOpportunities: dto.useOpportunities ?? true,
@@ -581,6 +704,7 @@ export class SalesTeamsService {
           ...(dto.name ? { name: dto.name.trim() } : {}),
           ...(dto.leaderId !== undefined ? { leaderId: dto.leaderId || null } : {}),
           ...(dto.invoicingTarget !== undefined ? { invoicingTarget: new Prisma.Decimal(dto.invoicingTarget) } : {}),
+          ...(dto.colorHex !== undefined ? { colorHex: dto.colorHex || null } : {}),
           ...(dto.sequence !== undefined ? { sequence: dto.sequence } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
           ...(dto.useOpportunities !== undefined ? { useOpportunities: dto.useOpportunities } : {}),

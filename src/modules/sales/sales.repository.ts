@@ -230,6 +230,7 @@ export class SalesRepository {
         take: limit,
         orderBy: resolveOrderBy<Prisma.SalesOrderOrderByWithRelationInput>(sortBy, sortOrder, SALES_SORT, 'createdAt'),
         include: {
+          company: { select: { name: true } },
           opportunity: { select: { title: true } },
           salesperson: { select: { fullName: true } },
           team: { select: { name: true } },
@@ -245,9 +246,39 @@ export class SalesRepository {
       }),
     ]);
 
+    const orderIds = rows.map((r: any) => r.id);
+    const orderActs = orderIds.length
+      ? await this.prisma.recordActivity.findMany({
+          where: {
+            tenantId,
+            companyId,
+            documentType: 'SALES_ORDER',
+            status: 'PLANNED',
+            documentId: { in: orderIds },
+          },
+          orderBy: { dueDate: 'asc' },
+          include: { activityType: { select: { name: true, icon: true } } },
+        })
+      : [];
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const actByOrder = new Map<string, SalesOrderListItemDto['nextActivity']>();
+    for (const a of orderActs) {
+      if (actByOrder.has(a.documentId)) continue;
+      const dueStr = a.dueDate.toISOString().slice(0, 10);
+      actByOrder.set(a.documentId, {
+        id: a.id,
+        typeName: a.activityType?.name || 'Activity',
+        typeIcon: a.activityType?.icon || 'mdi-clock-outline',
+        summary: a.summary,
+        dueDate: dueStr,
+        urgency: dueStr < todayStr ? 'OVERDUE' : dueStr === todayStr ? 'TODAY' : 'PLANNED',
+      });
+    }
+
     const data: SalesOrderListItemDto[] = rows.map((r: any) => ({
       id: r.id,
       companyId: r.companyId,
+      companyName: r.company?.name || null,
       documentNumber: r.documentNumber,
       customerId: r.customerId,
       customerName: r.customerNameSnapshot,
@@ -257,6 +288,7 @@ export class SalesRepository {
       salespersonName: r.salesperson?.fullName || null,
       teamId: r.teamId,
       teamName: r.team?.name || null,
+      nextActivity: actByOrder.get(r.id) ?? null,
       customerReference: r.customerReference || null,
       paymentTermId: r.paymentTermId,
       paymentTermName: r.paymentTerm?.name || null,

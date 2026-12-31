@@ -592,3 +592,231 @@ export function deriveLeadEnrichmentFromDomain(
 
   return { domain, isFreeEmail, patch };
 }
+
+export interface MergeCandidateRecord {
+  id: string;
+  title: string;
+  status: string;
+  createdAt: Date | string;
+  expectedRevenue?: number | string | { toString(): string } | null;
+  recurringRevenue?: number | string | { toString(): string } | null;
+  ownerId?: string | null;
+  teamId?: string | null;
+  contactId?: string | null;
+  contactName?: string | null;
+  companyName?: string | null;
+  contactTitle?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+  city?: string | null;
+  country?: string | null;
+  description?: string | null;
+  tags?: Array<{ tagId: string }> | null;
+}
+
+/**
+ * Pure planner for merging CRM opportunities (Odoo crm.merge.opportunity):
+ * picks the primary active / highest-revenue / oldest record, sums non-lost revenues,
+ * coalesces contact info, appends annotated notes, and deduplicates tags.
+ */
+export function planOpportunityMerge<T extends MergeCandidateRecord>(
+  records: T[],
+  overrides: { ownerId?: string | null; teamId?: string | null } = {},
+) {
+  const sorted = [...records].sort((a, b) => {
+    const activeDiff = (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1);
+    if (activeDiff !== 0) return activeDiff;
+    const revDiff = Number(b.expectedRevenue ?? 0) - Number(a.expectedRevenue ?? 0);
+    if (revDiff !== 0) return revDiff;
+    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+  });
+
+  const primary = sorted[0]!;
+  const secondaryIds = sorted.slice(1).map((r) => r.id);
+  const pick = <K extends keyof MergeCandidateRecord>(key: K): NonNullable<MergeCandidateRecord[K]> | null => {
+    for (const r of sorted) {
+      const val = r[key];
+      if (val !== null && val !== undefined && val !== '') return val as NonNullable<MergeCandidateRecord[K]>;
+    }
+    return null;
+  };
+
+  let expectedRevenueTotal = 0;
+  let recurringRevenueTotal = 0;
+  for (const r of sorted) {
+    if (r.status !== 'LOST') {
+      expectedRevenueTotal += Number(r.expectedRevenue ?? 0) || 0;
+      recurringRevenueTotal += Number(r.recurringRevenue ?? 0) || 0;
+    }
+  }
+
+  const description = sorted
+    .map((r) => (r.description ? `[${r.title}]\n${r.description}` : null))
+    .filter(Boolean)
+    .join('\n\n') || null;
+
+  const mergedTagIds = Array.from(
+    new Set(sorted.flatMap((r) => (r.tags ?? []).map((t) => t.tagId))),
+  );
+
+  return {
+    primary,
+    secondaryIds,
+    mergedTagIds,
+    expectedRevenueTotal,
+    recurringRevenueTotal,
+    patch: {
+      contactId: pick('contactId'),
+      contactName: pick('contactName'),
+      companyName: pick('companyName'),
+      contactTitle: pick('contactTitle'),
+      email: pick('email'),
+      phone: pick('phone'),
+      website: pick('website'),
+      city: pick('city'),
+      country: pick('country'),
+      description,
+      ownerId: overrides.ownerId !== undefined ? overrides.ownerId || null : primary.ownerId ?? null,
+      teamId: overrides.teamId !== undefined ? overrides.teamId || null : primary.teamId ?? null,
+    },
+  };
+}
+
+export interface PredictiveScoringInput {
+  stageId?: string | null;
+  teamId?: string | null;
+  source?: string | null;
+  email?: string | null;
+  phone?: string | null;
+}
+
+export interface PredictiveHistoryRow {
+  status: string; // 'WON' | 'LOST'
+  stageId?: string | null;
+  teamId?: string | null;
+  source?: string | null;
+  email?: string | null;
+  phone?: string | null;
+}
+
+export interface PredictiveProbabilityFactor {
+  field: string;
+  label: string;
+  impact: 'positive' | 'negative' | 'neutral';
+  winRate: number;
+}
+
+/**
+ * Odoo 19 Predictive Lead Scoring (Naive Bayes with Laplace smoothing) over historical WON/LOST deals.
+ * Falls back gracefully to stage-progression + contact-completeness prior when < 3 closed records exist.
+ */
+export function computePredictiveProbability(
+  input: PredictiveScoringInput,
+  historyRows: PredictiveHistoryRow[],
+  stageInfo?: { sequence?: number; maxSequence?: number; isWonStage?: boolean; name?: string | null } | null,
+): { automatedProbability: number; sampleSize: number; factors: PredictiveProbabilityFactor[] } {
+  if (stageInfo?.isWonStage) {
+    return {
+      automatedProbability: 100,
+      sampleSize: historyRows.length,
+      factors: [{ field: 'stage', label: `${stageInfo.name || 'Won stage'} (Won)`, impact: 'positive', winRate: 100 }],
+    };
+  }
+
+  const closed = historyRows.filter((h) => h.status === 'WON' || h.status === 'LOST');
+  const factors: PredictiveProbabilityFactor[] = [];
+
+  if (closed.length < 3) {
+    const seq = Math.max(1, stageInfo?.sequence ?? 1);
+    const maxSeq = Math.max(seq, stageInfo?.maxSequence ?? 4);
+    const stageBase = Math.round(Math.min(85, Math.max(10, (seq / maxSeq) * 75)));
+    let adj = stageBase;
+    if (input.email?.includes('@')) {
+      adj += 5;
+      factors.push({ field: 'email', label: 'Valid work email provided', impact: 'positive', winRate: adj });
+    }
+    if (input.phone?.trim()) {
+      adj += 4;
+      factors.push({ field: 'phone', label: 'Phone number provided', impact: 'positive', winRate: adj });
+    }
+    if (input.teamId) adj += 3;
+    const clamped = Math.min(99.99, Math.max(0.01, Number(adj.toFixed(2))));
+    factors.unshift({
+      field: 'stage',
+      label: `Stage baseline${stageInfo?.name ? `: ${stageInfo.name}` : ''}`,
+      impact: clamped >= 40 ? 'positive' : 'neutral',
+      winRate: clamped,
+    });
+    return { automatedProbability: clamped, sampleSize: closed.length, factors };
+  }
+
+  const wonTotal = closed.filter((r) => r.status === 'WON').length;
+  const lostTotal = closed.length - wonTotal;
+  const alpha = 0.5;
+  let scoreWon = (wonTotal + alpha) / (closed.length + 2 * alpha);
+  let scoreLost = (lostTotal + alpha) / (closed.length + 2 * alpha);
+
+  const features: Array<{
+    field: string;
+    label: string;
+    val: string;
+    extract: (r: { stageId?: string | null; teamId?: string | null; source?: string | null; email?: string | null; phone?: string | null }) => string;
+  }> = [
+    {
+      field: 'stageId',
+      label: stageInfo?.name ? `Stage: ${stageInfo.name}` : 'Stage',
+      val: input.stageId || '',
+      extract: (r) => r.stageId || '',
+    },
+    { field: 'teamId', label: 'Sales Team history', val: input.teamId || '', extract: (r) => r.teamId || '' },
+    { field: 'source', label: input.source ? `Source: ${input.source}` : 'Source', val: (input.source || '').toLowerCase(), extract: (r) => (r.source || '').toLowerCase() },
+    { field: 'hasEmail', label: input.email?.includes('@') ? 'Email provided' : 'No email', val: input.email?.includes('@') ? 'Y' : 'N', extract: (r) => (r.email?.includes('@') ? 'Y' : 'N') },
+    { field: 'hasPhone', label: input.phone?.trim() ? 'Phone provided' : 'No phone', val: input.phone?.trim() ? 'Y' : 'N', extract: (r) => (r.phone?.trim() ? 'Y' : 'N') },
+  ];
+
+  for (const feat of features) {
+    if (!feat.val) continue;
+    let wonMatch = 0;
+    let lostMatch = 0;
+    for (const row of closed) {
+      if (feat.extract(row) === feat.val) {
+        if (row.status === 'WON') wonMatch += 1;
+        else lostMatch += 1;
+      }
+    }
+    const pWon = (wonMatch + alpha) / (wonTotal + 2 * alpha);
+    const pLost = (lostMatch + alpha) / (lostTotal + 2 * alpha);
+    scoreWon *= pWon;
+    scoreLost *= pLost;
+
+    const featureWinRate = Math.round((pWon / (pWon + pLost)) * 100);
+    factors.push({
+      field: feat.field,
+      label: feat.label,
+      impact: featureWinRate >= 55 ? 'positive' : featureWinRate <= 42 ? 'negative' : 'neutral',
+      winRate: featureWinRate,
+    });
+  }
+
+  const rawProb = (scoreWon / (scoreWon + scoreLost)) * 100;
+  const automatedProbability = Number(Math.min(99.99, Math.max(0.01, rawProb)).toFixed(2));
+  return {
+    automatedProbability,
+    sampleSize: closed.length,
+    factors: factors.slice(0, 4),
+  };
+}
+
+/**
+ * Computes stage rotting flag per Odoo crm.stage.rotting_threshold_days.
+ */
+export function isRecordStageRotting(params: {
+  status: string;
+  daysInStage?: number;
+  rottingThresholdDays?: number | null;
+}): boolean {
+  const threshold = params.rottingThresholdDays ?? 0;
+  if (params.status !== 'ACTIVE' || threshold <= 0) return false;
+  return (params.daysInStage ?? 0) >= threshold;
+}

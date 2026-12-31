@@ -1,7 +1,13 @@
 import { resolveOrderBy } from '../../common/sorting';
 import { CRM_SORT } from './crm-sort';
 import { assertOwned } from '../../core/commercial/ownership';
-import { deriveLeadEnrichmentFromDomain, planLeadAssignments } from './crm-domain-engine';
+import {
+  computePredictiveProbability,
+  deriveLeadEnrichmentFromDomain,
+  isRecordStageRotting,
+  planLeadAssignments,
+  planOpportunityMerge,
+} from './crm-domain-engine';
 import {
   Injectable,
   NotFoundException,
@@ -23,23 +29,27 @@ import {
   ChangeOpportunityStageDto,
   OpportunityLostDto,
   QueryCrmRecordDto,
+  MergeOpportunitiesDto,
   QueryCrmCustomersDto,
   CreateActivityDto,
   UpdateActivityDto,
   QueryActivityDto,
   CreateStageDto,
   UpdateStageDto,
+  PredictProbabilityDto,
 } from './dto/crm.dto';
 import {
   CrmRecordListItemDto,
   CrmRecordDetailDto,
   CrmEnrichResultDto,
+  CrmNextActivityDto,
   PaginatedCrmRecordsResponse,
   PaginatedCrmActivitiesResponse,
   CrmActivityDto,
   CrmStageDto,
   AutoAssignLeadsResultDto,
   CrmForecastReportDto,
+  CrmProbabilityPredictionDto,
 } from '@nusa-erp/core-manifest';
 
 function normalizePriority(
@@ -114,12 +124,13 @@ export class CrmService {
     }
   }
 
-  /** Builds composite Prisma AND clauses for date range, Member Level tier, and Lead Generation channel filters. */
+  /** Builds composite Prisma AND clauses for date range, Member Level, Lead Generation, UTM, overdue, and activity filters. */
   private async buildExtraRecordFilters(
     tenantId: string,
     companyId: string,
     query: QueryCrmRecordDto,
     dateField: 'createdAt' | 'expectedClosingDate',
+    actorUserId?: string,
   ): Promise<Prisma.CrmRecordWhereInput[]> {
     const and: Prisma.CrmRecordWhereInput[] = [];
 
@@ -129,6 +140,83 @@ export class CrmService {
         ? new Date(new Date(`${query.dateTo.slice(0, 10)}T00:00:00.000Z`).getTime() + 86_400_000)
         : undefined;
       and.push({ [dateField]: { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}) } });
+    }
+
+    if (query.unassignedOnly) and.push({ ownerId: null });
+    if (query.overdueOnly) {
+      const startToday = new Date();
+      startToday.setUTCHours(0, 0, 0, 0);
+      and.push({ expectedClosingDate: { lt: startToday }, status: 'ACTIVE' });
+    }
+    if (query.rottingOnly) {
+      const stages = await this.prisma.crmStage.findMany({
+        where: { tenantId, companyId, isActive: true, rottingThresholdDays: { gt: 0 } },
+        select: { id: true, rottingThresholdDays: true },
+      });
+      if (stages.length === 0) {
+        and.push({ id: '00000000-0000-0000-0000-000000000000' });
+      } else {
+        const now = Date.now();
+        and.push({
+          status: 'ACTIVE',
+          OR: stages.map((st) => {
+            const cutoff = new Date(now - st.rottingThresholdDays * 86_400_000);
+            return {
+              stageId: st.id,
+              OR: [
+                { dateStageChange: { lt: cutoff } },
+                { dateStageChange: null, updatedAt: { lt: cutoff } },
+              ],
+            };
+          }),
+        });
+      }
+    }
+    if (query.utmCampaignId) and.push({ utmCampaignId: query.utmCampaignId });
+    if (query.utmMediumId) and.push({ utmMediumId: query.utmMediumId });
+    if (query.utmSourceId) and.push({ utmSourceId: query.utmSourceId });
+
+    if (query.hasActivity || query.activityState) {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const dayStart = new Date(`${todayStr}T00:00:00.000Z`);
+      const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+      const dateCond =
+        query.activityState === 'overdue'
+          ? { lt: dayStart }
+          : query.activityState === 'today'
+            ? { gte: dayStart, lt: dayEnd }
+            : query.activityState === 'planned'
+              ? { gte: dayEnd }
+              : undefined;
+      const assignedFilter = query.myOnly && actorUserId ? { assignedToId: actorUserId } : {};
+
+      const [recActs, crmActs] = await Promise.all([
+        this.prisma.recordActivity.findMany({
+          where: {
+            tenantId,
+            companyId,
+            documentType: 'CRM_RECORD',
+            status: 'PLANNED',
+            ...assignedFilter,
+            ...(dateCond ? { dueDate: dateCond } : {}),
+          },
+          select: { documentId: true },
+        }),
+        this.prisma.crmActivity.findMany({
+          where: {
+            tenantId,
+            companyId,
+            status: 'PENDING',
+            ...assignedFilter,
+            ...(dateCond ? { dueAt: dateCond } : {}),
+          },
+          select: { crmRecordId: true },
+        }),
+      ]);
+      const matchingIds = Array.from(
+        new Set([...recActs.map((r) => r.documentId), ...crmActs.map((a) => a.crmRecordId)]),
+      );
+      and.push({ id: { in: matchingIds } });
     }
 
     if (query.leadGeneration === 'LEAD_MINING') {
@@ -180,6 +268,136 @@ export class CrmService {
     }
 
     return and;
+  }
+
+  /** Attaches nextActivity & accurate pendingActivitiesCount across universal RecordActivity & legacy CrmActivity in 2 batch queries. */
+  private async attachNextActivities(
+    tenantId: string,
+    companyId: string,
+    items: CrmRecordListItemDto[],
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const ids = items.map((i) => i.id);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const urgencyOf = (dueStr: string): CrmNextActivityDto['urgency'] =>
+      dueStr < todayStr ? 'OVERDUE' : dueStr === todayStr ? 'TODAY' : 'PLANNED';
+
+    const [recordActs, crmActs] = await Promise.all([
+      this.prisma.recordActivity.findMany({
+        where: { tenantId, companyId, documentType: 'CRM_RECORD', status: 'PLANNED', documentId: { in: ids } },
+        orderBy: { dueDate: 'asc' },
+        include: {
+          activityType: { select: { id: true, name: true, icon: true } },
+          assignedTo: { select: { id: true, fullName: true } },
+        },
+      }),
+      this.prisma.crmActivity.findMany({
+        where: { tenantId, companyId, status: 'PENDING', crmRecordId: { in: ids } },
+        orderBy: { dueAt: 'asc' },
+        include: { assignee: { select: { id: true, fullName: true } } },
+      }),
+    ]);
+
+    const grouped = new Map<string, CrmNextActivityDto[]>();
+    for (const r of recordActs) {
+      const dueStr = r.dueDate.toISOString().slice(0, 10);
+      const list = grouped.get(r.documentId) ?? [];
+      list.push({
+        id: r.id,
+        source: 'RECORD',
+        typeId: r.activityTypeId,
+        typeName: r.activityType?.name || 'Activity',
+        typeIcon: r.activityType?.icon || 'mdi-checkbox-marked-circle-outline',
+        summary: r.summary,
+        dueDate: dueStr,
+        urgency: urgencyOf(dueStr),
+        assignedToId: r.assignedToId,
+        assignedToName: r.assignedTo?.fullName || null,
+      });
+      grouped.set(r.documentId, list);
+    }
+    const CRM_TYPE_META: Record<string, { label: string; icon: string }> = {
+      CALL: { label: 'Call', icon: 'mdi-phone-outline' },
+      EMAIL: { label: 'Email', icon: 'mdi-email-outline' },
+      MEETING: { label: 'Meeting', icon: 'mdi-account-group-outline' },
+      TODO: { label: 'To-Do', icon: 'mdi-checkbox-marked-circle-outline' },
+    };
+    for (const c of crmActs) {
+      const dueStr = c.dueAt.toISOString().slice(0, 10);
+      const meta = CRM_TYPE_META[c.type] ?? { label: 'Activity', icon: 'mdi-calendar-check-outline' };
+      const list = grouped.get(c.crmRecordId) ?? [];
+      list.push({
+        id: c.id,
+        source: 'CRM',
+        typeId: null,
+        typeName: meta.label,
+        typeIcon: meta.icon,
+        summary: c.title,
+        dueDate: dueStr,
+        urgency: urgencyOf(dueStr),
+        assignedToId: c.assignedToId,
+        assignedToName: c.assignee?.fullName || null,
+      });
+      grouped.set(c.crmRecordId, list);
+    }
+
+    for (const item of items) {
+      const acts = (grouped.get(item.id) ?? []).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      item.nextActivity = acts[0] ?? null;
+      item.pendingActivitiesCount = acts.length;
+      const stageRef = item.dateStageChange || item.updatedAt;
+      if (item.status === 'ACTIVE' && stageRef) {
+        const diffDays = Math.floor((Date.now() - new Date(stageRef).getTime()) / 86_400_000);
+        item.daysInStage = diffDays >= 0 ? diffDays : 0;
+      }
+    }
+
+    const stageIds = Array.from(new Set(items.map((i) => i.stageId).filter(Boolean) as string[]));
+    if (stageIds.length > 0) {
+      const stages = await this.prisma.crmStage.findMany({
+        where: { tenantId, companyId, id: { in: stageIds } },
+        select: { id: true, rottingThresholdDays: true },
+      });
+      const thresholdByStage = new Map(stages.map((s) => [s.id, s.rottingThresholdDays]));
+      for (const item of items) {
+        item.isRotting = isRecordStageRotting({
+          status: item.status,
+          daysInStage: item.daysInStage,
+          rottingThresholdDays: item.stageId ? thresholdByStage.get(item.stageId) : 0,
+        });
+      }
+    }
+  }
+
+  async predictOpportunityProbability(
+    tenantId: string,
+    companyId: string,
+    input: PredictProbabilityDto,
+  ): Promise<CrmProbabilityPredictionDto> {
+    await this.assertModuleActive(tenantId);
+    const [stages, history] = await Promise.all([
+      this.prisma.crmStage.findMany({
+        where: { tenantId, companyId, isActive: true },
+        select: { id: true, name: true, sequence: true, isWonStage: true },
+        orderBy: { sequence: 'asc' },
+      }),
+      this.prisma.crmRecord.findMany({
+        where: { tenantId, companyId, recordType: 'OPPORTUNITY', status: { in: ['WON', 'LOST'] } },
+        select: { status: true, stageId: true, teamId: true, source: true, email: true, phone: true },
+        orderBy: { dateClosed: 'desc' },
+        take: 500,
+      }),
+    ]);
+
+    const targetStage = input.stageId ? stages.find((s) => s.id === input.stageId) : stages[0];
+    const maxSequence = stages.reduce((m, s) => Math.max(m, s.sequence), 1);
+
+    return computePredictiveProbability(input, history, targetStage ? {
+      name: targetStage.name,
+      sequence: targetStage.sequence,
+      maxSequence,
+      isWonStage: targetStage.isWonStage,
+    } : null);
   }
 
   async createLead(
@@ -246,6 +464,7 @@ export class CrmService {
       priority,
       priorityStars,
       status: 'ACTIVE',
+      assignedAt: dto.ownerId ? new Date() : null,
       createdById: userId,
       ...(dto.contactId ? { contact: { connect: { id: dto.contactId } } } : {}),
       ...(dto.ownerId ? { owner: { connect: { id: dto.ownerId } } } : {}),
@@ -291,6 +510,7 @@ export class CrmService {
     tenantId: string,
     companyId: string,
     query: QueryCrmRecordDto,
+    actorUserId?: string,
   ): Promise<PaginatedCrmRecordsResponse> {
     await this.assertModuleActive(tenantId);
 
@@ -321,7 +541,7 @@ export class CrmService {
       where.tags = { some: { tagId: query.tagId } };
     }
 
-    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt');
+    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt', actorUserId);
     if (andFilters.length) where.AND = andFilters;
 
     if (query.search && query.search.trim()) {
@@ -346,6 +566,7 @@ export class CrmService {
     ]);
 
     const data: CrmRecordListItemDto[] = records.map((r: any) => this.mapToListItemDto(r));
+    await this.attachNextActivities(tenantId, companyId, data);
 
     return {
       data,
@@ -488,6 +709,16 @@ export class CrmService {
             data: Array.from(new Set(dto.tagIds)).map((tagId) => ({ crmRecordId: id, tagId })),
           });
         }
+      }
+      const resolvedContactId = dto.contactId !== undefined ? dto.contactId : existing.contactId;
+      if (dto.syncContact && resolvedContactId && (dto.email !== undefined || dto.phone !== undefined)) {
+        await tx.contact.updateMany({
+          where: { id: resolvedContactId, tenantId, companyId },
+          data: {
+            ...(dto.email !== undefined ? { email: dto.email || null } : {}),
+            ...(dto.phone !== undefined ? { phone: dto.phone || null } : {}),
+          },
+        });
       }
       await this.crmRepo.updateRecord(id, existing.version, updateData, tx);
     });
@@ -724,6 +955,13 @@ export class CrmService {
 
     const isWon = targetStage?.isWonStage === true;
     const now = new Date();
+    const prediction = await this.predictOpportunityProbability(tenantId, companyId, {
+      stageId,
+      teamId: dto.teamId,
+      source: dto.source,
+      email: dto.email,
+      phone: dto.phone,
+    });
 
     const opp = await this.crmRepo.createRecord({
       tenant: { connect: { id: tenantId } },
@@ -749,11 +987,14 @@ export class CrmService {
       referred: dto.referred || null,
       expectedRevenue: dto.expectedRevenue != null ? new Prisma.Decimal(dto.expectedRevenue) : new Prisma.Decimal(0),
       recurringRevenue: dto.recurringRevenue != null ? new Prisma.Decimal(dto.recurringRevenue) : new Prisma.Decimal(0),
-      probability: isWon ? 100 : (dto.probability != null ? dto.probability : 20),
+      probability: isWon ? 100 : (dto.probability != null ? dto.probability : prediction.automatedProbability),
+      automatedProbability: isWon ? 100 : prediction.automatedProbability,
+      colorHex: dto.colorHex || null,
       expectedClosingDate: dto.expectedClosingDate ? new Date(dto.expectedClosingDate) : null,
       priority,
       priorityStars,
       status: isWon ? 'WON' : 'ACTIVE',
+      assignedAt: dto.ownerId ? now : null,
       dateClosed: isWon ? now : null,
       dateStageChange: now,
       createdById: userId,
@@ -791,6 +1032,7 @@ export class CrmService {
     tenantId: string,
     companyId: string,
     query: QueryCrmRecordDto,
+    actorUserId?: string,
   ): Promise<PaginatedCrmRecordsResponse> {
     await this.assertModuleActive(tenantId);
 
@@ -822,7 +1064,7 @@ export class CrmService {
       where.tags = { some: { tagId: query.tagId } };
     }
 
-    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt');
+    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt', actorUserId);
     if (andFilters.length) where.AND = andFilters;
 
     if (query.search && query.search.trim()) {
@@ -847,6 +1089,7 @@ export class CrmService {
     ]);
 
     const data: CrmRecordListItemDto[] = records.map((r: any) => this.mapToListItemDto(r));
+    await this.attachNextActivities(tenantId, companyId, data);
 
     return {
       data,
@@ -994,17 +1237,44 @@ export class CrmService {
       updateData.lostReasonRef = dto.lostReasonId ? { connect: { id: dto.lostReasonId } } : { disconnect: true };
     }
     if (dto.lostReasonDetail !== undefined) updateData.lostReasonDetail = dto.lostReasonDetail || null;
+    if (dto.colorHex !== undefined) updateData.colorHex = dto.colorHex || null;
+
+    const predictorTouched =
+      dto.stageId !== undefined ||
+      dto.teamId !== undefined ||
+      dto.source !== undefined ||
+      dto.email !== undefined ||
+      dto.phone !== undefined;
+    if (predictorTouched && existing.status === 'ACTIVE' && !isAutoWon) {
+      const prediction = await this.predictOpportunityProbability(tenantId, companyId, {
+        stageId: dto.stageId ?? existing.stageId ?? undefined,
+        teamId: dto.teamId !== undefined ? dto.teamId : existing.teamId ?? undefined,
+        source: dto.source !== undefined ? dto.source : existing.source ?? undefined,
+        email: dto.email !== undefined ? dto.email : existing.email ?? undefined,
+        phone: dto.phone !== undefined ? dto.phone : existing.phone ?? undefined,
+      });
+      updateData.automatedProbability = prediction.automatedProbability;
+      const wasAuto = Math.abs(existing.probability - (existing.automatedProbability || existing.probability)) <= 1;
+      if (dto.probability === undefined && wasAuto) {
+        updateData.probability = prediction.automatedProbability;
+      }
+    }
+
     if (dto.stageId && dto.stageId !== existing.stageId) {
       updateData.stage = { connect: { id: dto.stageId } };
       updateData.dateStageChange = new Date();
       if (isAutoWon) {
         updateData.status = 'WON';
         updateData.probability = 100;
+        updateData.automatedProbability = 100;
         updateData.dateClosed = new Date();
       }
     }
     if (dto.ownerId !== undefined) {
       updateData.owner = dto.ownerId ? { connect: { id: dto.ownerId } } : { disconnect: true };
+      if (dto.ownerId && !existing.assignedAt) {
+        updateData.assignedAt = new Date();
+      }
     }
     if (dto.teamId !== undefined) {
       updateData.team = dto.teamId ? { connect: { id: dto.teamId } } : { disconnect: true };
@@ -1028,6 +1298,16 @@ export class CrmService {
             data: Array.from(new Set(dto.tagIds)).map((tagId) => ({ crmRecordId: id, tagId })),
           });
         }
+      }
+      const resolvedContactId = dto.contactId !== undefined ? dto.contactId : existing.contactId;
+      if (dto.syncContact && resolvedContactId && (dto.email !== undefined || dto.phone !== undefined)) {
+        await tx.contact.updateMany({
+          where: { id: resolvedContactId, tenantId, companyId },
+          data: {
+            ...(dto.email !== undefined ? { email: dto.email || null } : {}),
+            ...(dto.phone !== undefined ? { phone: dto.phone || null } : {}),
+          },
+        });
       }
       await this.crmRepo.updateRecord(id, existing.version, updateData, tx);
     });
@@ -1072,10 +1352,20 @@ export class CrmService {
 
     const now = new Date();
     const isWonStage = stage.isWonStage === true;
+    const prediction = await this.predictOpportunityProbability(tenantId, companyId, {
+      stageId: dto.stageId,
+      teamId: existing.teamId ?? undefined,
+      source: existing.source ?? undefined,
+      email: existing.email ?? undefined,
+      phone: existing.phone ?? undefined,
+    });
+    const wasAuto = Math.abs(existing.probability - (existing.automatedProbability || existing.probability)) <= 1;
 
     await this.crmRepo.updateRecord(id, existing.version, {
       stage: { connect: { id: dto.stageId } },
       dateStageChange: now,
+      automatedProbability: isWonStage ? 100 : prediction.automatedProbability,
+      ...(!isWonStage && wasAuto ? { probability: prediction.automatedProbability } : {}),
       ...(isWonStage
         ? {
           status: 'WON',
@@ -1322,10 +1612,146 @@ export class CrmService {
   async getPipeline(
     tenantId: string,
     companyId: string,
-    options?: { teamId?: string; ownerId?: string },
+    query: QueryCrmRecordDto = {},
+    actorUserId?: string,
   ) {
     await this.assertModuleActive(tenantId);
-    return this.crmRepo.getPipelineBoard(tenantId, companyId, options);
+
+    const extraWhere: Prisma.CrmRecordWhereInput = {};
+    if (query.ownerId) extraWhere.ownerId = query.ownerId;
+    if (query.teamId) extraWhere.teamId = query.teamId;
+    if (query.priority) extraWhere.priority = query.priority;
+    if (query.priorityStars !== undefined) extraWhere.priorityStars = query.priorityStars;
+    if (query.source) extraWhere.source = query.source;
+    if (query.leadMiningRequestId) extraWhere.leadMiningRequestId = query.leadMiningRequestId;
+    if (query.visitRuleId) extraWhere.visitRuleId = query.visitRuleId;
+    if (query.tagId) extraWhere.tags = { some: { tagId: query.tagId } };
+    if (query.stageId) extraWhere.stageId = query.stageId;
+
+    const andFilters = await this.buildExtraRecordFilters(tenantId, companyId, query, 'createdAt', actorUserId);
+    if (andFilters.length) extraWhere.AND = andFilters;
+
+    if (query.search && query.search.trim()) {
+      const q = query.search.trim();
+      extraWhere.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { companyName: { contains: q, mode: 'insensitive' } },
+        { contactName: { contains: q, mode: 'insensitive' } },
+        { email: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const board = await this.crmRepo.getPipelineBoard(tenantId, companyId, {
+      extraWhere,
+      statusFilter: query.status ?? 'ACTIVE',
+    });
+
+    const allCards = board.stages.flatMap((col) => col.opportunities as CrmRecordListItemDto[]);
+    await this.attachNextActivities(tenantId, companyId, allCards);
+
+    return board;
+  }
+
+  /** Odoo crm.merge.opportunity wizard: consolidates multiple records into one primary opportunity. */
+  async mergeOpportunities(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    dto: MergeOpportunitiesDto,
+  ): Promise<CrmRecordDetailDto> {
+    await this.assertModuleActive(tenantId);
+    const ids = Array.from(new Set(dto.opportunityIds));
+    if (ids.length < 2) {
+      throw new BadRequestException('Select at least 2 distinct records to merge');
+    }
+
+    if (dto.ownerId) await this.validateUserInCompany(tenantId, companyId, dto.ownerId);
+    if (dto.teamId) {
+      const team = await this.prisma.salesTeam.findFirst({
+        where: { id: dto.teamId, tenantId, companyId, isActive: true },
+        select: { id: true },
+      });
+      if (!team) throw new BadRequestException('The selected sales team is invalid or inactive');
+    }
+
+    const records = await this.prisma.crmRecord.findMany({
+      where: { id: { in: ids }, tenantId, companyId, status: { not: 'ARCHIVED' } },
+      include: {
+        stage: { select: { sequence: true } },
+        tags: { select: { tagId: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }],
+    });
+    if (records.length !== ids.length) {
+      throw new BadRequestException('One or more selected opportunities could not be found or are archived');
+    }
+
+    const plan = planOpportunityMerge(records, {
+      ownerId: dto.ownerId,
+      teamId: dto.teamId,
+    });
+    const primary = plan.primary;
+    const secondaryIds = plan.secondaryIds;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.crmRecordTag.deleteMany({ where: { crmRecordId: primary.id } });
+      if (plan.mergedTagIds.length > 0) {
+        await tx.crmRecordTag.createMany({
+          data: plan.mergedTagIds.map((tagId) => ({ crmRecordId: primary.id, tagId })),
+          skipDuplicates: true,
+        });
+      }
+
+      await tx.crmActivity.updateMany({
+        where: { tenantId, companyId, crmRecordId: { in: secondaryIds } },
+        data: { crmRecordId: primary.id },
+      });
+      await tx.recordActivity.updateMany({
+        where: { tenantId, companyId, documentType: 'CRM_RECORD', documentId: { in: secondaryIds } },
+        data: { documentId: primary.id, documentNumber: primary.title },
+      });
+      await tx.chatterMessage.updateMany({
+        where: { tenantId, companyId, documentType: 'CRM_RECORD', documentId: { in: secondaryIds } },
+        data: { documentId: primary.id },
+      });
+      await tx.salesOrder.updateMany({
+        where: { tenantId, companyId, opportunityId: { in: secondaryIds } },
+        data: { opportunityId: primary.id },
+      });
+
+      await tx.crmRecord.update({
+        where: { id: primary.id },
+        data: {
+          recordType: 'OPPORTUNITY',
+          ...plan.patch,
+          expectedRevenue: new Prisma.Decimal(plan.expectedRevenueTotal.toFixed(2)),
+          recurringRevenue: new Prisma.Decimal(plan.recurringRevenueTotal.toFixed(2)),
+          updatedById: userId,
+          version: { increment: 1 },
+        },
+      });
+
+      await tx.crmRecord.updateMany({
+        where: { id: { in: secondaryIds } },
+        data: {
+          status: 'ARCHIVED',
+          updatedById: userId,
+        },
+      });
+    });
+
+    await this.audit.log({
+      tenantId,
+      companyId,
+      userId,
+      action: 'CRM_OPPORTUNITIES_MERGED',
+      entity: 'CrmRecord',
+      entityId: primary.id,
+      payload: { primaryId: primary.id, mergedIds: secondaryIds },
+    });
+
+    return this.findOpportunityById(tenantId, companyId, primary.id);
   }
 
   async createActivity(
@@ -1588,6 +2014,7 @@ export class CrmService {
       isDefault: dto.isDefault || false,
       isWonStage: dto.isWonStage || false,
       isFolded: dto.isFolded || false,
+      rottingThresholdDays: dto.rottingThresholdDays ?? 0,
       requirements: dto.requirements?.trim() || null,
       isActive: true,
     });
@@ -1648,6 +2075,7 @@ export class CrmService {
       ...(dto.isDefault !== undefined ? { isDefault: dto.isDefault } : {}),
       ...(dto.isWonStage !== undefined ? { isWonStage: dto.isWonStage } : {}),
       ...(dto.isFolded !== undefined ? { isFolded: dto.isFolded } : {}),
+      ...(dto.rottingThresholdDays !== undefined ? { rottingThresholdDays: dto.rottingThresholdDays } : {}),
       ...(dto.requirements !== undefined ? { requirements: dto.requirements?.trim() || null } : {}),
     });
 
@@ -1859,6 +2287,9 @@ export class CrmService {
       recurringPlanName: r.recurringPlan?.name || null,
       currencyCode: r.currencyCode,
       probability: r.probability,
+      automatedProbability: r.automatedProbability ?? r.probability,
+      isAutomatedProbability: Math.abs(r.probability - (r.automatedProbability ?? r.probability)) <= 1,
+      colorHex: r.colorHex || null,
       expectedClosingDate: r.expectedClosingDate ? r.expectedClosingDate.toISOString() : null,
       priority: r.priority,
       priorityStars: r.priorityStars ?? 0,
@@ -1885,6 +2316,16 @@ export class CrmService {
       autoAssigned: r.autoAssigned ?? false,
       assignedAt: r.assignedAt ? r.assignedAt.toISOString() : null,
       enrichedAt: r.enrichedAt ? r.enrichedAt.toISOString() : null,
+      daysInStage: r.status === 'ACTIVE' && (r.dateStageChange || r.updatedAt)
+        ? Math.max(0, Math.floor((Date.now() - new Date(r.dateStageChange || r.updatedAt).getTime()) / 86_400_000))
+        : 0,
+      isRotting: isRecordStageRotting({
+        status: r.status,
+        daysInStage: r.status === 'ACTIVE' && (r.dateStageChange || r.updatedAt)
+          ? Math.max(0, Math.floor((Date.now() - new Date(r.dateStageChange || r.updatedAt).getTime()) / 86_400_000))
+          : 0,
+        rottingThresholdDays: r.stage?.rottingThresholdDays ?? 0,
+      }),
       pendingActivitiesCount: r._count?.activities || 0,
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),

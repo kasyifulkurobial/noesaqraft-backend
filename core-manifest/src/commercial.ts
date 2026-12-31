@@ -53,6 +53,7 @@ export interface SalesTeamDto {
   leaderEmail?: string | null;
   invoicingTarget: string; // Serialized Decimal string, e.g. "100000000.00"
   currencyCode: string;
+  colorHex?: string | null;
   sequence: number;
   isActive: boolean;
   useOpportunities: boolean;
@@ -67,6 +68,14 @@ export interface SalesTeamDto {
   leadsAssignedMonthCount?: number;
   unassignedLeadCount?: number;
   matchingDomainCount?: number;
+  leadsCount?: number;
+  openOpportunitiesCount?: number;
+  openOpportunitiesRevenue?: string;
+  overdueOpportunitiesCount?: number;
+  quotationsCount?: number;
+  quotationsTotal?: string;
+  ordersCount?: number;
+  invoicedThisMonth?: string;
   memberCount?: number;
   members?: SalesTeamMemberDto[];
   createdAt: string;
@@ -77,6 +86,7 @@ export interface CreateSalesTeamDto {
   name: string;
   leaderId?: string | null;
   invoicingTarget?: number | string;
+  colorHex?: string | null;
   sequence?: number;
   isActive?: boolean;
   useOpportunities?: boolean;

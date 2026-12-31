@@ -127,10 +127,10 @@ export class SalesService {
     query: QuerySalesOrderDto,
   ): Promise<PaginatedSalesOrdersResponse> {
     await this.assertModuleActive(tenantId);
-    return this.salesRepository.findMany(tenantId, companyId, query, [
-      'DRAFT',
-      'SENT',
-    ]);
+    const statuses: ('DRAFT' | 'SENT' | 'CONFIRMED')[] = query.includeOrders
+      ? ['DRAFT', 'SENT', 'CONFIRMED']
+      : ['DRAFT', 'SENT'];
+    return this.salesRepository.findMany(tenantId, companyId, query, statuses);
   }
 
   async quotationStatusCounts(tenantId: string, companyId: string, query: QuerySalesOrderDto): Promise<SalesOrderStatusCountsDto> {

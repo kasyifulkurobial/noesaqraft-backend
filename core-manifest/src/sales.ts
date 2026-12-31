@@ -47,9 +47,19 @@ export interface SalesOrderLineDto extends TaxedLineFields {
   updatedAt: string;
 }
 
+export interface SalesOrderNextActivityDto {
+  id: string;
+  typeName: string;
+  typeIcon: string;
+  summary: string;
+  dueDate: string;
+  urgency: 'OVERDUE' | 'TODAY' | 'PLANNED';
+}
+
 export interface SalesOrderListItemDto {
   id: string;
   companyId: string;
+  companyName?: string | null;
   documentNumber: string;
   customerId: string;
   customerName: string;
@@ -59,6 +69,7 @@ export interface SalesOrderListItemDto {
   salespersonName?: string | null;
   teamId?: string | null;
   teamName?: string | null;
+  nextActivity?: SalesOrderNextActivityDto | null;
   customerReference?: string | null;
   paymentTermId?: string | null;
   paymentTermName?: string | null;

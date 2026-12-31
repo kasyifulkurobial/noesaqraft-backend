@@ -11,8 +11,13 @@ import {
   IsDateString,
   IsInt,
   IsIn,
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  IsUUID,
+  Matches,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { CRM_SORT } from '../crm-sort';
 import {
   CrmRecordType,
@@ -99,7 +104,7 @@ export class CreateLeadDto {
   @IsOptional()
   expectedClosingDate?: string;
 
-  @IsInt({ message: 'Probability must be a whole number' })
+  @IsNumber({}, { message: 'Probability must be a number' })
   @Min(0, { message: 'Probability must be at least 0%' })
   @Max(100, { message: 'Probability must be at most 100%' })
   @IsOptional()
@@ -247,7 +252,7 @@ export class UpdateLeadDto {
   @IsOptional()
   expectedClosingDate?: string;
 
-  @IsInt()
+  @IsNumber({}, { message: 'Probability must be a number' })
   @Min(0)
   @Max(100)
   @IsOptional()
@@ -321,6 +326,14 @@ export class UpdateLeadDto {
   @IsOptional()
   status?: CrmRecordStatus;
 
+  @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'Color must be a 6-digit hex code' })
+  @IsOptional()
+  colorHex?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  syncContact?: boolean;
+
   @IsInt()
   @IsOptional()
   @Type(() => Number)
@@ -350,7 +363,7 @@ export class ConvertLeadDto {
   @Type(() => Number)
   expectedRevenue?: number;
 
-  @IsInt()
+  @IsNumber({}, { message: 'Probability must be a number' })
   @Min(0)
   @Max(100)
   @IsOptional()
@@ -439,7 +452,7 @@ export class CreateOpportunityDto {
   @IsOptional()
   recurringPlanId?: string;
 
-  @IsInt({ message: 'Probability must be a whole number' })
+  @IsNumber({}, { message: 'Probability must be a number' })
   @Min(0)
   @Max(100)
   @IsOptional()
@@ -512,6 +525,14 @@ export class CreateOpportunityDto {
   @IsString()
   @IsOptional()
   utmSourceId?: string;
+
+  @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'Color must be a 6-digit hex code' })
+  @IsOptional()
+  colorHex?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  syncContact?: boolean;
 }
 
 export class UpdateOpportunityDto {
@@ -591,7 +612,7 @@ export class UpdateOpportunityDto {
   @IsOptional()
   recurringPlanId?: string;
 
-  @IsInt()
+  @IsNumber({}, { message: 'Probability must be a number' })
   @Min(0)
   @Max(100)
   @IsOptional()
@@ -681,6 +702,14 @@ export class UpdateOpportunityDto {
   @IsOptional()
   lostReasonDetail?: string;
 
+  @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'Color must be a 6-digit hex code' })
+  @IsOptional()
+  colorHex?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  syncContact?: boolean;
+
   @IsInt()
   @IsOptional()
   @Type(() => Number)
@@ -745,8 +774,44 @@ export class QueryCrmRecordDto {
 
   @IsBoolean()
   @IsOptional()
-  @Type(() => Boolean)
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
   myOnly?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  unassignedOnly?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  overdueOnly?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  rottingOnly?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  hasActivity?: boolean;
+
+  @IsIn(['overdue', 'today', 'planned'])
+  @IsOptional()
+  activityState?: 'overdue' | 'today' | 'planned';
+
+  @IsString()
+  @IsOptional()
+  utmCampaignId?: string;
+
+  @IsString()
+  @IsOptional()
+  utmMediumId?: string;
+
+  @IsString()
+  @IsOptional()
+  utmSourceId?: string;
 
   @IsString()
   @IsOptional()
@@ -925,6 +990,13 @@ export class CreateStageDto {
   @IsOptional()
   isFolded?: boolean = false;
 
+  @IsInt()
+  @Min(0)
+  @Max(365)
+  @IsOptional()
+  @Type(() => Number)
+  rottingThresholdDays?: number = 0;
+
   @IsString()
   @IsOptional()
   requirements?: string;
@@ -957,9 +1029,38 @@ export class UpdateStageDto {
   @IsOptional()
   isFolded?: boolean;
 
+  @IsInt()
+  @Min(0)
+  @Max(365)
+  @IsOptional()
+  @Type(() => Number)
+  rottingThresholdDays?: number;
+
   @IsString()
   @IsOptional()
   requirements?: string;
+}
+
+export class PredictProbabilityDto {
+  @IsString()
+  @IsOptional()
+  stageId?: string;
+
+  @IsString()
+  @IsOptional()
+  teamId?: string;
+
+  @IsString()
+  @IsOptional()
+  source?: string;
+
+  @IsString()
+  @IsOptional()
+  email?: string;
+
+  @IsString()
+  @IsOptional()
+  phone?: string;
 }
 
 export class CheckDuplicatesDto {
@@ -1006,4 +1107,20 @@ export class QueryCrmCustomersDto {
   @IsOptional()
   @IsIn(['asc', 'desc'])
   sortOrder?: 'asc' | 'desc' = 'asc';
+}
+
+export class MergeOpportunitiesDto {
+  @IsArray()
+  @ArrayMinSize(2, { message: 'Select at least 2 opportunities to merge' })
+  @ArrayMaxSize(20, { message: 'Cannot merge more than 20 opportunities at once' })
+  @IsUUID('all', { each: true, message: 'Invalid opportunity ID' })
+  opportunityIds: string[];
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid salesperson ID' })
+  ownerId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid sales team ID' })
+  teamId?: string | null;
 }

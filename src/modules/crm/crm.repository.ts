@@ -197,7 +197,7 @@ export class CrmRepository {
       orderBy: options.orderBy,
       include: {
         stage: {
-          select: { id: true, name: true, sequence: true },
+          select: { id: true, name: true, sequence: true, rottingThresholdDays: true },
         },
         owner: {
           select: { id: true, fullName: true, email: true },
@@ -250,7 +250,7 @@ export class CrmRepository {
       where: { id, tenantId, companyId },
       include: {
         stage: {
-          select: { id: true, name: true, sequence: true },
+          select: { id: true, name: true, sequence: true, rottingThresholdDays: true },
         },
         owner: {
           select: { id: true, fullName: true, email: true },
@@ -405,9 +405,13 @@ export class CrmRepository {
   async getPipelineBoard(
     tenantId: string,
     companyId: string,
-    options?: { perStageLimit?: number; teamId?: string; ownerId?: string },
+    options?: {
+      perStageLimit?: number;
+      extraWhere?: Prisma.CrmRecordWhereInput;
+      statusFilter?: Prisma.CrmRecordWhereInput['status'];
+    },
   ) {
-    const perStageLimit = options?.perStageLimit || 20;
+    const perStageLimit = options?.perStageLimit || 25;
     const stages = await this.prisma.crmStage.findMany({
       where: { tenantId, companyId, isActive: true },
       orderBy: { sequence: 'asc' },
@@ -417,18 +421,16 @@ export class CrmRepository {
     let totalPipelineRevenue = new Prisma.Decimal(0);
     let totalActiveOpportunities = 0;
 
-    const extraWhere: Prisma.CrmRecordWhereInput = {};
-    if (options?.teamId) extraWhere.teamId = options.teamId;
-    if (options?.ownerId) extraWhere.ownerId = options.ownerId;
+    const baseExtra = options?.extraWhere ?? {};
 
     for (const stage of stages) {
       const stageWhere: Prisma.CrmRecordWhereInput = {
         tenantId,
         companyId,
         recordType: 'OPPORTUNITY',
-        status: 'ACTIVE',
+        status: options?.statusFilter ?? 'ACTIVE',
         stageId: stage.id,
-        ...extraWhere,
+        ...baseExtra,
       };
 
       const [opportunities, count, revenueAggregate] = await Promise.all([
@@ -437,14 +439,14 @@ export class CrmRepository {
           take: perStageLimit,
           orderBy: [{ priorityStars: 'desc' }, { priority: 'desc' }, { createdAt: 'desc' }],
           include: {
-            stage: { select: { id: true, name: true, sequence: true } },
+            stage: { select: { id: true, name: true, sequence: true, rottingThresholdDays: true } },
             owner: { select: { id: true, fullName: true, email: true } },
             contact: { select: { id: true, name: true } },
             team: { select: { id: true, name: true } },
             lostReasonRef: { select: { id: true, name: true } },
-        recurringPlan: { select: { id: true, name: true } },
-        leadMiningRequest: { select: { id: true, name: true } },
-        visitRule: { select: { id: true, name: true } },
+            recurringPlan: { select: { id: true, name: true } },
+            leadMiningRequest: { select: { id: true, name: true } },
+            visitRule: { select: { id: true, name: true } },
             tags: {
               select: {
                 tag: { select: { id: true, name: true, colorHex: true } },
@@ -475,6 +477,7 @@ export class CrmRepository {
           isDefault: stage.isDefault,
           isWonStage: stage.isWonStage,
           isFolded: stage.isFolded,
+          rottingThresholdDays: stage.rottingThresholdDays ?? 0,
           requirements: stage.requirements,
           opportunityCount: count,
           totalExpectedRevenue: stageRevenue.toFixed(2),
@@ -488,6 +491,7 @@ export class CrmRepository {
           title: opp.title,
           contactId: opp.contactId,
           contactName: opp.contactName || opp.contact?.name || null,
+          companyName: opp.companyName || null,
           contactTitle: opp.contactTitle || null,
           email: opp.email,
           phone: opp.phone,
@@ -505,8 +509,14 @@ export class CrmRepository {
           teamId: opp.teamId || null,
           teamName: opp.team?.name || null,
           expectedRevenue: opp.expectedRevenue.toFixed(2),
+          recurringRevenue: opp.recurringRevenue ? opp.recurringRevenue.toFixed(2) : '0.00',
+          recurringPlanId: opp.recurringPlanId || null,
+          recurringPlanName: opp.recurringPlan?.name || null,
           currencyCode: opp.currencyCode,
           probability: opp.probability,
+          automatedProbability: opp.automatedProbability ?? opp.probability,
+          isAutomatedProbability: Math.abs(opp.probability - (opp.automatedProbability ?? opp.probability)) <= 1,
+          colorHex: opp.colorHex || null,
           expectedClosingDate: opp.expectedClosingDate ? opp.expectedClosingDate.toISOString() : null,
           priority: opp.priority,
           priorityStars: opp.priorityStars ?? 0,

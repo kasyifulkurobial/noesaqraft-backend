@@ -395,6 +395,16 @@ export class QuerySalesOrderDto {
   fromOpportunity?: boolean;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) => value === true || value === 'true' || value === '1')
+  @IsBoolean()
+  myOnly?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => value === true || value === 'true' || value === '1')
+  @IsBoolean()
+  includeOrders?: boolean;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid salesperson ID' })
   salespersonId?: string;
 

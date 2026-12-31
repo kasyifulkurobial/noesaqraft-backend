@@ -1284,6 +1284,7 @@ model CrmStage {
   isDefault    Boolean  @default(false)
   isWonStage   Boolean  @default(false)
   isFolded     Boolean  @default(false)
+  rottingThresholdDays Int @default(0)
   requirements String?  @db.Text
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -1329,7 +1330,9 @@ model CrmRecord {
   recurringRevenue    Decimal         @default(0.00) @db.Decimal(15, 2)
   recurringPlanId     String?
   currencyCode        String          @default("IDR")
-  probability         Int             @default(0) // 0 - 100
+  probability         Float           @default(0) // 0 - 100
+  automatedProbability Float          @default(0) // AI Naive Bayes predicted 0 - 100
+  colorHex            String?         @db.VarChar(20)
   expectedClosingDate DateTime?
   // Rule-based auto-assignment flags
   autoAssigned        Boolean         @default(false)
@@ -4212,6 +4215,7 @@ model SalesTeam {
   leaderId          String?
   invoicingTarget   Decimal  @default(0.00) @db.Decimal(15, 2)
   currencyCode      String   @default("IDR") @db.VarChar(3)
+  colorHex          String?  @db.VarChar(20)
   sequence          Int      @default(10)
   isActive          Boolean  @default(true)
   // Odoo 19 crm_team configuration fields

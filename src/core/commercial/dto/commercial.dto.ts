@@ -61,6 +61,12 @@ class SalesTeamFields {
   invoicingTarget?: number;
 
   @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @Matches(HEX_COLOR, { message: 'Color must be a hex code like #1664C0' })
+  colorHex?: string | null;
+
+  @IsOptional()
   @IsWholeNumber('Sequence')
   sequence?: number;
 
