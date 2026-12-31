@@ -18,9 +18,16 @@ import {
   ArrayMaxSize,
   Matches,
 } from 'class-validator';
-import { AVALARA_EXEMPTIONS, PEPPOL_SCHEMES, TAX_1099_BOXES } from '@nusa-erp/core-manifest';
+import {
+  AVALARA_EXEMPTIONS,
+  PEPPOL_SCHEMES,
+  PHONE_MESSAGE,
+  PHONE_PATTERN,
+  TAX_1099_BOXES,
+  TAX_ID_TYPES,
+  type TaxIdType,
+} from '@nusa-erp/core-manifest';
 import { Type } from 'class-transformer';
-import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 
 /** Largest value the credit limit column (Decimal(15,2)) can hold; a bigger number is a 400, not a database error */
 export const CREDIT_LIMIT_MAX = 9_999_999_999_999.99;
@@ -81,6 +88,10 @@ export class CreateContactAddressDto {
 }
 
 export class CreateContactBankAccountDto {
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid bank' })
+  bankId?: string | null;
+
   @IsString()
   @IsNotEmpty({ message: 'Bank name is required' })
   @MaxLength(100)
@@ -103,8 +114,21 @@ export class CreateContactBankAccountDto {
   branch?: string | null;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  currency?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  allowOutPayment?: boolean;
+
+  @IsOptional()
   @IsBoolean()
   isPrimary?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 /** What a contact carries besides its address and tax identity; the same on create and update (null empties a field) */
@@ -120,9 +144,66 @@ export class ContactProfileDto {
   industry?: string | null;
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid partner level' })
+  memberLevelId?: string | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(60)
   companyRegistry?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid buyer' })
+  buyerId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  receiptReminderEmail?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({}, { message: 'Reminder days must be a number' })
+  @Min(0)
+  @Max(365)
+  reminderDateBeforeReceipt?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  supplierCurrency?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid receivable account' })
+  receivableAccountId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid payable account' })
+  payableAccountId?: string | null;
+
+  @IsOptional()
+  @IsIn(['ALWAYS', 'ASK', 'NEVER'])
+  autopostBills?: 'ALWAYS' | 'ASK' | 'NEVER';
+
+  @IsOptional()
+  @IsBoolean()
+  ignoreAbnormalInvoiceAmount?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  ignoreAbnormalInvoiceDate?: boolean;
+
+  @IsOptional()
+  @IsIn(['EMAIL', 'POST', 'EINVOICE'])
+  invoiceSendingMethod?: 'EMAIL' | 'POST' | 'EINVOICE' | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  invoiceEdiFormat?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  usePartnerCreditLimit?: boolean;
 
   @IsOptional()
   @IsUUID('all', { message: 'Invalid salesperson' })
@@ -208,11 +289,13 @@ export class CreateContactDto extends ContactProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(30)
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string;
 
   @IsOptional()
   @IsString()
   @MaxLength(30)
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   mobile?: string;
 
   @IsOptional()

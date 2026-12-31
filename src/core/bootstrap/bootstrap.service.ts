@@ -465,6 +465,11 @@ export class BootstrapService implements OnApplicationBootstrap {
           CORE_PERMISSIONS.PROJECTS_TASKS_UPDATE,
           CORE_PERMISSIONS.PROJECTS_TIME_LOG,
           CORE_PERMISSIONS.PROJECTS_TIME_APPROVE,
+          CORE_PERMISSIONS.CALENDAR_READ,
+          CORE_PERMISSIONS.CALENDAR_CREATE,
+          CORE_PERMISSIONS.CALENDAR_UPDATE,
+          CORE_PERMISSIONS.CALENDAR_DELETE,
+          CORE_PERMISSIONS.CALENDAR_MANAGE,
         ],
       },
       {
@@ -678,6 +683,7 @@ export class BootstrapService implements OnApplicationBootstrap {
       { moduleId: 'invoicing', version: '1.0.0' },
       { moduleId: 'accounting', version: '1.0.0' },
       { moduleId: 'pos', version: '1.0.0' },
+      { moduleId: 'calendar', version: '1.0.0' },
     ];
     for (const bm of baseModules) {
       await this.prisma.moduleInstallation.upsert({

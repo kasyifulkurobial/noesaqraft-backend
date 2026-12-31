@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { assertOwned } from '../commercial/ownership';
 import { accessibleDocumentTypes, assertDocumentAccess } from './collaboration-access';
@@ -27,11 +28,11 @@ export interface CollaborationActor {
 }
 
 const DEFAULT_ACTIVITY_TYPES = [
-  { name: 'Email', icon: 'mdi-email-outline', sequence: 10, defaultDelayDays: 2, defaultSummary: 'Send follow-up email' },
-  { name: 'Call', icon: 'mdi-phone-outline', sequence: 20, defaultDelayDays: 1, defaultSummary: 'Phone follow-up' },
-  { name: 'Meeting', icon: 'mdi-calendar-clock-outline', sequence: 30, defaultDelayDays: 3, defaultSummary: 'Schedule progress meeting' },
-  { name: 'To-Do', icon: 'mdi-checkbox-marked-circle-outline', sequence: 40, defaultDelayDays: 4, defaultSummary: 'Review requirements' },
-  { name: 'Upload Document', icon: 'mdi-file-upload-outline', sequence: 50, defaultDelayDays: 5, defaultSummary: 'Upload supporting document' },
+  { name: 'Email', category: 'NONE', icon: 'mdi-email-outline', sequence: 10, defaultDelayDays: 2, defaultSummary: 'Send follow-up email' },
+  { name: 'Call', category: 'PHONECALL', icon: 'mdi-phone-outline', sequence: 20, defaultDelayDays: 1, defaultSummary: 'Phone follow-up' },
+  { name: 'Meeting', category: 'MEETING', icon: 'mdi-calendar-clock-outline', sequence: 30, defaultDelayDays: 3, defaultSummary: 'Schedule progress meeting' },
+  { name: 'To-Do', category: 'NONE', icon: 'mdi-checkbox-marked-circle-outline', sequence: 40, defaultDelayDays: 4, defaultSummary: 'Review requirements' },
+  { name: 'Upload Document', category: 'UPLOAD_DOCUMENT', icon: 'mdi-file-upload-outline', sequence: 50, defaultDelayDays: 5, defaultSummary: 'Upload supporting document' },
 ];
 
 @Injectable()
@@ -299,6 +300,7 @@ export class ActivitiesService {
           tenantId: actor.tenantId,
           companyId: actor.companyId,
           name: item.name,
+          category: item.category,
           icon: item.icon,
           sequence: item.sequence,
           defaultDelayDays: item.defaultDelayDays,
@@ -381,6 +383,7 @@ export class ActivitiesService {
       urgency: this.computeUrgency(r.dueDate, r.status),
       doneAt: r.doneAt ? r.doneAt.toISOString() : null,
       feedback: r.feedback,
+      calendarEventId: r.calendarEventId ?? null,
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),
     }));
@@ -457,7 +460,78 @@ export class ActivitiesService {
     const assignedToId = dto.assignedToId || actor.userId;
     // Both ids come from the client: the type must be this company's and the assignee an active member of it
     await assertOwned(this.prisma, actor, { activityType: [dto.activityTypeId], user: [assignedToId] });
-    const dueDate = new Date(`${dto.dueDate.slice(0, 10)}T12:00:00Z`);
+    const dueDateStr = dto.dueDate.slice(0, 10);
+    const dueDate = new Date(`${dueDateStr}T12:00:00Z`);
+
+    let calendarEventId = dto.calendarEventId || null;
+    if (!calendarEventId) {
+      const actType = await this.prisma.activityType.findUnique({ where: { id: dto.activityTypeId }, select: { category: true, name: true } });
+      if (actType && (actType.category === 'MEETING' || actType.name.toLowerCase() === 'meeting')) {
+        const assignee = await this.prisma.user.findUnique({ where: { id: assignedToId }, select: { fullName: true, email: true } });
+        const contact =
+          dto.documentType === 'CONTACT'
+            ? await this.prisma.contact.findFirst({ where: { id: dto.documentId, tenantId: actor.tenantId, companyId: actor.companyId }, select: { id: true, name: true, email: true, phone: true } })
+            : null;
+        const opp =
+          dto.documentType === 'CRM_RECORD'
+            ? await this.prisma.crmRecord.findFirst({ where: { id: dto.documentId, tenantId: actor.tenantId, companyId: actor.companyId }, select: { id: true, contactId: true } })
+            : null;
+
+        const attendees: Array<{ tenantId: string; companyId: string; userId?: string | null; contactId?: string | null; commonName: string; email: string | null; phone?: string | null; state: string; availability: string; accessToken: string; isOrganizer: boolean }> = [];
+        if (assignee) {
+          attendees.push({
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            userId: assignedToId,
+            commonName: assignee.fullName,
+            email: assignee.email,
+            state: 'ACCEPTED',
+            availability: 'BUSY',
+            accessToken: randomBytes(16).toString('hex'),
+            isOrganizer: true,
+          });
+        }
+        if (contact) {
+          attendees.push({
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            contactId: contact.id,
+            commonName: contact.name,
+            email: contact.email,
+            phone: contact.phone,
+            state: 'NEEDS_ACTION',
+            availability: 'BUSY',
+            accessToken: randomBytes(16).toString('hex'),
+            isOrganizer: false,
+          });
+        }
+
+        const start = new Date(`${dueDateStr}T09:00:00Z`);
+        const stop = new Date(`${dueDateStr}T10:00:00Z`);
+        const createdCal = await this.prisma.calendarEvent.create({
+          data: {
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            name: dto.summary.trim(),
+            description: dto.note?.trim() || null,
+            accessToken: randomBytes(16).toString('hex'),
+            organizerId: assignedToId,
+            start,
+            stop,
+            allday: false,
+            duration: 1.0,
+            privacy: 'PUBLIC',
+            showAs: 'BUSY',
+            documentType: dto.documentType,
+            documentId: dto.documentId,
+            documentNumber: dto.documentNumber || null,
+            opportunityId: opp?.id ?? null,
+            attendees: attendees.length > 0 ? { create: attendees } : undefined,
+          },
+        });
+        calendarEventId = createdCal.id;
+      }
+    }
 
     const created = await this.prisma.recordActivity.create({
       data: {
@@ -473,6 +547,7 @@ export class ActivitiesService {
         assignedToId,
         createdById: actor.userId,
         status: 'PLANNED',
+        calendarEventId,
       },
       include: {
         activityType: true,
@@ -513,6 +588,7 @@ export class ActivitiesService {
       urgency: this.computeUrgency(created.dueDate, created.status),
       doneAt: null,
       feedback: null,
+      calendarEventId: created.calendarEventId ?? null,
       createdAt: created.createdAt.toISOString(),
       updatedAt: created.updatedAt.toISOString(),
     };

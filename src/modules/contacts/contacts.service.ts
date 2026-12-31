@@ -203,6 +203,8 @@ export class ContactsService {
       taxIdNumber: c.taxIdNumber,
       nitku: c.nitku,
       isPkp: c.isPkp,
+      memberLevelId: c.memberLevelId ?? null,
+      memberLevelName: c.memberLevel?.name ?? null,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     }));
@@ -256,9 +258,26 @@ export class ContactsService {
       fiscalPositionName: contact.fiscalPosition?.name ?? null,
       jobPosition: contact.jobPosition,
       industry: contact.industry,
+      memberLevelId: contact.memberLevelId ?? null,
+      memberLevelName: contact.memberLevel?.name ?? null,
       companyRegistry: contact.companyRegistry,
       salespersonId: contact.salespersonId,
       salespersonName: contact.salesperson?.fullName ?? null,
+      buyerId: contact.buyerId ?? null,
+      buyerName: contact.buyer?.fullName ?? null,
+      receiptReminderEmail: Boolean(contact.receiptReminderEmail),
+      reminderDateBeforeReceipt: contact.reminderDateBeforeReceipt ?? 1,
+      supplierCurrency: contact.supplierCurrency ?? null,
+      receivableAccountId: contact.receivableAccountId ?? null,
+      receivableAccountName: contact.receivableAccount ? `${contact.receivableAccount.code} ${contact.receivableAccount.name}` : null,
+      payableAccountId: contact.payableAccountId ?? null,
+      payableAccountName: contact.payableAccount ? `${contact.payableAccount.code} ${contact.payableAccount.name}` : null,
+      autopostBills: (contact.autopostBills as 'ALWAYS' | 'ASK' | 'NEVER') || 'ASK',
+      ignoreAbnormalInvoiceAmount: Boolean(contact.ignoreAbnormalInvoiceAmount),
+      ignoreAbnormalInvoiceDate: Boolean(contact.ignoreAbnormalInvoiceDate),
+      invoiceSendingMethod: (contact.invoiceSendingMethod as 'EMAIL' | 'POST' | 'EINVOICE' | null) ?? null,
+      invoiceEdiFormat: contact.invoiceEdiFormat ?? null,
+      usePartnerCreditLimit: Boolean(contact.usePartnerCreditLimit || contact.creditLimit?.gt(0)),
       customerPaymentTermId: contact.customerPaymentTermId,
       customerPaymentTermName: contact.customerPaymentTerm?.name ?? null,
       customerPaymentMethod: contact.customerPaymentMethod,
@@ -283,11 +302,16 @@ export class ContactsService {
             creditLimit: contact.creditLimit ? contact.creditLimit.toFixed(2) : '0.00',
             bankAccounts: contact.bankAccounts.map((b) => ({
               id: b.id,
+              contactId: b.contactId,
+              bankId: b.bankId ?? null,
               bankName: b.bankName,
               accountNumber: b.accountNumber,
               accountHolder: b.accountHolder,
               branch: b.branch,
+              currency: b.currency || 'IDR',
+              allowOutPayment: b.allowOutPayment !== false,
               isPrimary: b.isPrimary,
+              isActive: b.isActive !== false,
             })),
           }
         : {}),
@@ -302,8 +326,17 @@ export class ContactsService {
       tag: dto.tagIds,
       paymentTerm: [dto.vendorPaymentTermId, dto.customerPaymentTermId],
       priceList: [dto.priceListId],
-      user: [dto.salespersonId, dto.followUpUserId],
+      user: [dto.salespersonId, dto.followUpUserId, dto.buyerId],
     });
+    if (dto.memberLevelId && !(await this.prisma.crmMemberLevel.count({ where: { id: dto.memberLevelId, tenantId, companyId } }))) {
+      throw new BadRequestException('Partner level not found');
+    }
+    if (dto.receivableAccountId && !(await this.prisma.financialAccount.count({ where: { id: dto.receivableAccountId, tenantId, companyId } }))) {
+      throw new BadRequestException('Receivable account not found');
+    }
+    if (dto.payableAccountId && !(await this.prisma.financialAccount.count({ where: { id: dto.payableAccountId, tenantId, companyId } }))) {
+      throw new BadRequestException('Payable account not found');
+    }
     // A delivery method without a company is shared by all companies of the tenant
     if (dto.deliveryCarrierId && !(await this.prisma.deliveryCarrier.count({ where: { id: dto.deliveryCarrierId, tenantId, OR: [{ companyId }, { companyId: null }] } }))) {
       throw new BadRequestException('Delivery method not found');

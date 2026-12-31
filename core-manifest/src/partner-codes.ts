@@ -135,3 +135,26 @@ export const PEPPOL_SCHEMES: PartnerCode[] = [
   { value: 'AU', title: 'AU: File Transfer Protocol' },
   { value: 'EM', title: 'EM: Electronic mail' },
 ];
+
+/** Valid phone number characters: optional leading +, digits, spaces, parentheses, dots, hyphens (no letters) */
+export const PHONE_PATTERN = /^(?:\+?[0-9][0-9\s().-]*|)$/;
+export const PHONE_MESSAGE = 'Phone number may only contain numbers, +, spaces, hyphens, or parentheses';
+
+export const AUTOPOST_BILLS_OPTIONS = [
+  { value: 'ASK', title: 'Ask after 3 validations without edits' },
+  { value: 'ALWAYS', title: 'Always' },
+  { value: 'NEVER', title: 'Never' },
+] as const;
+
+export const INVOICE_SENDING_METHODS = [
+  { value: 'EMAIL', title: 'Email' },
+  { value: 'POST', title: 'By Post' },
+  { value: 'EINVOICE', title: 'e-Invoicing & Email (Coretax / Peppol)' },
+] as const;
+
+export const INVOICE_EDI_FORMATS = [
+  { value: 'CORETAX_XML', title: 'Coretax XML (Indonesia)' },
+  { value: 'UBL_BIS3', title: 'UBL BIS Billing 3.0' },
+  { value: 'FACTURX', title: 'Factur-X / ZUGFeRD' },
+  { value: 'NONE', title: 'None' },
+] as const;

@@ -108,6 +108,11 @@ export const CORE_PERMISSIONS = {
   PROJECTS_TASKS_UPDATE: 'projects.tasks.update',
   PROJECTS_TIME_LOG: 'projects.time.log',
   PROJECTS_TIME_APPROVE: 'projects.time.approve',
+  CALENDAR_READ: 'calendar.read',
+  CALENDAR_CREATE: 'calendar.create',
+  CALENDAR_UPDATE: 'calendar.update',
+  CALENDAR_DELETE: 'calendar.delete',
+  CALENDAR_MANAGE: 'calendar.manage',
 } as const;
 
 export type CorePermission = typeof CORE_PERMISSIONS[keyof typeof CORE_PERMISSIONS];

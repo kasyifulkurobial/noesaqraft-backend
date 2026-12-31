@@ -30,6 +30,11 @@ model Tenant {
   moduleOperationLogs  ModuleOperationLog[]
   contacts             Contact[]
   contactBankAccounts  ContactBankAccount[]
+  partnerIndustries    PartnerIndustry[]
+  partnerBanks         PartnerBank[]
+  geoCountries         GeoCountry[]
+  geoCountryStates     GeoCountryState[]
+  geoCountryGroups     GeoCountryGroup[]
   productCategories    ProductCategory[]
   uomCategories        UomCategory[]
   uoms                 Uom[]
@@ -145,7 +150,14 @@ model Tenant {
   mrpProductions           MrpProduction[]
   currencies               Currency[]
 
-  cashRoundings CashRounding[]
+  cashRoundings       CashRounding[]
+  calendarEventTypes  CalendarEventType[]
+  calendarAlarms      CalendarAlarm[]
+  calendarRecurrences CalendarRecurrence[]
+  calendarEvents      CalendarEvent[]
+  calendarAttendees   CalendarAttendee[]
+  calendarFilters     CalendarFilter[]
+  calendarHolidays    CalendarPublicHoliday[]
   @@map("core_tenants")
 }
 
@@ -186,6 +198,9 @@ model Company {
   auditLogs            AuditLog[]
   contacts             Contact[]
   contactBankAccounts  ContactBankAccount[]
+  partnerIndustries    PartnerIndustry[]
+  partnerBanks         PartnerBank[]
+  geoCountryGroups     GeoCountryGroup[]
   productCategories    ProductCategory[]
   products             Product[]
   productPackagings    ProductPackaging[]
@@ -295,7 +310,14 @@ model Company {
   mrpProductions          MrpProduction[]
   currencyRates           CurrencyRate[]
 
-  cashRoundings CashRounding[]
+  cashRoundings       CashRounding[]
+  calendarEventTypes  CalendarEventType[]
+  calendarAlarms      CalendarAlarm[]
+  calendarRecurrences CalendarRecurrence[]
+  calendarEvents      CalendarEvent[]
+  calendarAttendees   CalendarAttendee[]
+  calendarFilters     CalendarFilter[]
+  calendarHolidays    CalendarPublicHoliday[]
   @@unique([tenantId, code])
   @@index([tenantId])
   @@map("core_companies")
@@ -464,6 +486,7 @@ model User {
   salesOrdersUpdated       SalesOrder[]        @relation("SalesOrderUpdater")
   salesOrdersAssigned      SalesOrder[]        @relation("SalesOrderSalesperson")
   contactsAssigned         Contact[]           @relation("ContactSalesperson")
+  contactsBuyer            Contact[]           @relation("ContactBuyer")
   contactsFollowedUp       Contact[]           @relation("ContactFollowUpUser")
   salesOrdersLocked        SalesOrder[]        @relation("SalesOrderLocker")
   mailLogsCreated          MailLog[]           @relation("MailLogCreator")
@@ -505,6 +528,10 @@ model User {
   chatterMessagesAuthored        ChatterMessage[]         @relation("ChatterMessageAuthor")
   chatterAttachmentsUploaded     ChatterAttachment[]      @relation("ChatterAttachmentUploader")
   withholdingCertificatesCreated WithholdingCertificate[] @relation("WithholdingCertificateCreator")
+  calendarEventsOrganized        CalendarEvent[]          @relation("CalendarEventOrganizer")
+  calendarAttendances            CalendarAttendee[]       @relation("CalendarAttendeeUser")
+  calendarFiltersOwned           CalendarFilter[]         @relation("CalendarFilterOwner")
+  calendarFiltersTarget          CalendarFilter[]         @relation("CalendarFilterTargetUser")
 
   @@unique([tenantId, email])
   @@index([tenantId])
@@ -747,11 +774,27 @@ model Contact {
   /// No automatic reminder before this day
   nextFollowUpDate    DateTime? @db.Date
   memberLevelId       String?
+  /// Odoo 19 Purchase & Invoicing fields
+  buyerId                     String?
+  receiptReminderEmail        Boolean  @default(false)
+  reminderDateBeforeReceipt   Int      @default(1)
+  supplierCurrency            String?  @db.VarChar(10)
+  receivableAccountId         String?
+  payableAccountId            String?
+  autopostBills               String   @default("ASK") @db.VarChar(12)
+  ignoreAbnormalInvoiceAmount Boolean  @default(false)
+  ignoreAbnormalInvoiceDate   Boolean  @default(false)
+  invoiceSendingMethod        String?  @db.VarChar(20)
+  invoiceEdiFormat            String?  @db.VarChar(30)
+  usePartnerCreditLimit       Boolean  @default(false)
 
   image                   ContactImage?
   memberLevel             CrmMemberLevel?          @relation(fields: [memberLevelId], references: [id], onDelete: SetNull)
   salesperson             User?                    @relation("ContactSalesperson", fields: [salespersonId], references: [id], onDelete: SetNull)
+  buyer                   User?                    @relation("ContactBuyer", fields: [buyerId], references: [id], onDelete: SetNull)
   followUpUser            User?                    @relation("ContactFollowUpUser", fields: [followUpUserId], references: [id], onDelete: SetNull)
+  receivableAccount       FinancialAccount?        @relation("ContactReceivableAccount", fields: [receivableAccountId], references: [id], onDelete: SetNull)
+  payableAccount          FinancialAccount?        @relation("ContactPayableAccount", fields: [payableAccountId], references: [id], onDelete: SetNull)
   customerPaymentTerm     PaymentTerm?             @relation("CustomerPaymentTerm", fields: [customerPaymentTermId], references: [id], onDelete: SetNull)
   priceList               PriceList?               @relation(fields: [priceListId], references: [id], onDelete: SetNull)
   deliveryCarrier         DeliveryCarrier?         @relation(fields: [deliveryCarrierId], references: [id], onDelete: SetNull)
@@ -782,8 +825,10 @@ model Contact {
   projects         Project[]         @relation("ProjectCustomer")
   analyticAccounts AnalyticAccount[]
   analyticLines    AnalyticLine[]
-  dunningLogs      DunningLog[]
-  loyaltyCards     LoyaltyCard[]
+  dunningLogs         DunningLog[]
+  loyaltyCards        LoyaltyCard[]
+  calendarAttendances CalendarAttendee[] @relation("CalendarAttendeeContact")
+  calendarFiltersTarget CalendarFilter[] @relation("CalendarFilterTargetContact")
 
   // Lists: filtered by company and active state, sorted by creation date (default) or name
   @@index([tenantId, companyId, isActive, createdAt(sort: Desc)])
@@ -846,26 +891,143 @@ model ContactTag {
 }
 
 model ContactBankAccount {
-  id            String   @id @default(uuid())
-  tenantId      String
-  companyId     String
-  contactId     String
-  bankName      String   @db.VarChar(100)
-  accountNumber String   @db.VarChar(60)
-  accountHolder String   @db.VarChar(150)
-  branch        String?  @db.VarChar(100)
-  isPrimary     Boolean  @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id              String   @id @default(uuid())
+  tenantId        String
+  companyId       String
+  contactId       String
+  bankId          String?
+  bankName        String   @db.VarChar(100)
+  accountNumber   String   @db.VarChar(60)
+  clearingNumber  String?  @db.VarChar(60)
+  accountHolder   String   @db.VarChar(150)
+  branch          String?  @db.VarChar(100)
+  currency        String   @default("IDR") @db.VarChar(10)
+  allowOutPayment Boolean  @default(true)
+  isPrimary       Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  note            String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
-  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  tenant   Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company  Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  contact  Contact      @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  bank     PartnerBank? @relation(fields: [bankId], references: [id], onDelete: SetNull)
   bills    Invoice[]
   payments Payment[]
 
   @@index([tenantId, companyId, contactId])
   @@map("mod_contact_bank_accounts")
+}
+
+/// Odoo 19 res.partner.industry
+model PartnerIndustry {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String
+  name      String   @db.VarChar(100)
+  fullName  String?  @db.VarChar(250)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_partner_industries")
+}
+
+/// Odoo 19 res.bank (+ l10n_us_account intermediary_bank_id)
+model PartnerBank {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  companyId          String
+  name               String   @db.VarChar(120)
+  bic                String?  @db.VarChar(30)
+  intermediaryBankId String?
+  street             String?  @db.VarChar(255)
+  street2            String?  @db.VarChar(255)
+  city               String?  @db.VarChar(100)
+  province           String?  @db.VarChar(100)
+  postalCode         String?  @db.VarChar(20)
+  countryCode        String?  @db.VarChar(10)
+  phone              String?  @db.VarChar(30)
+  email              String?  @db.VarChar(150)
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant           Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company          Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  intermediaryBank PartnerBank?         @relation("BankIntermediary", fields: [intermediaryBankId], references: [id], onDelete: SetNull)
+  intermediaryFor  PartnerBank[]        @relation("BankIntermediary")
+  bankAccounts     ContactBankAccount[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_partner_banks")
+}
+
+/// Odoo 19 res.country, res.country.state, res.country.group
+model GeoCountry {
+  id        String   @id @default(uuid())
+  tenantId  String
+  code      String   @db.VarChar(3)
+  name      String   @db.VarChar(120)
+  phoneCode String?  @db.VarChar(10)
+  currency  String?  @db.VarChar(10)
+  vatLabel  String?  @db.VarChar(40)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  states GeoCountryState[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isActive])
+  @@map("mod_geo_countries")
+}
+
+model GeoCountryState {
+  id        String   @id @default(uuid())
+  tenantId  String
+  countryId String
+  code      String   @db.VarChar(20)
+  name      String   @db.VarChar(120)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  country GeoCountry @relation(fields: [countryId], references: [id], onDelete: Cascade)
+
+  @@unique([countryId, code])
+  @@index([tenantId, countryId])
+  @@map("mod_geo_country_states")
+}
+
+model GeoCountryGroup {
+  id              String   @id @default(uuid())
+  tenantId        String
+  companyId       String
+  name            String   @db.VarChar(120)
+  code            String?  @db.VarChar(30)
+  countryCodes    String[] @default([])
+  excludeStateIds String[] @default([])
+  priceListIds    String[] @default([])
+  isActive        Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_geo_country_groups")
 }
 
 enum PurchaseBillingPolicy {
@@ -1224,6 +1386,7 @@ model PriceListItem {
   minQuantity     Decimal   @default(1) @db.Decimal(15, 4)
   fixedPrice      Decimal?  @db.Decimal(15, 2)
   discountPercent Decimal?  @db.Decimal(5, 2)
+  priceRound      Decimal?  @db.Decimal(15, 2)
   priceSurcharge  Decimal?  @db.Decimal(15, 2)
   startDate       DateTime? @db.Date
   endDate         DateTime? @db.Date
@@ -1372,9 +1535,10 @@ model CrmRecord {
   leadMiningRequest CrmLeadMiningRequest? @relation(fields: [leadMiningRequestId], references: [id], onDelete: SetNull)
   visitRule     CrmVisitRule?  @relation(fields: [visitRuleId], references: [id], onDelete: SetNull)
   recurringPlan CrmRecurringPlan? @relation(fields: [recurringPlanId], references: [id], onDelete: SetNull)
-  activities    CrmActivity[]
-  salesOrders   SalesOrder[]
-  tags          CrmRecordTag[]
+  activities     CrmActivity[]
+  salesOrders    SalesOrder[]
+  tags           CrmRecordTag[]
+  calendarEvents CalendarEvent[] @relation("CrmOpportunityEvents")
 
   @@index([tenantId, companyId, recordType, status])
   @@index([tenantId, companyId, stageId])
@@ -2527,6 +2691,8 @@ model FinancialAccount {
 
   roundingProfits CashRounding[] @relation("CashRoundingProfit")
   roundingLosses  CashRounding[] @relation("CashRoundingLoss")
+  contactsReceivable Contact[]   @relation("ContactReceivableAccount")
+  contactsPayable    Contact[]   @relation("ContactPayableAccount")
   @@unique([companyId, code])
   @@unique([companyId, role])
   @@index([tenantId, companyId, type])
@@ -4517,6 +4683,7 @@ model MailTemplate {
   loyaltyPrograms    LoyaltyProgram[]
   products           Product[]           @relation("ProductInvoiceMailTemplate")
   productTemplates   ProductTemplate[]   @relation("TemplateInvoiceMailTemplate")
+  calendarAlarms     CalendarAlarm[]
 
   @@index([tenantId, companyId, model, isActive])
   @@map("mod_core_mail_templates")
@@ -4889,20 +5056,23 @@ model RecordActivity {
   dueDate        DateTime
   assignedToId   String
   createdById    String
-  status         String    @default("PLANNED") @db.VarChar(20) // 'PLANNED', 'DONE', 'CANCELLED'
-  doneAt         DateTime?
-  feedback       String?   @db.Text
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  status          String    @default("PLANNED") @db.VarChar(20) // 'PLANNED', 'DONE', 'CANCELLED'
+  doneAt          DateTime?
+  feedback        String?   @db.Text
+  calendarEventId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
-  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  company      Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  activityType ActivityType @relation(fields: [activityTypeId], references: [id], onDelete: Cascade)
-  assignedTo   User         @relation("RecordActivityAssignee", fields: [assignedToId], references: [id], onDelete: Cascade)
-  createdBy    User         @relation("RecordActivityCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company       Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  activityType  ActivityType   @relation(fields: [activityTypeId], references: [id], onDelete: Cascade)
+  assignedTo    User           @relation("RecordActivityAssignee", fields: [assignedToId], references: [id], onDelete: Cascade)
+  createdBy     User           @relation("RecordActivityCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  calendarEvent CalendarEvent? @relation("ActivityCalendarEvent", fields: [calendarEventId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, companyId, documentType, documentId])
   @@index([tenantId, companyId, assignedToId, status, dueDate])
+  @@index([calendarEventId])
   @@index([dueDate])
   @@map("mod_core_record_activities")
 }
@@ -6234,4 +6404,230 @@ model CashRounding {
 
   @@index([tenantId, companyId])
   @@map("mod_invoicing_cash_roundings")
+}
+
+// ---------------------------------------------------------------------------
+// Odoo 19 Calendar Module (calendar.event, recurrence, attendee, alarm, type)
+// ---------------------------------------------------------------------------
+
+model CalendarEventType {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String
+  name      String   @db.VarChar(120)
+  colorHex  String   @default("#0F4F9C") @db.VarChar(20)
+  sequence  Int      @default(10)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  events  CalendarEventCategory[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_calendar_event_types")
+}
+
+model CalendarAlarm {
+  id                String   @id @default(uuid())
+  tenantId          String
+  companyId         String
+  name              String   @db.VarChar(120)
+  alarmType         String   @default("NOTIFICATION") @db.VarChar(20) // NOTIFICATION | EMAIL
+  duration          Int      @default(15)
+  interval          String   @default("MINUTES") @db.VarChar(15) // MINUTES | HOURS | DAYS
+  durationMinutes   Int      @default(15)
+  mailTemplateId    String?
+  body              String?  @db.Text
+  notifyResponsible Boolean  @default(false)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  tenant       Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company      Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  mailTemplate MailTemplate?        @relation(fields: [mailTemplateId], references: [id], onDelete: SetNull)
+  events       CalendarEventAlarm[]
+
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_calendar_alarms")
+}
+
+model CalendarRecurrence {
+  id          String    @id @default(uuid())
+  tenantId    String
+  companyId   String
+  name        String    @db.VarChar(255)
+  baseEventId String?
+  eventTz     String    @default("Asia/Jakarta") @db.VarChar(60)
+  rrule       String    @db.VarChar(255)
+  rruleType   String    @default("WEEKLY") @db.VarChar(15) // DAILY | WEEKLY | MONTHLY | YEARLY
+  endType     String    @default("COUNT") @db.VarChar(15) // COUNT | END_DATE | FOREVER
+  interval    Int       @default(1)
+  count       Int       @default(1)
+  mon         Boolean   @default(false)
+  tue         Boolean   @default(false)
+  wed         Boolean   @default(false)
+  thu         Boolean   @default(false)
+  fri         Boolean   @default(false)
+  sat         Boolean   @default(false)
+  sun         Boolean   @default(false)
+  monthBy     String    @default("DATE") @db.VarChar(10) // DATE | DAY
+  day         Int       @default(1)
+  weekday     String?   @db.VarChar(10)
+  byday       String?   @db.VarChar(10)
+  until       DateTime? @db.Date
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  tenant  Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  events  CalendarEvent[]
+
+  @@index([tenantId, companyId])
+  @@map("mod_calendar_recurrences")
+}
+
+model CalendarEvent {
+  id                String   @id @default(uuid())
+  tenantId          String
+  companyId         String
+  name              String   @db.VarChar(255)
+  description       String?  @db.Text
+  notes             String?  @db.Text
+  location          String?  @db.VarChar(255)
+  videocallSource   String   @default("NONE") @db.VarChar(20) // NONE | DISCUSS | CUSTOM
+  videocallLocation String?  @db.VarChar(500)
+  accessToken       String   @db.VarChar(64)
+  organizerId       String?
+  start             DateTime
+  stop              DateTime
+  allday            Boolean  @default(false)
+  duration          Decimal  @default(1.0) @db.Decimal(8, 2)
+  privacy           String   @default("PUBLIC") @db.VarChar(20) // PUBLIC | PRIVATE | CONFIDENTIAL
+  showAs            String   @default("BUSY") @db.VarChar(10) // BUSY | FREE
+  isActive          Boolean  @default(true)
+  documentType      String?  @db.VarChar(50)
+  documentId        String?
+  documentNumber    String?  @db.VarChar(100)
+  opportunityId     String?
+  recurrency        Boolean  @default(false)
+  recurrenceId      String?
+  followRecurrence  Boolean  @default(false)
+  version           Int      @default(1)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  tenant     Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company    Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  organizer  User?                   @relation("CalendarEventOrganizer", fields: [organizerId], references: [id], onDelete: SetNull)
+  opportunity CrmRecord?             @relation("CrmOpportunityEvents", fields: [opportunityId], references: [id], onDelete: SetNull)
+  recurrence CalendarRecurrence?     @relation(fields: [recurrenceId], references: [id], onDelete: SetNull)
+  attendees  CalendarAttendee[]
+  alarms     CalendarEventAlarm[]
+  categories CalendarEventCategory[]
+  activities RecordActivity[]        @relation("ActivityCalendarEvent")
+
+  @@index([tenantId, companyId, isActive, start])
+  @@index([tenantId, companyId, organizerId])
+  @@index([recurrenceId])
+  @@index([opportunityId])
+  @@index([documentType, documentId])
+  @@map("mod_calendar_events")
+}
+
+model CalendarEventAlarm {
+  eventId String
+  alarmId String
+
+  event CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  alarm CalendarAlarm @relation(fields: [alarmId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, alarmId])
+  @@map("mod_calendar_event_alarms")
+}
+
+model CalendarEventCategory {
+  eventId     String
+  eventTypeId String
+
+  event     CalendarEvent     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventType CalendarEventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, eventTypeId])
+  @@map("mod_calendar_event_categories")
+}
+
+model CalendarAttendee {
+  id           String   @id @default(uuid())
+  tenantId     String
+  companyId    String
+  eventId      String
+  userId       String?
+  contactId    String?
+  commonName   String   @db.VarChar(180)
+  email        String?  @db.VarChar(255)
+  phone        String?  @db.VarChar(50)
+  state        String   @default("NEEDS_ACTION") @db.VarChar(20) // NEEDS_ACTION | ACCEPTED | TENTATIVE | DECLINED
+  availability String   @default("BUSY") @db.VarChar(10)
+  accessToken  String   @db.VarChar(64)
+  isOrganizer  Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant  Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user    User?         @relation("CalendarAttendeeUser", fields: [userId], references: [id], onDelete: SetNull)
+  contact Contact?      @relation("CalendarAttendeeContact", fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([eventId])
+  @@index([tenantId, companyId, userId])
+  @@index([tenantId, companyId, contactId])
+  @@map("mod_calendar_attendees")
+}
+
+model CalendarFilter {
+  id              String   @id @default(uuid())
+  tenantId        String
+  companyId       String
+  userId          String
+  targetUserId    String?
+  targetContactId String?
+  active          Boolean  @default(true)
+  colorHex        String   @default("#0F4F9C") @db.VarChar(20)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company       Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  owner         User     @relation("CalendarFilterOwner", fields: [userId], references: [id], onDelete: Cascade)
+  targetUser    User?    @relation("CalendarFilterTargetUser", fields: [targetUserId], references: [id], onDelete: Cascade)
+  targetContact Contact? @relation("CalendarFilterTargetContact", fields: [targetContactId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, companyId, userId])
+  @@map("mod_calendar_filters")
+}
+
+model CalendarPublicHoliday {
+  id          String   @id @default(uuid())
+  tenantId    String
+  companyId   String
+  name        String   @db.VarChar(180)
+  date        DateTime @db.Date
+  countryCode String   @default("ID") @db.VarChar(5)
+  holidayType String   @default("NATIONAL") @db.VarChar(25) // NATIONAL | COLLECTIVE_LEAVE | COMPANY
+  notes       String?  @db.VarChar(255)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, date, name])
+  @@index([tenantId, companyId, date])
+  @@map("mod_calendar_public_holidays")
 }

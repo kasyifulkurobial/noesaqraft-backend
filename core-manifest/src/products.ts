@@ -222,6 +222,7 @@ export interface PriceListItemDto {
   minQuantity?: number | string | null;
   fixedPrice: string | null;
   discountPercent: string | null;
+  priceRound?: string | null;
   priceSurcharge?: string | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -269,6 +270,7 @@ export interface PriceListPayload {
     minQuantity?: number | null;
     fixedPrice?: number | null;
     discountPercent?: number | null;
+    priceRound?: number | null;
     priceSurcharge?: number | null;
     startDate?: string | null;
     endDate?: string | null;

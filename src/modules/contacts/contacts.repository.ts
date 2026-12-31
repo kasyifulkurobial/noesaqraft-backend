@@ -22,6 +22,7 @@ function profileColumns(dto: ContactProfileDto) {
   return {
     jobPosition: text(dto.jobPosition),
     industry: text(dto.industry),
+    memberLevelId: ref(dto.memberLevelId),
     companyRegistry: text(dto.companyRegistry),
     salespersonId: ref(dto.salespersonId),
     customerPaymentTermId: ref(dto.customerPaymentTermId),
@@ -30,7 +31,19 @@ function profileColumns(dto: ContactProfileDto) {
     deliveryCarrierId: ref(dto.deliveryCarrierId),
     avalaraPartnerCode: text(dto.avalaraPartnerCode),
     avalaraExemption: ref(dto.avalaraExemption),
+    buyerId: ref(dto.buyerId),
+    receiptReminderEmail: dto.receiptReminderEmail,
+    reminderDateBeforeReceipt: dto.reminderDateBeforeReceipt,
+    supplierCurrency: text(dto.supplierCurrency),
     tax1099Box: ref(dto.tax1099Box),
+    receivableAccountId: ref(dto.receivableAccountId),
+    payableAccountId: ref(dto.payableAccountId),
+    autopostBills: dto.autopostBills,
+    ignoreAbnormalInvoiceAmount: dto.ignoreAbnormalInvoiceAmount,
+    ignoreAbnormalInvoiceDate: dto.ignoreAbnormalInvoiceDate,
+    invoiceSendingMethod: ref(dto.invoiceSendingMethod),
+    invoiceEdiFormat: ref(dto.invoiceEdiFormat),
+    usePartnerCreditLimit: dto.usePartnerCreditLimit,
     peppolScheme: ref(dto.peppolScheme),
     peppolId: text(dto.peppolId),
     saleWarning: text(dto.saleWarning),
@@ -44,11 +57,15 @@ function profileColumns(dto: ContactProfileDto) {
 function normalizeBankAccounts(items: CreateContactBankAccountDto[]) {
   const valid = items
     .map((b) => ({
+      bankId: b.bankId || null,
       bankName: b.bankName.trim(),
       accountNumber: b.accountNumber.trim(),
       accountHolder: b.accountHolder.trim(),
       branch: b.branch?.trim() || null,
+      currency: b.currency?.trim() || 'IDR',
+      allowOutPayment: b.allowOutPayment !== false,
       isPrimary: Boolean(b.isPrimary),
+      isActive: b.isActive !== false,
     }))
     .filter((b) => b.bankName && b.accountNumber && b.accountHolder);
 
@@ -92,6 +109,7 @@ export class ContactsRepository {
           select: { city: true, province: true, street: true },
         },
         tags: { select: { tag: { select: { id: true, name: true, colorHex: true } } } },
+        memberLevel: { select: { id: true, name: true } },
         image: { select: { updatedAt: true } },
       },
     });
@@ -116,7 +134,11 @@ export class ContactsRepository {
         priceList: { select: { name: true } },
         deliveryCarrier: { select: { name: true } },
         fiscalPosition: { select: { name: true } },
+        memberLevel: { select: { name: true } },
         salesperson: { select: { fullName: true } },
+        buyer: { select: { fullName: true } },
+        receivableAccount: { select: { code: true, name: true } },
+        payableAccount: { select: { code: true, name: true } },
         followUpUser: { select: { fullName: true } },
         image: { select: { updatedAt: true } },
         parentContact: {
@@ -244,11 +266,15 @@ export class ContactsRepository {
               tenantId,
               companyId,
               contactId: created.id,
+              bankId: b.bankId,
               bankName: b.bankName,
               accountNumber: b.accountNumber,
               accountHolder: b.accountHolder,
               branch: b.branch,
+              currency: b.currency,
+              allowOutPayment: b.allowOutPayment,
               isPrimary: b.isPrimary,
+              isActive: b.isActive,
             })),
           });
         }
@@ -397,11 +423,34 @@ export class ContactsRepository {
             keep.add(found.id);
             await tx.contactBankAccount.update({
               where: { id: found.id },
-              data: { bankName: b.bankName, accountNumber: b.accountNumber, accountHolder: b.accountHolder, branch: b.branch, isPrimary: b.isPrimary },
+              data: {
+                bankId: b.bankId,
+                bankName: b.bankName,
+                accountNumber: b.accountNumber,
+                accountHolder: b.accountHolder,
+                branch: b.branch,
+                currency: b.currency,
+                allowOutPayment: b.allowOutPayment,
+                isPrimary: b.isPrimary,
+                isActive: b.isActive,
+              },
             });
           } else {
             await tx.contactBankAccount.create({
-              data: { tenantId, companyId, contactId: id, bankName: b.bankName, accountNumber: b.accountNumber, accountHolder: b.accountHolder, branch: b.branch, isPrimary: b.isPrimary },
+              data: {
+                tenantId,
+                companyId,
+                contactId: id,
+                bankId: b.bankId,
+                bankName: b.bankName,
+                accountNumber: b.accountNumber,
+                accountHolder: b.accountHolder,
+                branch: b.branch,
+                currency: b.currency,
+                allowOutPayment: b.allowOutPayment,
+                isPrimary: b.isPrimary,
+                isActive: b.isActive,
+              },
             });
           }
         }

@@ -4,11 +4,21 @@ export type ContactType = 'PERSON' | 'COMPANY';
 
 export interface ContactBankAccountDto {
   id?: string;
+  contactId?: string;
+  contactName?: string | null;
+  companyId?: string;
+  companyName?: string | null;
+  bankId?: string | null;
   bankName: string;
   accountNumber: string;
+  clearingNumber?: string | null;
   accountHolder: string;
   branch?: string | null;
+  currency?: string;
+  allowOutPayment?: boolean;
   isPrimary?: boolean;
+  isActive?: boolean;
+  note?: string | null;
 }
 
 export type ContactAddressType = 'CONTACT' | 'INVOICE' | 'DELIVERY' | 'OTHER';
@@ -71,6 +81,9 @@ export interface ContactListItemDto {
   /** When the photo or logo was last set; null = none */
   imageUpdatedAt?: string | null;
   tags?: ContactTagRef[];
+  loyaltyPoints?: number;
+  memberLevelId?: string | null;
+  memberLevelName?: string | null;
   /** Tax identity; numbers are stored as digits only */
   taxIdType: TaxIdType | null;
   taxIdNumber: string | null;
@@ -86,6 +99,7 @@ export interface ContactListItemDto {
 export interface ContactProfileFields {
   jobPosition?: string | null;
   industry?: string | null;
+  memberLevelId?: string | null;
   /** Company registration number, when it differs from the tax number */
   companyRegistry?: string | null;
   /** What a new quotation or invoice of this customer starts with */
@@ -97,7 +111,21 @@ export interface ContactProfileFields {
   /** Customer code and exemption reason in Avalara */
   avalaraPartnerCode?: string | null;
   avalaraExemption?: string | null;
+  /** Default purchase settings */
+  buyerId?: string | null;
+  receiptReminderEmail?: boolean;
+  reminderDateBeforeReceipt?: number;
+  supplierCurrency?: string | null;
   tax1099Box?: string | null;
+  /** Accounting / Invoicing configuration */
+  receivableAccountId?: string | null;
+  payableAccountId?: string | null;
+  autopostBills?: 'ALWAYS' | 'ASK' | 'NEVER';
+  ignoreAbnormalInvoiceAmount?: boolean;
+  ignoreAbnormalInvoiceDate?: boolean;
+  invoiceSendingMethod?: 'EMAIL' | 'POST' | 'EINVOICE' | null;
+  invoiceEdiFormat?: string | null;
+  usePartnerCreditLimit?: boolean;
   /** Address on the Peppol network: scheme (EAS) and number */
   peppolScheme?: string | null;
   peppolId?: string | null;
@@ -121,6 +149,9 @@ export interface ContactDetailDto extends ContactListItemDto, ContactProfileFiel
   vendorPaymentMethod?: string | null;
   fiscalPositionName?: string | null;
   salespersonName?: string | null;
+  buyerName?: string | null;
+  receivableAccountName?: string | null;
+  payableAccountName?: string | null;
   customerPaymentTermName?: string | null;
   priceListName?: string | null;
   deliveryCarrierName?: string | null;
@@ -150,4 +181,63 @@ export interface PaginatedContactsResponse {
   page: number;
   limit: number;
   totalPages: number;
+}
+
+export interface PartnerIndustryDto {
+  id: string;
+  name: string;
+  fullName: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PartnerBankDto {
+  id: string;
+  name: string;
+  bic: string | null;
+  intermediaryBankId?: string | null;
+  intermediaryBankName?: string | null;
+  street: string | null;
+  street2: string | null;
+  city: string | null;
+  province: string | null;
+  postalCode: string | null;
+  countryCode: string | null;
+  phone: string | null;
+  email: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GeoCountryDto {
+  id: string;
+  code: string;
+  name: string;
+  phoneCode: string | null;
+  currency: string | null;
+  vatLabel: string | null;
+  isActive: boolean;
+  statesCount?: number;
+}
+
+export interface GeoCountryStateDto {
+  id: string;
+  countryId: string;
+  countryCode?: string;
+  countryName?: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+}
+
+export interface GeoCountryGroupDto {
+  id: string;
+  name: string;
+  code: string | null;
+  countryCodes: string[];
+  excludeStateIds?: string[];
+  priceListIds: string[];
+  isActive: boolean;
 }

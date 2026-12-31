@@ -534,6 +534,7 @@ export class CrmService {
     if (query.priorityStars !== undefined) where.priorityStars = query.priorityStars;
     if (query.ownerId) where.ownerId = query.ownerId;
     if (query.teamId) where.teamId = query.teamId;
+    if (query.contactId) where.contactId = query.contactId;
     if (query.source) where.source = query.source;
     if (query.leadMiningRequestId) where.leadMiningRequestId = query.leadMiningRequestId;
     if (query.visitRuleId) where.visitRuleId = query.visitRuleId;
@@ -1057,6 +1058,7 @@ export class CrmService {
     if (query.priorityStars !== undefined) where.priorityStars = query.priorityStars;
     if (query.ownerId) where.ownerId = query.ownerId;
     if (query.teamId) where.teamId = query.teamId;
+    if (query.contactId) where.contactId = query.contactId;
     if (query.source) where.source = query.source;
     if (query.leadMiningRequestId) where.leadMiningRequestId = query.leadMiningRequestId;
     if (query.visitRuleId) where.visitRuleId = query.visitRuleId;

@@ -92,6 +92,7 @@ export interface RecordActivityDto {
   urgency: ActivityUrgency;
   doneAt: string | null;
   feedback: string | null;
+  calendarEventId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -105,6 +106,7 @@ export interface CreateRecordActivityDto {
   note?: string | null;
   dueDate: string; // YYYY-MM-DD
   assignedToId?: string;
+  calendarEventId?: string | null;
 }
 
 export interface UpdateRecordActivityDto extends Partial<CreateRecordActivityDto> {}

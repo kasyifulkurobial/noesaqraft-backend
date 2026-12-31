@@ -40,6 +40,7 @@ function computeRulePrice(
     base?: string | null;
     fixedPrice?: Prisma.Decimal | null;
     discountPercent?: Prisma.Decimal | null;
+    priceRound?: Prisma.Decimal | null;
     priceSurcharge?: Prisma.Decimal | null;
   },
   salePrice: Prisma.Decimal,
@@ -52,9 +53,13 @@ function computeRulePrice(
   const basePrice = item.base === 'STANDARD_PRICE' ? purchasePrice : salePrice;
   if (method === 'FORMULA') {
     const disc = item.discountPercent ?? new Prisma.Decimal(0);
+    const round = item.priceRound ?? new Prisma.Decimal(0);
     const surcharge = item.priceSurcharge ?? new Prisma.Decimal(0);
-    const afterDisc = basePrice.mul(new Prisma.Decimal(100).sub(disc)).div(100);
-    return Prisma.Decimal.max(0, money(afterDisc.add(surcharge)));
+    let price = basePrice.mul(new Prisma.Decimal(100).sub(disc)).div(100);
+    if (round.gt(0)) {
+      price = price.div(round).toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP).mul(round);
+    }
+    return Prisma.Decimal.max(0, money(price.add(surcharge)));
   }
   const disc = item.discountPercent ?? new Prisma.Decimal(0);
   return money(basePrice.mul(new Prisma.Decimal(100).sub(disc)).div(100));
@@ -144,6 +149,7 @@ export class ProductPriceListsService implements OnModuleInit {
       minQuantity: Number(i.minQuantity ?? 1),
       fixedPrice: i.fixedPrice?.toFixed(2) ?? null,
       discountPercent: i.discountPercent?.toFixed(2) ?? null,
+      priceRound: i.priceRound?.toFixed(2) ?? null,
       priceSurcharge: i.priceSurcharge?.toFixed(2) ?? null,
       startDate: isoDay(i.startDate),
       endDate: isoDay(i.endDate),
@@ -343,6 +349,7 @@ export class ProductPriceListsService implements OnModuleInit {
               minQuantity: i.minQuantity,
               fixedPrice: i.fixedPrice,
               discountPercent: i.discountPercent,
+              priceRound: i.priceRound,
               priceSurcharge: i.priceSurcharge,
               startDate: i.startDate,
               endDate: i.endDate,
@@ -519,10 +526,11 @@ export class ProductPriceListsService implements OnModuleInit {
       const computePrice = i.computePrice || (i.fixedPrice !== undefined && i.fixedPrice !== null ? 'FIXED' : 'DISCOUNT');
       const fixed = i.fixedPrice !== undefined && i.fixedPrice !== null;
       const discount = i.discountPercent !== undefined && i.discountPercent !== null;
+      const round = i.priceRound !== undefined && i.priceRound !== null;
 
       if (computePrice === 'FORMULA') {
-        if (!discount && (i.priceSurcharge === undefined || i.priceSurcharge === null)) {
-          throw new BadRequestException('Formula rules require a discount percentage or extra fee');
+        if (!discount && !round && (i.priceSurcharge === undefined || i.priceSurcharge === null)) {
+          throw new BadRequestException('Formula rules require a discount percentage, rounding precision, or extra fee');
         }
       } else if (computePrice === 'FIXED') {
         if (!fixed || discount) throw new BadRequestException('Every line must have a fixed price or a discount, not both');
@@ -542,6 +550,7 @@ export class ProductPriceListsService implements OnModuleInit {
         minQuantity: new Prisma.Decimal(i.minQuantity ?? 1),
         fixedPrice: computePrice === 'FIXED' ? new Prisma.Decimal(i.fixedPrice!) : null,
         discountPercent: computePrice !== 'FIXED' && discount ? new Prisma.Decimal(i.discountPercent!) : null,
+        priceRound: computePrice === 'FORMULA' && round ? new Prisma.Decimal(i.priceRound!) : null,
         priceSurcharge: computePrice === 'FORMULA' && i.priceSurcharge !== undefined && i.priceSurcharge !== null ? new Prisma.Decimal(i.priceSurcharge) : null,
         startDate: i.startDate ? day(i.startDate) : null,
         endDate: i.endDate ? day(i.endDate) : null,

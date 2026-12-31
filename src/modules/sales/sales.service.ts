@@ -83,11 +83,12 @@ function priceFromList(
   if (compute === 'FIXED') return { price: new Prisma.Decimal(rule.fixedPrice ?? salePrice), discount: null };
   if (compute === 'FORMULA') {
     const base = rule.base === 'STANDARD_PRICE' ? new Prisma.Decimal(product.purchasePrice ?? 0) : salePrice;
-    const price = base
-      .mul(new Prisma.Decimal(100).sub(rule.discountPercent ?? 0))
-      .div(100)
-      .add(rule.priceSurcharge ?? 0)
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    let computed = base.mul(new Prisma.Decimal(100).sub(rule.discountPercent ?? 0)).div(100);
+    const round = rule.priceRound ? new Prisma.Decimal(rule.priceRound) : new Prisma.Decimal(0);
+    if (round.gt(0)) {
+      computed = computed.div(round).toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP).mul(round);
+    }
+    const price = computed.add(rule.priceSurcharge ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     return { price: Prisma.Decimal.max(0, price), discount: null };
   }
   return { price: salePrice, discount: rule.discountPercent === null ? null : new Prisma.Decimal(rule.discountPercent) };

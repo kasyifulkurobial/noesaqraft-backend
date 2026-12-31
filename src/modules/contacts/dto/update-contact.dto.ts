@@ -17,7 +17,7 @@ import {
   Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
+import { PHONE_MESSAGE, PHONE_PATTERN, TAX_ID_TYPES, type TaxIdType } from '@nusa-erp/core-manifest';
 import {
   CREDIT_LIMIT_MAX,
   WEBSITE_MESSAGE,
@@ -44,13 +44,17 @@ export class UpdateContactDto extends ContactProfileDto {
   email?: string;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsString()
   @MaxLength(30)
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsString()
   @MaxLength(30)
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   mobile?: string;
 
   @IsOptional()

@@ -772,6 +772,10 @@ export class QueryCrmRecordDto {
   @IsOptional()
   tagId?: string;
 
+  @IsString()
+  @IsOptional()
+  contactId?: string;
+
   @IsBoolean()
   @IsOptional()
   @Transform(({ value }) => value === true || value === 'true' || value === '1')

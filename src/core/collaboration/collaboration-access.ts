@@ -12,12 +12,14 @@ const READ_PERMISSION_BY_DOCUMENT_TYPE: Record<string, string> = {
   INVOICE: 'invoicing.read',
   VENDOR_BILL: 'invoicing.read',
   CONTACT: 'contacts.read',
+  BANK_ACCOUNT: 'contacts.financial',
   FOLLOW_UP: 'accounting.read',
   POS_RECEIPT: 'pos.read',
   PAYMENT_RECEIPT: 'invoicing.payments.read',
   BATCH_PAYMENT: 'invoicing.payments.read',
   PROJECT: 'projects.read',
   PROJECT_TASK: 'projects.read',
+  CALENDAR_EVENT: 'calendar.read',
 };
 
 /** An actor without `permissions` is an internal caller (a service tracking changes), not a request: not restricted. */

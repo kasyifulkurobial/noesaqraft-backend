@@ -37,6 +37,7 @@ import { ManufacturingModule } from './modules/manufacturing/manufacturing.modul
 import { DomainEventsModule } from './core/events/domain-events.module';
 import { LicensingModule } from './core/licensing/licensing.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { CalendarModule } from './modules/calendar/calendar.module';
 
 @Module({
   imports: [
@@ -87,6 +88,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     ProjectsModule,
     ManufacturingModule,
     AnalyticsModule,
+    CalendarModule,
   ],
 })
 export class AppModule {}

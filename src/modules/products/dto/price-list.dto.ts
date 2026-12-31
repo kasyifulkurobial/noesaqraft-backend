@@ -54,6 +54,13 @@ export class PriceListItemInputDto {
 
   @IsOptional()
   @Type(() => Number)
+  @IsNumber(MONEY, { message: 'The rounding precision must be a number (max. 2 decimals)' })
+  @Min(0, { message: 'The rounding precision cannot be negative' })
+  @Max(AMOUNT_MAX)
+  priceRound?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
   @IsNumber(MONEY, { message: 'The surcharge must be a number (max. 2 decimals)' })
   @Min(-AMOUNT_MAX)
   @Max(AMOUNT_MAX)
