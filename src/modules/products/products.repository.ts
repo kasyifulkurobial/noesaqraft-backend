@@ -86,6 +86,9 @@ export class ProductsRepository {
         invoiceMailTemplate: {
           select: { id: true, name: true },
         },
+        responsible: {
+          select: { fullName: true },
+        },
         productTagLinks: {
           include: { tag: { select: { id: true, name: true, color: true } } },
         },

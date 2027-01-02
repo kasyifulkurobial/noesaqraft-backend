@@ -108,6 +108,9 @@ test('Nusa ERP — Inventory Operation Types Kanban Overview (Odoo 19 Parity)', 
 
     // The default warehouse is the one of the first active receipt type (findFirst without an order follows the physical row order,
     // which any update of a warehouse row changes)
+    // Opening the overview is enough: every card has a real operation type behind it
+    const cards = (await api('GET', '/inventory/overview', { token })).data.operationCards;
+    assert.ok(cards.length > 0 && cards.every((c) => c.operationTypeId), 'the cards of a company that never opened its operation types');
     const firstReceiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: user.activeCompanyId, type: 'RECEIPT', isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
     warehouse = await prisma.warehouse.findUniqueOrThrow({ where: { id: firstReceiptType.warehouseId } });
     assert.ok(warehouse, 'Warehouse found');

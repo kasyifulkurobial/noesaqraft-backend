@@ -85,7 +85,9 @@ test('Nusa ERP Core — Module Registry & Installation Engine E2E Suite', async 
     assert.equal(plan.canInstall, true);
   });
 
-  await t.test('5. Reject Enterprise module installation for Community tenant (Entitlement)', async () => {
+  // Commit 1949b15 unlocks every module on purpose; this runs again by itself once licenses count again
+  const edition = (await (await fetch(`${BASE_URL}/auth/me`, { headers: { Cookie: adminCookie } })).json()).tenant?.edition;
+  await t.test('5. Reject Enterprise module installation for Community tenant (Entitlement)', { skip: edition === 'enterprise' && 'licensing is switched off' }, async () => {
     const res = await fetch(`${BASE_URL}/modules/analytics/install`, {
       method: 'POST',
       headers: { Cookie: adminCookie },

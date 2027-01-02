@@ -156,6 +156,7 @@ Akun ini hanya untuk development. Jangan dipakai di produksi.
 | `CRM_ASSIGNMENT_INTERVAL_MINUTES` | `360` | Jadwal penugasan lead (0 = mati) |
 | `INVOICE_AUTO_POST_INTERVAL_MINUTES` | `60` | Jadwal posting otomatis bill dan refund vendor (0 = mati) |
 | `INVENTORY_RESERVATION_INTERVAL_MINUTES` | `60` | Jadwal reservasi stok berdasarkan tanggal (0 = mati) |
+| `REORDERING_INTERVAL_MINUTES` | `60` | Jadwal pesan ulang dari reordering rule otomatis (0 = mati) |
 | `LOGIN_RATE_LIMIT` | `30` | Batas login per menit (naikkan untuk uji otomatis) |
 | `SMTP_HOST` / `SMTP_PORT` | — | Server SMTP untuk email dokumen (Quotation, Invoice, follow-up). Tanpa keduanya, pengiriman gagal dengan 503 (dicatat `FAILED`) |
 | `SMTP_USER` / `SMTP_PASS` | — | Login SMTP (kosongkan untuk server tanpa autentikasi). Rahasia: jangan di-commit |

@@ -7,6 +7,8 @@ import {
   Logger,
 } from '@nestjs/common';
 import { readImageUpload } from '../../common/uploads';
+import type { PartnerWarningDto, PartnerWarningKind } from '@nusa-erp/core-manifest';
+import { partnerWarnings } from '../../common/partner-warnings';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { assertOwned } from '../../core/commercial/ownership';
 import { AuditService, providedFields } from '../../core/audit/audit.service';
@@ -28,6 +30,10 @@ export class ContactsService {
     private readonly contactsRepo: ContactsRepository,
     private readonly audit: AuditService,
   ) {}
+
+  warnings(companyId: string, id: string, kind: PartnerWarningKind): Promise<PartnerWarningDto[]> {
+    return partnerWarnings(this.prisma, companyId, id, kind);
+  }
 
   /**
    * Verify that the Contacts module is installed and active for the tenant
@@ -292,6 +298,7 @@ export class ContactsService {
       peppolId: contact.peppolId,
       saleWarning: contact.saleWarning,
       purchaseWarning: contact.purchaseWarning,
+      transferWarning: contact.transferWarning,
       followUpMode: contact.followUpMode as 'AUTOMATIC' | 'MANUAL',
       followUpUserId: contact.followUpUserId,
       followUpUserName: contact.followUpUser?.fullName ?? null,

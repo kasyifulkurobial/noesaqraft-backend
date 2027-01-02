@@ -115,7 +115,7 @@ test('Nusa ERP — Tax identity and company profile E2E (Phase 17.1)', async (t)
   await t.test('profile update validates and normalises the tax identity', async () => {
     const patch = (body, token = ctx.admin) => api('PATCH', `/companies/${ctx.hq}`, { token, body });
     rejects(await patch({ npwp: '12345' }), /NPWP/, 'short NPWP');
-    rejects(await patch({ npwp: '', isPkp: true }), /PKP/, 'PKP without NPWP');
+    rejects(await patch({ npwp: '', nitku: '', isPkp: true }), /PKP/, 'PKP without NPWP');
     rejects(await patch({ npwp: '01.234.567.8-901.000', nitku: '0099999999999999000000' }), /NITKU/, 'NITKU of another NPWP');
     rejects(await patch({ email: 'bukan-email' }), /email/i, 'invalid e-mail');
     rejects(await patch({ unknownField: 1 }), null, 'unknown fields are rejected');

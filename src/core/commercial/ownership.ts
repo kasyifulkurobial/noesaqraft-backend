@@ -21,6 +21,7 @@ const COMPANY_OWNED = {
   activityType: 'activity type',
   subscriptionPlan: 'subscription plan',
   warehouse: 'warehouse',
+  stockRoute: 'route',
   contact: 'contact',
 } as const;
 

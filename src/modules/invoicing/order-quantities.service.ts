@@ -2,6 +2,7 @@ import { readDistribution } from '../../core/analytics/analytic-distribution';
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { Invoice, InvoiceLine, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { InvoicingRepository } from './invoicing.repository';
 import { OrderFulfilmentService, PurchaseLineQuantities, SalesLineQuantities } from '../../core/events/order-fulfilment.service';
 import { ZERO, formatIdr } from './invoicing.constants';
@@ -26,6 +27,8 @@ export interface OrderLineInfo {
   discountPercent: Prisma.Decimal;
   uomFactor: Prisma.Decimal;
   baseFactor: Prisma.Decimal | null;
+  /** What the base unit of the product can be counted in */
+  basePrecision: Prisma.Decimal | null;
   /** The order line's tax snapshot, carried onto invoice lines */
   tax: TaxSnapshot;
   /** Analytic tags of a purchase order line, copied onto the vendor bill line */
@@ -38,7 +41,7 @@ const LINE_INCLUDE = {
       productType: true,
       purchasePolicy: true,
       salesInvoicePolicy: true,
-      baseUom: { select: { conversionFactor: true } },
+      baseUom: { select: { conversionFactor: true, roundingPrecision: true } },
     },
   },
   uom: { select: { conversionFactor: true } },
@@ -126,6 +129,7 @@ export class OrderQuantitiesService implements OnModuleInit {
       discountPercent: l.discountPercent,
       uomFactor: l.uom!.conversionFactor,
       baseFactor: l.product?.baseUom.conversionFactor ?? null,
+      basePrecision: l.product?.baseUom.roundingPrecision ?? null,
       tax: snapshotOfLine(l),
       analyticDistribution: readDistribution(l.analyticDistribution),
     };
@@ -248,33 +252,57 @@ export class OrderQuantitiesService implements OnModuleInit {
     return result;
   }
 
-  /** Quantity actually delivered/received by completed Inventory operations (returns taken off), in the order line's unit. */
-  async shippedQuantities(db: Db, kind: OrderKind, lines: OrderLineInfo[]): Promise<Map<string, Prisma.Decimal>> {
-    return this.movedQuantities(db, kind, lines.filter((l) => l.productType === 'GOODS' && l.baseFactor), 'NET');
+  /**
+   * Quantity actually delivered/received by completed Inventory operations (returns taken off), in the order line's unit. A kit counts
+   * once all its components moved; STARTED counts it from the first one, for what may no longer change on the order. `before`: only what
+   * moved up to that moment.
+   */
+  async shippedQuantities(db: Db, kind: OrderKind, lines: OrderLineInfo[], mode: 'NET' | 'STARTED' = 'NET', before: Date | null = null): Promise<Map<string, Prisma.Decimal>> {
+    return this.movedQuantities(db, kind, lines.filter((l) => l.productType === 'GOODS' && l.baseFactor), mode, before);
   }
 
   /** NET: deliveries/receipts minus their returns; RETURNED: only what the returns took back */
-  private async movedQuantities(db: Db, kind: OrderKind, goods: OrderLineInfo[], mode: 'NET' | 'RETURNED'): Promise<Map<string, Prisma.Decimal>> {
+  private async movedQuantities(db: Db, kind: OrderKind, goods: OrderLineInfo[], mode: 'NET' | 'RETURNED' | 'STARTED', before: Date | null = null): Promise<Map<string, Prisma.Decimal>> {
     const result = new Map<string, Prisma.Decimal>();
     if (goods.length === 0) return result;
-    const col = Prisma.raw(kind === 'sales' ? 'l."salesOrderLineId"' : 'l."purchaseOrderLineId"');
-    const sum = Prisma.raw(
-      mode === 'NET'
-        ? 'SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN -m."baseQuantity" ELSE m."baseQuantity" END)'
-        : 'SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN m."baseQuantity" ELSE 0 END)',
-    );
-    const rows = await db.$queryRaw<Array<{ lineId: string; qty: Prisma.Decimal }>>`
-      SELECT ${col} AS "lineId", ${sum} AS qty
+    const link = kind === 'sales' ? ('salesOrderLineId' as const) : ('purchaseOrderLineId' as const);
+    const col = Prisma.raw(`l."${link}"`);
+    const rows = await db.$queryRaw<Array<{ lineId: string; productId: string; sent: Prisma.Decimal; returned: Prisma.Decimal }>>`
+      SELECT ${col} AS "lineId", l."productId",
+        SUM(CASE WHEN o."returnOfId" IS NULL THEN m."baseQuantity" ELSE 0 END) AS sent,
+        SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN m."baseQuantity" ELSE 0 END) AS returned
       FROM mod_inventory_movements m
       JOIN mod_inventory_operation_lines l ON l.id = m."operationLineId"
       JOIN mod_inventory_operations o ON o.id = m."operationId"
       -- only the documents that move goods to or from the outside (and their returns): the internal steps of a multi-step route (pick,
       -- pack, store) carry the same order line and would count the same goods once per step
-      WHERE ${col} IN (${Prisma.join(goods.map((g) => g.id))}) AND (o.type IN ('DELIVERY', 'RECEIPT') OR (o."returnOfId" IS NOT NULL AND EXISTS (SELECT 1 FROM mod_inventory_operations src WHERE src.id = o."returnOfId" AND src.type IN ('DELIVERY', 'RECEIPT'))))
-      GROUP BY ${col}`;
-    for (const r of rows) {
-      const line = goods.find((g) => g.id === r.lineId)!;
-      result.set(r.lineId, new Prisma.Decimal(r.qty).mul(line.baseFactor!).div(line.uomFactor).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP));
+      WHERE ${col} IN (${Prisma.join(goods.map((g) => g.id))}) AND (o.type IN ('DELIVERY', 'RECEIPT', 'DROPSHIP') OR (o."returnOfId" IS NOT NULL AND EXISTS (SELECT 1 FROM mod_inventory_operations src WHERE src.id = o."returnOfId" AND src.type IN ('DELIVERY', 'RECEIPT', 'DROPSHIP'))))
+        ${before ? Prisma.sql`AND m."effectiveAt" < ${utcTimestamp(before)}` : Prisma.empty}
+      GROUP BY ${col}, l."productId"`;
+    const kits = await db.orderLineKitComponent.findMany({ where: { [link]: { in: goods.map((g) => g.id) } } });
+    for (const line of goods) {
+      const own = rows.filter((r) => r.lineId === line.id).map((r) => ({ productId: r.productId, sent: new Prisma.Decimal(r.sent), returned: new Prisma.Decimal(r.returned) }));
+      if (own.length === 0) continue;
+      const parts = kits.filter((k) => k[link] === line.id);
+      let base: Prisma.Decimal;
+      if (parts.length === 0) {
+        const total = (of: 'sent' | 'returned') => own.reduce((acc, r) => acc.add(r[of]), ZERO);
+        base = mode === 'RETURNED' ? total('returned') : total('sent').sub(total('returned'));
+      } else {
+        // Odoo _compute_kit_quantities: how many kits each component is enough for; the scarcest decides, and only whole kits count
+        const ordered = line.quantity.mul(line.uomFactor).div(line.baseFactor!);
+        const step = line.basePrecision?.gt(0) ? line.basePrecision : new Prisma.Decimal(1);
+        const kitsOf = (moved: (r: (typeof own)[number]) => Prisma.Decimal) =>
+          parts.map((p) => own.filter((r) => r.productId === p.productId).reduce((acc, r) => acc.add(moved(r)), ZERO).mul(p.kitQuantity).div(p.baseQuantity));
+        const whole = (kitCounts: Prisma.Decimal[]) => {
+          const least = Prisma.Decimal.min(...kitCounts);
+          // A component is rounded up to its unit, so it can be enough for more kits than were sold
+          return least.gte(ordered) ? ordered : least.div(step).toDecimalPlaces(0, Prisma.Decimal.ROUND_FLOOR).mul(step);
+        };
+        const net = kitsOf((r) => r.sent.sub(r.returned));
+        base = mode === 'NET' ? whole(net) : mode === 'RETURNED' ? whole(kitsOf((r) => r.sent)).sub(whole(net)) : Prisma.Decimal.min(ordered, Prisma.Decimal.max(...net).div(step).toDecimalPlaces(0, Prisma.Decimal.ROUND_CEIL).mul(step));
+      }
+      result.set(line.id, base.mul(line.baseFactor!).div(line.uomFactor).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP));
     }
     return result;
   }

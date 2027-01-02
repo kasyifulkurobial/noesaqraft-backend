@@ -27,6 +27,8 @@ const configInclude = {
 
 type OperationTypeRow = Prisma.OperationTypeConfigGetPayload<{ include: typeof configInclude }>;
 
+const RETURN_TYPE_OF: Partial<Record<StockOperationType, StockOperationType>> = { DELIVERY: 'RECEIPT', RECEIPT: 'DELIVERY', INTERNAL_TRANSFER: 'INTERNAL_TRANSFER', DROPSHIP: 'DROPSHIP' };
+
 @Injectable()
 export class OperationTypesService {
   constructor(
@@ -35,116 +37,12 @@ export class OperationTypesService {
     private readonly warehouses: WarehousesService,
   ) {}
 
-  /**
-   * Idempotently seed default operation types (Receipts, Delivery Orders,
-   * Internal Transfers per warehouse + company-wide Inventory Adjustments)
-   * matching Odoo 19's `stock.warehouse._create_or_update_sequences_and_picking_types`.
-   */
-  async ensureDefaults(tenantId: string, companyId: string): Promise<void> {
-    const virtual = await this.warehouses.ensureVirtualLocations(this.prisma, tenantId, companyId);
-    const [whList, existing] = await Promise.all([
-      this.prisma.warehouse.findMany({
-        where: { tenantId, companyId, isActive: true },
-        select: { id: true, name: true, code: true, stockLocationId: true },
-        orderBy: { code: 'asc' },
-      }),
-      this.prisma.operationTypeConfig.findMany({
-        where: { tenantId, companyId },
-        select: { warehouseId: true, type: true, sequencePrefix: true },
-      }),
-    ]);
-
-    const hasType = (warehouseId: string | null, type: StockOperationType) =>
-      existing.some((e) => e.warehouseId === warehouseId && e.type === type);
-    const usedPrefixes = new Set(existing.map((e) => e.sequencePrefix.toUpperCase()));
-
-    const uniquePrefix = (desired: string): string => {
-      const base = desired.toUpperCase().slice(0, 20);
-      if (!usedPrefixes.has(base)) {
-        usedPrefixes.add(base);
-        return base;
-      }
-      let n = 2;
-      while (usedPrefixes.has(`${base}-${n}`)) n++;
-      const candidate = `${base}-${n}`.slice(0, 20);
-      usedPrefixes.add(candidate);
-      return candidate;
-    };
-
-    const toCreate: Prisma.OperationTypeConfigCreateManyInput[] = [];
-
-    whList.forEach((wh, idx) => {
-      const baseSeq = (idx + 1) * 10;
-      if (!hasType(wh.id, 'RECEIPT')) {
-        toCreate.push({
-          tenantId,
-          companyId,
-          warehouseId: wh.id,
-          type: 'RECEIPT',
-          name: 'Receipts',
-          sequencePrefix: uniquePrefix(`${wh.code}/IN`),
-          defaultSourceLocationId: virtual.SUPPLIER,
-          defaultDestinationLocationId: wh.stockLocationId,
-          sequence: baseSeq + 1,
-        });
-      }
-      if (!hasType(wh.id, 'DELIVERY')) {
-        toCreate.push({
-          tenantId,
-          companyId,
-          warehouseId: wh.id,
-          type: 'DELIVERY',
-          name: 'Delivery Orders',
-          sequencePrefix: uniquePrefix(`${wh.code}/OUT`),
-          defaultSourceLocationId: wh.stockLocationId,
-          defaultDestinationLocationId: virtual.CUSTOMER,
-          sequence: baseSeq + 2,
-        });
-      }
-      if (!hasType(wh.id, 'INTERNAL_TRANSFER')) {
-        toCreate.push({
-          tenantId,
-          companyId,
-          warehouseId: wh.id,
-          type: 'INTERNAL_TRANSFER',
-          name: 'Internal Transfers',
-          sequencePrefix: uniquePrefix(`${wh.code}/INT`),
-          defaultSourceLocationId: wh.stockLocationId,
-          defaultDestinationLocationId: wh.stockLocationId,
-          sequence: baseSeq + 3,
-        });
-      }
-    });
-
-    const firstStockLocationId = whList[0]?.stockLocationId ?? null;
-    if (!existing.some((e) => e.type === 'ADJUSTMENT')) {
-      toCreate.push({
-        tenantId,
-        companyId,
-        warehouseId: null,
-        type: 'ADJUSTMENT',
-        name: 'Inventory Adjustments',
-        sequencePrefix: uniquePrefix('INV/ADJ'),
-        defaultSourceLocationId: virtual.INVENTORY_ADJUSTMENT,
-        defaultDestinationLocationId: firstStockLocationId,
-        sequence: 90,
-      });
-    }
-
-    if (toCreate.length > 0) {
-      await this.prisma.operationTypeConfig.createMany({
-        data: toCreate,
-        skipDuplicates: true,
-      });
-    }
-  }
-
   async list(
     tenantId: string,
     companyId: string,
     q: QueryOperationTypesDto = {},
   ): Promise<OperationTypeConfigDto[] | PaginatedResult<OperationTypeConfigDto>> {
-    await this.ensureDefaults(tenantId, companyId);
+    await this.warehouses.ensureOperationTypes(this.prisma, tenantId, companyId);
     const searchFilter = q.search?.trim()
       ? {
           OR: [
@@ -173,7 +71,7 @@ export class OperationTypesService {
       orderBy: [{ sequence: 'asc' }, { sequencePrefix: 'asc' }, { id: 'asc' }],
       ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
     }), paging ? this.prisma.operationTypeConfig.count({ where }) : Promise.resolve(0)]);
-    const items = rows.map((r) => this.toDto(r));
+    const items = await this.toDtos(rows);
     return paging ? pageOf(items, total, paging) : items;
   }
 
@@ -183,7 +81,7 @@ export class OperationTypesService {
       include: configInclude,
     });
     if (!row) throw new NotFoundException('Operation type not found');
-    return this.toDto(row);
+    return (await this.toDtos([row]))[0]!;
   }
 
   async create(
@@ -201,6 +99,7 @@ export class OperationTypesService {
       dto.defaultSourceLocationId ?? null,
       dto.defaultDestinationLocationId ?? null,
     );
+    await this.validateReturnType(tenantId, companyId, dto.type, dto.returnOperationTypeId ?? null);
 
     let createdId: string;
     try {
@@ -214,12 +113,23 @@ export class OperationTypesService {
           sequencePrefix,
           defaultSourceLocationId: dto.defaultSourceLocationId ?? null,
           defaultDestinationLocationId: dto.defaultDestinationLocationId ?? null,
+          returnOperationTypeId: dto.returnOperationTypeId ?? null,
           createBackorder: dto.createBackorder ?? 'ASK',
           reservationMethod: dto.reservationMethod ?? 'AT_CONFIRM',
           reservationDaysBefore: dto.reservationDaysBefore ?? 0,
           useCreateLots: dto.useCreateLots ?? true,
           useExistingLots: dto.useExistingLots ?? true,
           showOnDashboard: dto.showOnDashboard ?? true,
+          shippingPolicy: dto.shippingPolicy ?? 'DIRECT',
+          autoPrintSlip: dto.autoPrintSlip ?? false,
+          autoPrints: dto.autoPrints ?? [],
+          productLabelFormat: dto.productLabelFormat,
+          lotLabelFormat: dto.lotLabelFormat,
+          autoAllocation: dto.autoAllocation ?? false,
+          autoBatch: dto.autoBatch ?? false,
+          batchGroupBy: dto.batchGroupBy ?? [],
+          batchMaxTransfers: dto.batchMaxTransfers ?? 0,
+          batchMaxLines: dto.batchMaxLines ?? 0,
           sequence: dto.sequence ?? 10,
           isActive: dto.isActive ?? true,
         },
@@ -265,6 +175,7 @@ export class OperationTypesService {
         : existing.defaultDestinationLocationId;
 
     await this.validateLocationsForType(tenantId, companyId, existing.type, nextSourceId, nextDestId);
+    if (dto.returnOperationTypeId) await this.validateReturnType(tenantId, companyId, existing.type, dto.returnOperationTypeId);
 
     const sequencePrefix = dto.sequencePrefix !== undefined ? dto.sequencePrefix.trim().toUpperCase() : undefined;
 
@@ -276,12 +187,23 @@ export class OperationTypesService {
           sequencePrefix,
           defaultSourceLocationId: dto.defaultSourceLocationId,
           defaultDestinationLocationId: dto.defaultDestinationLocationId,
+          returnOperationTypeId: dto.returnOperationTypeId,
           createBackorder: dto.createBackorder,
           reservationMethod: dto.reservationMethod,
           reservationDaysBefore: dto.reservationDaysBefore,
           useCreateLots: dto.useCreateLots,
           useExistingLots: dto.useExistingLots,
           showOnDashboard: dto.showOnDashboard,
+          shippingPolicy: dto.shippingPolicy,
+          autoPrintSlip: dto.autoPrintSlip,
+          autoPrints: dto.autoPrints,
+          productLabelFormat: dto.productLabelFormat,
+          lotLabelFormat: dto.lotLabelFormat,
+          autoAllocation: dto.autoAllocation,
+          autoBatch: dto.autoBatch,
+          batchGroupBy: dto.batchGroupBy,
+          batchMaxTransfers: dto.batchMaxTransfers,
+          batchMaxLines: dto.batchMaxLines,
           isActive: dto.isActive,
           sequence: dto.sequence,
         },
@@ -337,6 +259,15 @@ export class OperationTypesService {
     if (!wh) throw new BadRequestException('Warehouse not found in this company');
   }
 
+  /** Returns go the other way: a delivery comes back as a receipt, a receipt goes back as a delivery, a transfer stays a transfer */
+  private async validateReturnType(tenantId: string, companyId: string, type: StockOperationType, returnTypeId: string | null) {
+    if (!returnTypeId) return;
+    const wanted = RETURN_TYPE_OF[type];
+    if (!wanted) throw new BadRequestException('Operations of this type cannot be returned');
+    const found = await this.prisma.operationTypeConfig.findFirst({ where: { id: returnTypeId, tenantId, companyId, isActive: true, type: wanted }, select: { id: true } });
+    if (!found) throw new BadRequestException(`The return operation type must be an active ${wanted.toLowerCase().replace('_', ' ')} type of this company`);
+  }
+
   private async validateLocationsForType(
     tenantId: string,
     companyId: string,
@@ -357,6 +288,7 @@ export class OperationTypesService {
         INTERNAL_TRANSFER: owned(src.type),
         ADJUSTMENT: src.type === 'INVENTORY_ADJUSTMENT',
         PRODUCTION: false,
+        DROPSHIP: src.type === 'SUPPLIER',
       };
       if (!validSrc[type]) {
         throw new BadRequestException(`Default source location "${src.code}" is not valid for ${type}`);
@@ -374,11 +306,18 @@ export class OperationTypesService {
         INTERNAL_TRANSFER: owned(dst.type),
         ADJUSTMENT: owned(dst.type),
         PRODUCTION: false,
+        DROPSHIP: dst.type === 'CUSTOMER',
       };
       if (!validDst[type]) {
         throw new BadRequestException(`Default destination location "${dst.code}" is not valid for ${type}`);
       }
     }
+  }
+
+  private async toDtos(rows: OperationTypeRow[]): Promise<OperationTypeConfigDto[]> {
+    const ids = rows.flatMap((r) => r.returnOperationTypeId ?? []);
+    const names = new Map(ids.length ? (await this.prisma.operationTypeConfig.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((t) => [t.id, t.name]) : []);
+    return rows.map((r) => ({ ...this.toDto(r), returnOperationTypeName: names.get(r.returnOperationTypeId ?? '') ?? null }));
   }
 
   private toDto(row: OperationTypeRow): OperationTypeConfigDto {
@@ -396,12 +335,23 @@ export class OperationTypesService {
       defaultDestinationLocationId: row.defaultDestinationLocationId,
       defaultDestinationLocationCode: row.defaultDestinationLocation?.code ?? null,
       defaultDestinationLocationName: row.defaultDestinationLocation?.name ?? null,
+      returnOperationTypeId: row.returnOperationTypeId,
       createBackorder: row.createBackorder,
       reservationMethod: row.reservationMethod,
       reservationDaysBefore: row.reservationDaysBefore,
       useCreateLots: row.useCreateLots,
       useExistingLots: row.useExistingLots,
       showOnDashboard: row.showOnDashboard,
+      shippingPolicy: row.shippingPolicy as OperationTypeConfigDto['shippingPolicy'],
+      autoPrintSlip: row.autoPrintSlip,
+      autoPrints: row.autoPrints as OperationTypeConfigDto['autoPrints'],
+      productLabelFormat: row.productLabelFormat as OperationTypeConfigDto['productLabelFormat'],
+      lotLabelFormat: row.lotLabelFormat as OperationTypeConfigDto['lotLabelFormat'],
+      autoAllocation: row.autoAllocation,
+      autoBatch: row.autoBatch,
+      batchGroupBy: row.batchGroupBy as OperationTypeConfigDto['batchGroupBy'],
+      batchMaxTransfers: row.batchMaxTransfers,
+      batchMaxLines: row.batchMaxLines,
       isActive: row.isActive,
       sequence: row.sequence,
       createdAt: row.createdAt.toISOString(),

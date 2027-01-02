@@ -426,6 +426,31 @@ export const salesManifest: ModuleManifest = {
           ],
         },
         {
+          id: 'sales-config-subscriptions-section',
+          label: 'Subscriptions',
+          icon: 'mdi-autorenew',
+          path: '',
+          order: 38,
+          children: [
+            {
+              id: 'sales-config-subscription-plans',
+              label: 'Subscription Plans',
+              icon: 'mdi-calendar-sync-outline',
+              path: '/sales/subscription-plans',
+              order: 10,
+              permissions: ['sales.manage'],
+            },
+            {
+              id: 'sales-config-subscription-close-reasons',
+              label: 'Close Reasons',
+              icon: 'mdi-close-circle-outline',
+              path: '/sales/subscription-close-reasons',
+              order: 20,
+              permissions: ['sales.manage'],
+            },
+          ],
+        },
+        {
           id: 'sales-config-activities-section',
           label: 'Activities',
           icon: 'mdi-format-list-checks',

@@ -21,7 +21,7 @@ const api = async (p, { method = 'GET', token, body } = {}) => {
 const sunk = () => (fs.existsSync(SINK_FILE) ? fs.readFileSync(SINK_FILE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 test('sales email over SMTP', async (t) => {
-  let token, customerId, uomId;
+  let token, customerId, product;
   const orders = [];
   const tag = `SMTP${Date.now().toString(36)}`;
   t.after(async () => {
@@ -31,7 +31,7 @@ test('sales email over SMTP', async (t) => {
     await prisma.$disconnect();
   });
   const mk = async () => {
-    const o = await api('/sales/orders', { method: 'POST', token, body: { customerId, lines: [{ productNameSnapshot: 'smtp', uomId, quantity: 1, unitPrice: 100 }] } });
+    const o = await api('/sales/orders', { method: 'POST', token, body: { customerId, lines: [{ productId: product.id, uomId: product.baseUomId, quantity: 1, unitPrice: 100 }] } });
     assert.equal(o.status, 201);
     orders.push(o.data.id);
     return o.data;
@@ -40,7 +40,7 @@ test('sales email over SMTP', async (t) => {
   await t.test('setup (the sink must be running)', async () => {
     token = (await api('/auth/login', { method: 'POST', body: { email: 'admin@nusa.erp', password: 'Admin123!' } })).data.token;
     customerId = (await api('/contacts?limit=5', { token })).data.data[0].id;
-    const u = (await api('/uom', { token })).data; uomId = (Array.isArray(u) ? u : u.data)[0].id;
+    product = await prisma.product.findFirstOrThrow({ where: { canBeSold: true, isActive: true, company: { contacts: { some: { id: customerId } } } } });
     assert.ok(fs.existsSync(SINK_FILE) || true);
   });
 

@@ -318,6 +318,7 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
 
   await t.test('17. Multi-Company Isolation: Contacts from HQ are not visible in JKT01', async () => {
     assert.ok(jktCompanyId, 'JKT01 company must exist');
+    const ofHq = new Set((await prisma.contact.findMany({ where: { companyId: hqCompanyId }, select: { id: true } })).map((c) => c.id));
 
     const switchRes = await fetch(`${BASE_URL}/auth/switch-company`, {
       method: 'POST',
@@ -326,12 +327,13 @@ test('Nusa ERP Core — Contacts Management E2E Suite', async (t) => {
     });
     assert.equal(switchRes.status, 200, 'Switch company should succeed');
 
-    const res = await fetch(`${BASE_URL}/contacts`, {
+    const res = await fetch(`${BASE_URL}/contacts?limit=100`, {
       headers: adminHeaders,
     });
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.total, 0, 'JKT01 branch should have 0 contacts initially');
+    assert.ok(body.data.length > 0 && !body.data.some((c) => ofHq.has(c.id)), 'JKT01 sees its own contacts and none of HQ');
+    assert.equal(body.total, await prisma.contact.count({ where: { companyId: jktCompanyId, isActive: true } }));
 
     // Attempt to access HQ contact detail while active in JKT01
     const detailRes = await fetch(`${BASE_URL}/contacts/${createdCompanyId}`, {

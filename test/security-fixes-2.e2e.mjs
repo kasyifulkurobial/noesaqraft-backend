@@ -224,7 +224,7 @@ test('Security fixes round 2', async (t) => {
   });
 
   await t.test('O, P. login lockout counts per source address first, and is checked under a lock', async () => {
-    // The API sees the test client as ::ffff:127.0.0.1. Failures are seeded in the audit trail (the lock reads exactly that).
+    // Failures are seeded in the audit trail (the lock reads exactly that).
     const seed = (n, ip, userId) => prisma.auditLog.createMany({
       data: Array.from({ length: n }, () => ({ tenantId: ctx.tenantId, userId, action: 'AUTH_LOGIN_FAILED', entity: 'User', entityId: userId, ipAddress: ip })),
     });
@@ -234,7 +234,10 @@ test('Security fixes round 2', async (t) => {
     ok(unaffected, 'twelve failures from a stranger do not lock the owner out');
 
     const hammered = await mkUser('lockedB', ['users.read']);
-    await seed(10, '::ffff:127.0.0.1', hammered.userId);
+    // The address the API sees (127.0.0.1 or ::1, depending on the machine) is the one a real failure is recorded with
+    await api('POST', '/auth/login', { body: { email: hammered.email, password: 'Salah12345!' } });
+    const { ipAddress } = await prisma.auditLog.findFirstOrThrow({ where: { action: 'AUTH_LOGIN_FAILED', entityId: hammered.userId } });
+    await seed(9, ipAddress, hammered.userId);
     const locked = await api('POST', '/auth/login', { body: { email: hammered.email, password: 'Uji12345!' } });
     assert.equal(locked.status, 400, 'ten failures from this address lock it, even with the right password');
 
@@ -437,7 +440,7 @@ test('Security fixes round 2', async (t) => {
     const hq = await prisma.company.findUniqueOrThrow({ where: { id: ctx.hq } });
     const next = hq.npwp === '0098765432109000' ? '0012345678901000' : '0098765432109000';
     try {
-      ok(await api('PATCH', `/companies/${ctx.hq}`, { token: ctx.admin, body: { npwp: next } }), 'change the NPWP');
+      ok(await api('PATCH', `/companies/${ctx.hq}`, { token: ctx.admin, body: { npwp: next, nitku: '' } }), 'change the NPWP');
       const row = await prisma.auditLog.findFirstOrThrow({ where: { tenantId: ctx.tenantId, action: 'COMPANY_UPDATED', entityId: ctx.hq }, orderBy: { timestamp: 'desc' } });
       assert.equal(row.payload.after.npwp, next, 'the new NPWP is in the trail');
       assert.equal(row.payload.before.npwp, hq.npwp ?? null, 'and the one it replaced');

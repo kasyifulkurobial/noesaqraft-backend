@@ -23,11 +23,11 @@ import { ContactMergeService } from './contact-merge.service';
 import { MergeContactsDto, QueryContactDuplicatesDto } from './dto/merge-contacts.dto';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
-import { QueryContactsDto } from './dto/query-contacts.dto';
+import { QueryContactWarningsDto, QueryContactsDto } from './dto/query-contacts.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { CurrentUser } from '../../core/auth/decorators/current-user.decorator';
-import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
+import { RequireAnyPermission, RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 import { canSeeContactFinancials } from './contacts-access';
 
 @Controller('contacts')
@@ -96,6 +96,13 @@ export class ContactsController {
     const companyId = this.getActiveCompanyId(user);
     await this.contactsService.assertModuleActive(user.tenantId);
     return this.mergeService.findDuplicates(user.tenantId, companyId, query);
+  }
+
+  /** What to show on a document of this contact: its own warning and the one of its company */
+  @Get(':id/warnings')
+  @RequireAnyPermission('contacts.read', 'sales.read', 'purchase.read', 'invoicing.read', 'inventory.read')
+  warnings(@CurrentUser() user: TenantContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: QueryContactWarningsDto) {
+    return this.contactsService.warnings(this.getActiveCompanyId(user), id, q.kind);
   }
 
   @Get(':id')

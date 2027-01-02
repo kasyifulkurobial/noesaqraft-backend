@@ -76,6 +76,7 @@ export class SalesRepository {
       include: {
         lines: {
           orderBy: { sequence: 'asc' },
+          include: { route: { select: { name: true } } },
         },
         customer: {
           select: { id: true, name: true, email: true, phone: true },
@@ -97,6 +98,9 @@ export class SalesRepository {
         },
         warehouse: {
           select: { id: true, name: true, code: true },
+        },
+        carrier: {
+          select: { id: true, name: true, productId: true },
         },
         utmCampaign: {
           select: { id: true, name: true },
@@ -452,6 +456,10 @@ export class SalesRepository {
       sequence: l.sequence,
       lineType: l.lineType || 'PRODUCT',
       isOptional: Boolean(l.isOptional),
+      isDropship: Boolean(l.isDropship),
+      supplyRoute: l.supplyRoute ?? null,
+      routeId: l.routeId ?? null,
+      routeName: l.route?.name ?? null,
       productId: l.productId,
       productNameSnapshot: l.productNameSnapshot,
       productSkuSnapshot: l.productSkuSnapshot,
@@ -563,6 +571,8 @@ export class SalesRepository {
       paymentTerm: order.paymentTerm || null,
       priceList: order.priceList || null,
       warehouse: order.warehouse || null,
+      carrier: order.carrier || null,
+      courierServiceName: order.courierServiceName || null,
       utmCampaign: order.utmCampaign || null,
       utmMedium: order.utmMedium || null,
       utmSource: order.utmSource || null,

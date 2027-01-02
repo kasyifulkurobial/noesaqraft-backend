@@ -132,6 +132,8 @@ export interface ContactProfileFields {
   /** Shown to whoever picks the contact on a sales or a purchase document */
   saleWarning?: string | null;
   purchaseWarning?: string | null;
+  /** Shown on every delivery, receipt and transfer of the contact */
+  transferWarning?: string | null;
   /** MANUAL: the automatic follow-up levels skip this customer */
   followUpMode?: 'AUTOMATIC' | 'MANUAL';
   followUpUserId?: string | null;
@@ -240,4 +242,12 @@ export interface GeoCountryGroupDto {
   excludeStateIds?: string[];
   priceListIds: string[];
   isActive: boolean;
+}
+
+export type PartnerWarningKind = 'sale' | 'purchase' | 'transfer';
+
+/** A message set on a contact, or on the company it belongs to, for whoever makes a document for it */
+export interface PartnerWarningDto {
+  name: string;
+  message: string;
 }

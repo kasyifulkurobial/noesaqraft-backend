@@ -18,6 +18,7 @@ import { documentTotals, taxFieldsOf, taxRuleOfLine, taxedLine, taxedLineAmounts
 import { taxRowsFor } from '../../common/pdf/pdf.service.js';
 import { DomainEventsService } from '../../core/events/domain-events.service.js';
 import { assertOwned } from '../../core/commercial/ownership';
+import { addressLine, pickAddress } from '../../common/contact-address';
 import { assertActiveContactLocked } from '../../common/sql/contact-lock';
 import { Prisma, PurchaseOrderInvoiceStatus, PurchaseOrderReceiptStatus, PurchaseOrderStatus } from '@prisma/client';
 import type {
@@ -81,6 +82,15 @@ function orderEmailBody(order: PurchaseOrderDetailDto, isRfq: boolean, companyNa
   return `Yth. Bapak/Ibu ${order.vendorNameSnapshot},\n\n${intro}\n${details}\n\n${request}\n\nSalam hormat,\n${companyName}`;
 }
 
+/** An RFQ for the goods of a sales order, which the vendor may ship to the customer. Set by Inventory; the API only takes the address. */
+export interface DropshipLink {
+  salesOrderId: string;
+  /** Null: received in our own warehouse */
+  dropshipContactId: string | null;
+  /** Per order line, in the order of the payload */
+  salesOrderLineIds: string[];
+}
+
 @Injectable()
 export class PurchaseService {
   constructor(
@@ -105,6 +115,7 @@ export class PurchaseService {
     companyId: string,
     userId: string,
     payload: CreatePurchaseOrderPayload,
+    dropship?: DropshipLink,
   ): Promise<PurchaseOrderDetailDto> {
     if (!payload.lines || payload.lines.length === 0) {
       throw new BadRequestException('A purchase order needs at least one line');
@@ -144,14 +155,7 @@ export class PurchaseService {
 
     const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(validatedLines);
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { warehouse: [payload.warehouseId] });
-    if (payload.paymentTermId) {
-      const term = await this.prisma.paymentTerm.findFirst({
-        where: { id: payload.paymentTermId, tenantId, companyId, isActive: true },
-        select: { id: true },
-      });
-      if (!term) throw new NotFoundException('Payment term not found or inactive');
-    }
+    await this.validateOrderRefs(tenantId, companyId, payload);
 
     const createdId = await this.prisma.$transaction(async (tx) => {
       await assertActiveContactLocked(tx, tenantId, companyId, vendor.id, 'Vendor not found or inactive');
@@ -170,13 +174,22 @@ export class PurchaseService {
           documentNumber,
           vendorId: vendor.id,
           vendorReference: payload.vendorReference?.trim() || null,
+          priority: payload.priority === 1 ? 1 : 0,
           status: 'DRAFT',
           orderDate: payload.orderDate ? documentDateOf(payload.orderDate, 'order date') : new Date(),
           expectedArrivalDate: payload.expectedArrivalDate
             ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date')
             : null,
+          receiptReminderEmail: payload.receiptReminderEmail ?? vendor.receiptReminderEmail ?? false,
+          reminderDateBeforeReceipt: payload.reminderDateBeforeReceipt ?? vendor.reminderDateBeforeReceipt ?? 1,
           warehouseId: payload.warehouseId || null,
-          paymentTermId: payload.paymentTermId || null,
+          paymentTermId: payload.paymentTermId ?? vendor.vendorPaymentTermId ?? null,
+          fiscalPositionId: payload.fiscalPositionId ?? vendor.fiscalPositionId ?? null,
+          buyerId: payload.buyerId ?? vendor.buyerId ?? userId,
+          origin: payload.origin?.trim() || null,
+          incotermCode: payload.incotermCode?.trim().toUpperCase() || null,
+          incotermLocation: payload.incotermLocation?.trim() || null,
+          agreementId: payload.agreementId ?? null,
           currencyCode: currencyOf(payload.currencyCode),
           vendorNameSnapshot: vendor.name,
           vendorAddressSnapshot,
@@ -190,12 +203,15 @@ export class PurchaseService {
           notes: payload.notes?.trim() || null,
           termsAndConditions: payload.termsAndConditions?.trim() || null,
           alternativeGroupId: payload.alternativeGroupId || null,
+          salesOrderId: dropship?.salesOrderId ?? null,
+          dropshipContactId: dropship?.dropshipContactId ?? payload.dropshipContactId ?? null,
           createdById: userId,
         },
         validatedLines.map((l, idx) => ({
           tenantId,
           companyId,
           sequence: idx + 1,
+          salesOrderLineId: dropship?.salesOrderLineIds[idx] ?? null,
           productId: l.productId || null,
           productNameSnapshot: l.productNameSnapshot,
           productSkuSnapshot: l.productSkuSnapshot,
@@ -258,14 +274,13 @@ export class PurchaseService {
       );
     }
 
-    await assertOwned(this.prisma, { tenantId, companyId }, { warehouse: [payload.warehouseId] });
-    if (payload.paymentTermId) {
-      const term = await this.prisma.paymentTerm.findFirst({
-        where: { id: payload.paymentTermId, tenantId, companyId, isActive: true },
-        select: { id: true },
-      });
-      if (!term) throw new NotFoundException('Payment term not found or inactive');
+    if (existing.salesOrderId && !existing.dropshipContactId && payload.warehouseId !== undefined && (payload.warehouseId ?? null) !== (existing.warehouseId ?? null)) {
+      throw new BadRequestException('These goods are bought for a sales order that ships from this warehouse: the warehouse cannot be changed');
     }
+    if (existing.salesOrderId && payload.dropshipContactId !== undefined && (payload.dropshipContactId ?? null) !== (existing.dropshipContactId ?? null)) {
+      throw new BadRequestException(`These goods are bought for sales order ${existing.salesOrderNumber}: they can only be shipped to its customer`);
+    }
+    await this.validateOrderRefs(tenantId, companyId, payload);
 
     let vendorSnapshots: {
       vendorId?: string;
@@ -315,10 +330,19 @@ export class PurchaseService {
 
       ({ subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(validatedLines));
 
+      // The lines of a draft are replaced: each keeps the sales order line it is dropshipped for
+      const linked = await this.prisma.purchaseOrderLine.findMany({ where: { purchaseOrderId: id, salesOrderLineId: { not: null } }, select: { id: true, productId: true, salesOrderLineId: true } });
+      const salesLineOf = (l: { id?: string; productId?: string | null }): string | null => {
+        const at = linked.findIndex((x) => x.productId === l.productId && (!l.id || x.id === l.id));
+        return at < 0 ? null : linked.splice(at, 1)[0]!.salesOrderLineId;
+      };
+      const payloadLines = payload.lines;
+
       lineCreates = validatedLines.map((l, idx) => ({
         tenantId,
         companyId,
         sequence: idx + 1,
+        salesOrderLineId: salesLineOf(payloadLines[idx]!),
         productId: l.productId || null,
         productNameSnapshot: l.productNameSnapshot,
         productSkuSnapshot: l.productSkuSnapshot,
@@ -359,6 +383,7 @@ export class PurchaseService {
             payload.vendorReference !== undefined
               ? payload.vendorReference?.trim() || null
               : undefined,
+          priority: payload.priority !== undefined ? (payload.priority === 1 ? 1 : 0) : undefined,
           orderDate: payload.orderDate ? documentDateOf(payload.orderDate, 'order date') : undefined,
           expectedArrivalDate:
             payload.expectedArrivalDate !== undefined
@@ -366,8 +391,20 @@ export class PurchaseService {
                 ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date')
                 : null
               : undefined,
+          receiptReminderEmail: payload.receiptReminderEmail !== undefined ? payload.receiptReminderEmail : undefined,
+          reminderDateBeforeReceipt:
+            payload.reminderDateBeforeReceipt !== undefined ? payload.reminderDateBeforeReceipt : undefined,
           warehouseId: payload.warehouseId !== undefined ? payload.warehouseId || null : undefined,
+          dropshipContactId: payload.dropshipContactId !== undefined ? payload.dropshipContactId || null : undefined,
           paymentTermId: payload.paymentTermId !== undefined ? payload.paymentTermId || null : undefined,
+          fiscalPositionId: payload.fiscalPositionId !== undefined ? payload.fiscalPositionId || null : undefined,
+          buyerId: payload.buyerId !== undefined ? payload.buyerId || null : undefined,
+          origin: payload.origin !== undefined ? payload.origin?.trim() || null : undefined,
+          incotermCode:
+            payload.incotermCode !== undefined ? payload.incotermCode?.trim().toUpperCase() || null : undefined,
+          incotermLocation:
+            payload.incotermLocation !== undefined ? payload.incotermLocation?.trim() || null : undefined,
+          agreementId: payload.agreementId !== undefined ? payload.agreementId || null : undefined,
           currencyCode: payload.currencyCode !== undefined ? currencyOf(payload.currencyCode) : undefined,
           notes: payload.notes !== undefined ? payload.notes?.trim() || null : undefined,
           termsAndConditions:
@@ -411,6 +448,7 @@ export class PurchaseService {
     const fixed: Array<[string, unknown, unknown]> = [
       ['vendor', payload.vendorId, existing.vendorId],
       ['warehouse', payload.warehouseId, existing.warehouseId ?? null],
+      ['dropship customer', payload.dropshipContactId, existing.dropshipContactId ?? null],
       ['payment term', payload.paymentTermId, existing.paymentTermId ?? null],
       ['currency', payload.currencyCode ? currencyOf(payload.currencyCode) : undefined, existing.currencyCode],
     ];
@@ -510,7 +548,21 @@ export class PurchaseService {
             ? { subtotal: totals.subtotal, discountTotal: totals.discountTotal, taxTotal: totals.taxTotal, withholdingTaxTotal: totals.withholdingTaxTotal, totalAmount: totals.totalAmount }
             : {}),
           vendorReference: payload.vendorReference !== undefined ? payload.vendorReference?.trim() || null : undefined,
+          priority: payload.priority !== undefined ? (payload.priority === 1 ? 1 : 0) : undefined,
           expectedArrivalDate: payload.expectedArrivalDate !== undefined ? (payload.expectedArrivalDate ? documentDateOf(payload.expectedArrivalDate, 'expected arrival date') : null) : undefined,
+          receiptReminderEmail: payload.receiptReminderEmail !== undefined ? payload.receiptReminderEmail : undefined,
+          reminderDateBeforeReceipt:
+            payload.reminderDateBeforeReceipt !== undefined ? payload.reminderDateBeforeReceipt : undefined,
+          buyerId: payload.buyerId !== undefined ? payload.buyerId || null : undefined,
+          origin: payload.origin !== undefined ? payload.origin?.trim() || null : undefined,
+          fiscalPositionId:
+            payload.fiscalPositionId !== undefined && existing.invoiceStatus !== 'INVOICED'
+              ? payload.fiscalPositionId || null
+              : undefined,
+          incotermCode:
+            payload.incotermCode !== undefined ? payload.incotermCode?.trim().toUpperCase() || null : undefined,
+          incotermLocation:
+            payload.incotermLocation !== undefined ? payload.incotermLocation?.trim() || null : undefined,
           notes: payload.notes !== undefined ? payload.notes?.trim() || null : undefined,
           termsAndConditions: payload.termsAndConditions !== undefined ? payload.termsAndConditions?.trim() || null : undefined,
           updatedById: userId,
@@ -741,6 +793,85 @@ export class PurchaseService {
     return (await this.purchaseRepository.findById(tenantId, companyId, id))!;
   }
 
+  /** Shared reference validation for create & update so warehouse, payment term, buyer, and fiscal position checks stay DRY. */
+  private async validateOrderRefs(
+    tenantId: string,
+    companyId: string,
+    payload: { warehouseId?: string | null; dropshipContactId?: string | null; paymentTermId?: string | null; fiscalPositionId?: string | null; buyerId?: string | null; agreementId?: string | null },
+  ): Promise<void> {
+    await assertOwned(this.prisma, { tenantId, companyId }, { warehouse: [payload.warehouseId], contact: [payload.dropshipContactId] });
+    if (payload.paymentTermId) {
+      const term = await this.prisma.paymentTerm.findFirst({
+        where: { id: payload.paymentTermId, tenantId, companyId, isActive: true },
+        select: { id: true },
+      });
+      if (!term) throw new NotFoundException('Payment term not found or inactive');
+    }
+    if (payload.fiscalPositionId) {
+      const fp = await this.prisma.fiscalPosition.findFirst({
+        where: { id: payload.fiscalPositionId, tenantId, companyId, isActive: true },
+        select: { id: true },
+      });
+      if (!fp) throw new NotFoundException('Fiscal position not found or inactive');
+    }
+    if (payload.buyerId) {
+      const buyer = await this.prisma.user.findFirst({
+        where: { id: payload.buyerId, tenantId, isActive: true },
+        select: { id: true },
+      });
+      if (!buyer) throw new NotFoundException('Buyer user not found or inactive');
+    }
+    if (payload.agreementId) {
+      const ag = await this.prisma.purchaseAgreement.findFirst({
+        where: { id: payload.agreementId, tenantId, companyId },
+        select: { id: true },
+      });
+      if (!ag) throw new NotFoundException('Purchase agreement not found');
+    }
+  }
+
+  /** Toggle urgent star priority on an RFQ/PO (Odoo purchase.order.priority). */
+  async setOrderPriority(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    id: string,
+    priority: number,
+  ): Promise<PurchaseOrderDetailDto> {
+    const existing = await this.purchaseRepository.findById(tenantId, companyId, id);
+    if (!existing) throw new NotFoundException('Purchase order not found');
+    const next = priority === 1 ? 1 : 0;
+    await this.prisma.purchaseOrder.updateMany({
+      where: { id, tenantId, companyId },
+      data: { priority: next, updatedById: userId, version: { increment: 1 } },
+    });
+    return (await this.purchaseRepository.findById(tenantId, companyId, id))!;
+  }
+
+  /** Mark a confirmed PO as acknowledged by the vendor (Odoo action_acknowledge). */
+  async acknowledgeOrder(
+    tenantId: string,
+    companyId: string,
+    userId: string,
+    id: string,
+  ): Promise<PurchaseOrderDetailDto> {
+    const existing = await this.purchaseRepository.findById(tenantId, companyId, id);
+    if (!existing) throw new NotFoundException('Purchase order not found');
+    if (existing.status !== 'CONFIRMED') {
+      throw new BadRequestException('Only confirmed purchase orders can be acknowledged');
+    }
+    if (existing.acknowledged) return existing;
+    const res = await this.prisma.purchaseOrder.updateMany({
+      where: { id, tenantId, companyId, status: 'CONFIRMED', acknowledged: false },
+      data: { acknowledged: true, acknowledgedAt: new Date(), updatedById: userId, version: { increment: 1 } },
+    });
+    this.assertMoved(res.count > 0);
+    await this.trace(tenantId, companyId, userId, 'purchase.order.acknowledged', 'PurchaseOrder', id, {
+      documentNumber: existing.documentNumber,
+    });
+    return (await this.purchaseRepository.findById(tenantId, companyId, id))!;
+  }
+
   /** Unlock a locked confirmed PO (Odoo button_unlock). */
   async unlockOrder(tenantId: string, companyId: string, userId: string, id: string): Promise<PurchaseOrderDetailDto> {
     const existing = await this.purchaseRepository.findById(tenantId, companyId, id);
@@ -784,10 +915,19 @@ export class PurchaseService {
     return this.createOrder(tenantId, companyId, userId, {
       vendorId: source.vendorId,
       vendorReference: null,
+      priority: source.priority ?? 0,
       orderDate: new Date().toISOString(),
       expectedArrivalDate: source.expectedArrivalDate,
+      receiptReminderEmail: source.receiptReminderEmail ?? false,
+      reminderDateBeforeReceipt: source.reminderDateBeforeReceipt ?? 1,
       warehouseId: source.warehouseId ?? null,
+      dropshipContactId: source.dropshipContactId ?? null,
       paymentTermId: source.paymentTermId ?? null,
+      fiscalPositionId: source.fiscalPositionId ?? null,
+      buyerId: source.buyerId ?? null,
+      origin: source.origin ?? null,
+      incotermCode: source.incotermCode ?? null,
+      incotermLocation: source.incotermLocation ?? null,
       currencyCode: source.currencyCode,
       notes: source.notes,
       termsAndConditions: source.termsAndConditions,
@@ -1015,6 +1155,13 @@ export class PurchaseService {
       limit?: number;
       status?: PurchaseOrderStatus;
       vendorId?: string;
+      buyerId?: string;
+      salesOrderId?: string;
+      agreementId?: string;
+      priority?: number;
+      lateRfq?: boolean;
+      notAcknowledged?: boolean;
+      lateReceipt?: boolean;
       search?: string;
       isRfq?: boolean;
       receiptStatuses?: PurchaseOrderReceiptStatus[];
@@ -1362,6 +1509,9 @@ export class PurchaseService {
     );
 
     const { subtotal, discountTotal, taxTotal, withholdingTaxTotal, totalAmount } = totalsOf(linesToClone);
+    const salesLines = new Map(
+      (await this.prisma.purchaseOrderLine.findMany({ where: { purchaseOrderId: source.id }, select: { id: true, salesOrderLineId: true } })).map((l) => [l.id, l.salesOrderLineId]),
+    );
 
     const createdId = await this.prisma.$transaction(async (tx) => {
       const year = new Date().getFullYear();
@@ -1385,6 +1535,8 @@ export class PurchaseService {
             ? new Date(source.expectedArrivalDate)
             : null,
           warehouseId: source.warehouseId,
+          salesOrderId: source.salesOrderId ?? null,
+          dropshipContactId: source.dropshipContactId ?? null,
           paymentTermId: source.paymentTermId ?? null,
           currencyCode: source.currencyCode,
           vendorNameSnapshot: vendor.name,
@@ -1405,6 +1557,7 @@ export class PurchaseService {
           tenantId,
           companyId,
           sequence: idx + 1,
+          salesOrderLineId: salesLines.get(source.lines[idx]!.id) ?? null,
           productId: l.productId || null,
           productNameSnapshot: l.productNameSnapshot,
           productSkuSnapshot: l.productSkuSnapshot,
@@ -1452,6 +1605,10 @@ export class PurchaseService {
 
     const company = await this.companyProfile.documentHeader(tenantId, companyId);
 
+    const shipTo = order.dropshipContactId
+      ? await this.prisma.contact.findFirst({ where: { id: order.dropshipContactId, tenantId, companyId }, select: { name: true, phone: true, mobile: true, addresses: true } })
+      : null;
+
     const isRfq = type === 'rfq' || order.status === 'DRAFT' || order.status === 'RFQ_SENT' || order.status === 'TO_APPROVE';
 
     return this.pdfService.generateCommercialDocumentPdf({
@@ -1490,6 +1647,7 @@ export class PurchaseService {
         email: order.vendorEmailSnapshot,
         reference: order.vendorReference,
       },
+      shipTo: shipTo && { name: shipTo.name, address: addressLine(pickAddress(shipTo.addresses, 'DELIVERY')), phone: shipTo.phone ?? shipTo.mobile },
       creatorName: order.creatorName,
       currencyCode: order.currencyCode,
       lines: order.lines.map((l) => ({

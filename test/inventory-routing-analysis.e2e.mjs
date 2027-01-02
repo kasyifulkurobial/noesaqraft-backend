@@ -112,7 +112,7 @@ test('Phase 18 — Inventory Multi-Step Routing & Moves Analysis E2E Suite', asy
     customerId = customer.id;
 
     const product = await prisma.product.findFirst({
-      where: { companyId, productType: 'GOODS', isActive: true },
+      where: { companyId, productType: 'GOODS', trackingMethod: 'NONE', isActive: true },
     });
     assert.ok(product, 'A GOODS product must exist');
     productId = product.id;

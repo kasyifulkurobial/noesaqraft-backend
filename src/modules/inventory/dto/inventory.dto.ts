@@ -9,6 +9,7 @@ import {
   IsBoolean,
   IsArray,
   IsDateString,
+  ValidateIf,
   ValidateNested,
   ArrayMinSize,
   MaxLength,
@@ -17,14 +18,20 @@ import {
   Min,
   Max,
   ArrayMaxSize,
+  ArrayUnique,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import { AUTO_PRINTS, type AutoPrint, type ProductLabelFormat, type ShipmentCancelReason } from '@nusa-erp/core-manifest';
 
 const LOCATION_TYPES = ['INTERNAL', 'TRANSIT', 'SUPPLIER', 'CUSTOMER', 'INVENTORY_ADJUSTMENT'] as const;
 const OPERATION_TYPES = ['RECEIPT', 'DELIVERY', 'INTERNAL_TRANSFER', 'ADJUSTMENT'] as const;
-const QUERY_OPERATION_TYPES = ['RECEIPT', 'DELIVERY', 'INTERNAL_TRANSFER', 'ADJUSTMENT', 'PRODUCTION'] as const;
+const QUERY_OPERATION_TYPES = ['RECEIPT', 'DELIVERY', 'INTERNAL_TRANSFER', 'ADJUSTMENT', 'PRODUCTION', 'DROPSHIP'] as const;
 const OPERATION_STATUSES = ['DRAFT', 'READY', 'DONE', 'CANCELLED'] as const;
 const ADJUSTMENT_REASONS = ['INITIAL_STOCK', 'COUNT_CORRECTION', 'DAMAGED', 'LOSS', 'OTHER'] as const;
+const SHIPPING_POLICIES = ['DIRECT', 'ONE'] as const;
+const BATCH_GROUPS = ['PARTNER', 'COUNTRY', 'SOURCE', 'DESTINATION'] as const;
+const LABEL_FORMATS = ['a4-2x7', 'a4-4x7', 'a4-4x12', 'roll'] as const;
+const BATCH_STATUSES = ['DRAFT', 'IN_PROGRESS', 'DONE', 'CANCELLED'] as const;
 const SCHEDULE_BUCKETS = ['before', 'yesterday', 'today', 'day_1', 'day_2', 'after'] as const;
 /** Reordering rule columns are Decimal(15,4) and an Int: stay far below what they hold */
 const RULE_QTY_MAX = 999999999;
@@ -32,6 +39,20 @@ const RULE_LEAD_TIME_MAX = 9999;
 const QTY = { maxDecimalPlaces: 4, allowNaN: false, allowInfinity: false };
 
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
+
+/** month null: no annual count */
+export class AnnualCountSettingDto {
+  @ValidateIf((o: AnnualCountSettingDto) => o.month !== null)
+  @IsInt({ message: 'Choose a month' })
+  @Min(1)
+  @Max(12)
+  month: number | null;
+
+  @IsInt({ message: 'Choose a day' })
+  @Min(1)
+  @Max(31)
+  day: number;
+}
 
 export class CreateWarehouseDto {
   @IsNotEmpty({ message: 'Warehouse name is required' })
@@ -50,6 +71,16 @@ export class CreateWarehouseDto {
 
   @IsOptional()
   @IsString()
+  @Matches(/^\s*(\d{5})?\s*$/, { message: 'The postcode has 5 digits' })
+  postalCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  phone?: string | null;
+
+  @IsOptional()
+  @IsString()
   @IsIn(['one_step', 'two_steps', 'three_steps'])
   receptionSteps?: 'one_step' | 'two_steps' | 'three_steps';
 
@@ -57,6 +88,12 @@ export class CreateWarehouseDto {
   @IsString()
   @IsIn(['ship_only', 'pick_ship', 'pick_pack_ship'])
   deliverySteps?: 'ship_only' | 'pick_ship' | 'pick_pack_ship';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  resupplyFromIds?: string[];
 }
 
 export class UpdateWarehouseDto {
@@ -72,6 +109,16 @@ export class UpdateWarehouseDto {
   address?: string | null;
 
   @IsOptional()
+  @IsString()
+  @Matches(/^\s*(\d{5})?\s*$/, { message: 'The postcode has 5 digits' })
+  postalCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  phone?: string | null;
+
+  @IsOptional()
   @IsBoolean()
   isActive?: boolean;
 
@@ -84,6 +131,12 @@ export class UpdateWarehouseDto {
   @IsString()
   @IsIn(['ship_only', 'pick_ship', 'pick_pack_ship'])
   deliverySteps?: 'ship_only' | 'pick_ship' | 'pick_pack_ship';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  resupplyFromIds?: string[];
 }
 
 export class CreateStockLocationDto {
@@ -110,6 +163,21 @@ export class CreateStockLocationDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid storage category ID' })
   storageCategoryId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  barcode?: string | null;
+
+  @IsOptional()
+  @IsIn(['FEFO', 'FIFO', 'LIFO'])
+  removalStrategy?: 'FEFO' | 'FIFO' | 'LIFO' | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  countEveryDays?: number;
 }
 
 export class UpdateStockLocationDto {
@@ -126,6 +194,21 @@ export class UpdateStockLocationDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid storage category ID' })
   storageCategoryId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  barcode?: string | null;
+
+  @IsOptional()
+  @IsIn(['FEFO', 'FIFO', 'LIFO'])
+  removalStrategy?: 'FEFO' | 'FIFO' | 'LIFO' | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  countEveryDays?: number;
 
   @IsOptional()
   @IsBoolean()
@@ -157,6 +240,12 @@ export class QueryLocationsDto {
   @IsBoolean()
   system?: boolean;
 
+  /** Only locations whose count date is today or passed */
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  countDue?: boolean;
+
   /** Opt-in paging: without `page` or `limit` the whole list is returned, as before */
   @IsOptional()
   @Transform(toInt)
@@ -185,6 +274,20 @@ export class QueryOverviewDto {
   @IsOptional()
   @IsUUID('all')
   warehouseId?: string;
+}
+
+export class QueryProductQuantitiesDto {
+  /** Comma-separated product ids: the rows of one list page */
+  @Transform(({ value }) => (typeof value === 'string' ? value.split(',').filter(Boolean) : value))
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  ids: string[];
+
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  grouped?: boolean;
 }
 
 export class QueryWarehousesDto {
@@ -238,7 +341,7 @@ export class StockOperationLineDto {
   @IsNumber(QTY, { message: 'Counted quantity must be a number (max. 4 decimals)' })
   @Min(0, { message: 'Counted quantity cannot be negative' })
   @Max(99999999999)
-  countedQuantity?: number;
+  countedQuantity?: number | null;
 
   @IsOptional()
   @IsUUID('all')
@@ -252,9 +355,69 @@ export class StockOperationLineDto {
   @IsOptional()
   @IsDateString()
   expirationDate?: string | null;
+
+  /** Taken out of this package */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid package ID' })
+  packageId?: string | null;
+
+  /** Put into this package */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid package ID' })
+  resultPackageId?: string | null;
 }
 
-export class CreateStockOperationDto {
+/** Header details that stay editable while the operation is being worked on */
+export class StockOperationInfoDto {
+  @IsOptional()
+  @IsBoolean()
+  isUrgent?: boolean;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid deadline format' })
+  deadline?: string | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  responsibleId?: string | null;
+
+  @IsOptional()
+  @IsIn(SHIPPING_POLICIES)
+  shippingPolicy?: (typeof SHIPPING_POLICIES)[number] | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  carrierId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  trackingReference?: string | null;
+
+  @IsOptional()
+  @IsNumber(QTY, { message: 'Shipping weight must be a number (max. 4 decimals)' })
+  @Min(0)
+  @Max(99999999999)
+  shippingWeight?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  origin?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string | null;
+}
+
+export class UpdateOperationInfoDto extends StockOperationInfoDto {
+  @Type(() => Number)
+  @IsInt({ message: 'The document version is required' })
+  version: number;
+}
+
+export class CreateStockOperationDto extends StockOperationInfoDto {
   @IsIn(OPERATION_TYPES, { message: 'Invalid operation type' })
   type: (typeof OPERATION_TYPES)[number];
 
@@ -278,6 +441,11 @@ export class CreateStockOperationDto {
   @IsUUID('all', { message: 'Invalid partner ID' })
   partnerId?: string | null;
 
+  /** Whose goods these are (consignment); null = the company's own */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid owner ID' })
+  ownerId?: string | null;
+
   @IsOptional()
   @IsDateString({}, { message: 'Invalid scheduled date format' })
   scheduledDate?: string;
@@ -285,11 +453,6 @@ export class CreateStockOperationDto {
   @IsOptional()
   @IsIn(ADJUSTMENT_REASONS, { message: 'Invalid adjustment reason' })
   adjustmentReason?: (typeof ADJUSTMENT_REASONS)[number];
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  notes?: string | null;
 
   @IsArray()
   @ArrayMinSize(1, { message: 'A stock operation needs at least 1 product line' })
@@ -299,7 +462,7 @@ export class CreateStockOperationDto {
   lines: StockOperationLineDto[];
 }
 
-export class UpdateStockOperationDto {
+export class UpdateStockOperationDto extends StockOperationInfoDto {
   @Type(() => Number)
   @IsInt({ message: 'The document version is required' })
   version: number;
@@ -316,6 +479,11 @@ export class UpdateStockOperationDto {
   @IsUUID('all')
   partnerId?: string | null;
 
+  /** Whose goods these are (consignment); null = the company's own */
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid owner ID' })
+  ownerId?: string | null;
+
   @IsOptional()
   @IsDateString({}, { message: 'Invalid scheduled date format' })
   scheduledDate?: string;
@@ -323,11 +491,6 @@ export class UpdateStockOperationDto {
   @IsOptional()
   @IsIn(ADJUSTMENT_REASONS, { message: 'Invalid adjustment reason' })
   adjustmentReason?: (typeof ADJUSTMENT_REASONS)[number];
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  notes?: string | null;
 
   @IsOptional()
   @IsArray()
@@ -386,6 +549,38 @@ export class ValidateStockOperationDto extends OperationVersionDto {
   confirmExpired?: boolean;
 }
 
+export class SignOperationDto {
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty({ message: 'Enter the name of who received the goods' })
+  @MaxLength(150)
+  signerName: string;
+
+  /** The drawing as a PNG data URI */
+  @IsString()
+  @Matches(/^data:image\/png;base64,/, { message: 'The signature must be a PNG image' })
+  image: string;
+}
+
+export class BookCourierDto {
+  @IsUUID('all', { message: 'Choose a courier' })
+  carrierId!: string;
+
+  @Matches(/^[\w-]{1,29}\/[\w-]{1,30}$/, { message: 'Choose a courier service' })
+  service!: string;
+}
+
+export class CancelShipmentDto {
+  @IsIn(['change_courier', 'pickup_delay', 'change_address', 'others'], { message: 'Choose why the shipment is cancelled' })
+  code!: ShipmentCancelReason;
+
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty({ message: 'Enter why the shipment is cancelled' })
+  @MaxLength(200)
+  reason!: string;
+}
+
 export class CancelStockOperationDto extends OperationVersionDto {
   @IsString()
   @MinLength(3, { message: 'The cancellation reason needs at least 3 characters' })
@@ -394,6 +589,14 @@ export class CancelStockOperationDto extends OperationVersionDto {
 }
 
 export class QueryOperationsDto {
+  @IsOptional()
+  @IsUUID('all')
+  ownerId?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  packageId?: string;
+
   @IsOptional()
   @IsIn(QUERY_OPERATION_TYPES)
   type?: (typeof QUERY_OPERATION_TYPES)[number];
@@ -437,6 +640,23 @@ export class QueryOperationsDto {
   @IsUUID('all')
   purchaseOrderId?: string;
 
+  /** Ready or draft transfers that are in no batch yet */
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  unbatched?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  urgent?: boolean;
+
+  /** Assigned to the signed-in user */
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  mine?: boolean;
+
   /** The returns of one operation */
   @IsOptional()
   @IsUUID('all')
@@ -445,6 +665,105 @@ export class QueryOperationsDto {
   @IsOptional()
   @IsUUID('all')
   productId?: string;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
+
+export class SaveStockBatchDto {
+  @IsOptional()
+  @IsUUID('all')
+  responsibleId?: string | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid scheduled date format' })
+  scheduledDate?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string | null;
+}
+
+export class CreateStockBatchDto extends SaveStockBatchDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  operationIds?: string[];
+
+  /** Single lines: makes a wave */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  lineIds?: string[];
+}
+
+export class BatchTransfersDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  operationIds: string[];
+}
+
+export class BatchLinesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  lineIds: string[];
+}
+
+export class ValidateStockBatchDto {
+  @IsOptional()
+  @IsBoolean()
+  createBackorder?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmExpired?: boolean;
+}
+
+export class QueryWaveLinesDto {
+  @IsIn(['RECEIPT', 'DELIVERY', 'INTERNAL_TRANSFER'])
+  type: 'RECEIPT' | 'DELIVERY' | 'INTERNAL_TRANSFER';
+
+  @IsOptional()
+  @IsUUID('all')
+  warehouseId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}
+
+export class QueryBatchesDto {
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  isWave?: boolean;
+
+  @IsOptional()
+  @IsIn(BATCH_STATUSES)
+  status?: (typeof BATCH_STATUSES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
 
   @IsOptional()
   @Transform(toInt)
@@ -477,6 +796,16 @@ export class QueryMovementsDto {
   @IsUUID('all')
   operationId?: string;
 
+  /** IN: into owned stock, OUT: out of it, INTERNAL: between two owned locations */
+  @IsOptional()
+  @IsIn(['IN', 'OUT', 'INTERNAL'])
+  direction?: 'IN' | 'OUT' | 'INTERNAL';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
   @IsOptional()
   @IsDateString({}, { message: 'Invalid start date format' })
   dateFrom?: string;
@@ -501,8 +830,17 @@ export class QueryMovementsDto {
 
 export class QueryStockDto {
   @IsOptional()
-  @IsIn(['product', 'warehouse', 'location'])
-  groupBy?: 'product' | 'warehouse' | 'location';
+  @IsIn(['product', 'warehouse', 'location', 'package', 'owner', 'detail'])
+  groupBy?: 'product' | 'warehouse' | 'location' | 'package' | 'owner' | 'detail';
+
+  /** The stock at the end of this day (Odoo "Inventory at Date") */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'The date must look like 2026-12-31' })
+  date?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  lotId?: string;
 
   @IsOptional()
   @IsUUID('all')
@@ -631,6 +969,11 @@ export class CreateLotSerialDto {
   lotNumber: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  reference?: string | null;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid expiration date' })
   expirationDate?: string | null;
 
@@ -654,6 +997,17 @@ export class CreateLotSerialDto {
 
 export class UpdateLotSerialDto {
   @IsOptional()
+  @IsNotEmpty({ message: 'Lot / Serial number is required' })
+  @IsString()
+  @MaxLength(100)
+  lotNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  reference?: string | null;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid expiration date' })
   expirationDate?: string | null;
 
@@ -676,6 +1030,10 @@ export class UpdateLotSerialDto {
 }
 
 export class QueryReorderingRulesDto {
+  @IsOptional()
+  @IsIn(['AUTOMATIC', 'MANUAL'])
+  trigger?: 'AUTOMATIC' | 'MANUAL';
+
   @IsOptional()
   @IsUUID('all')
   productId?: string;
@@ -727,6 +1085,11 @@ export class CreateReorderingRuleDto {
   @IsUUID('all')
   vendorId?: string | null;
 
+  /** Restock with a transfer from this warehouse instead of a purchase */
+  @IsOptional()
+  @IsUUID('all')
+  resupplyWarehouseId?: string | null;
+
   @Type(() => Number)
   @IsNumber(QTY, { message: 'Min quantity must be a valid number' })
   @Min(0, { message: 'Min quantity cannot be negative' })
@@ -752,9 +1115,29 @@ export class CreateReorderingRuleDto {
   @Min(0)
   @Max(RULE_LEAD_TIME_MAX, { message: 'Lead time is too long' })
   leadTimeDays?: number;
+
+  /** AUTOMATIC: the scheduler orders it; MANUAL: it waits on the Replenishment page */
+  @IsOptional()
+  @IsIn(['AUTOMATIC', 'MANUAL'])
+  trigger?: 'AUTOMATIC' | 'MANUAL';
 }
 
 export class UpdateReorderingRuleDto {
+  /** AUTOMATIC: the scheduler orders it; MANUAL: it waits on the Replenishment page */
+  @IsOptional()
+  @IsIn(['AUTOMATIC', 'MANUAL'])
+  trigger?: 'AUTOMATIC' | 'MANUAL';
+
+  /** Left out of the replenishment until this day; null shows it again */
+  @IsOptional()
+  @IsDateString({ strict: true }, { message: 'Invalid snooze date' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Invalid snooze date' })
+  snoozedUntil?: string | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  resupplyWarehouseId?: string | null;
+
   @IsOptional()
   @IsUUID('all')
   vendorId?: string | null;
@@ -891,6 +1274,10 @@ export class CreateScrapOrderDto {
 
   @IsOptional()
   @IsBoolean()
+  shouldReplenish?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   autoValidate?: boolean;
 }
 
@@ -926,6 +1313,10 @@ export class CreateReturnOperationDto {
   lines: CreateReturnLineDto[];
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid warehouse' })
+  toWarehouseId?: string | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(500)
   notes?: string | null;
@@ -942,8 +1333,8 @@ export class QueryOperationTypesDto {
   warehouseId?: string;
 
   @IsOptional()
-  @IsIn(OPERATION_TYPES)
-  type?: (typeof OPERATION_TYPES)[number];
+  @IsIn(QUERY_OPERATION_TYPES)
+  type?: (typeof QUERY_OPERATION_TYPES)[number];
 
   @IsOptional()
   @Transform(({ value }) => value === 'true' || value === true)
@@ -996,6 +1387,10 @@ export class CreateOperationTypeConfigDto {
   defaultDestinationLocationId?: string | null;
 
   @IsOptional()
+  @IsUUID('all')
+  returnOperationTypeId?: string | null;
+
+  @IsOptional()
   @IsIn(BACKORDER_POLICIES)
   createBackorder?: (typeof BACKORDER_POLICIES)[number];
 
@@ -1021,6 +1416,54 @@ export class CreateOperationTypeConfigDto {
   @IsOptional()
   @IsBoolean()
   showOnDashboard?: boolean;
+
+  @IsOptional()
+  @IsIn(SHIPPING_POLICIES)
+  shippingPolicy?: (typeof SHIPPING_POLICIES)[number];
+
+  @IsOptional()
+  @IsBoolean()
+  autoPrintSlip?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(AUTO_PRINTS.map((p) => p.value), { each: true, message: 'Unknown document to print' })
+  autoPrints?: AutoPrint[];
+
+  @IsOptional()
+  @IsIn(LABEL_FORMATS)
+  productLabelFormat?: ProductLabelFormat;
+
+  @IsOptional()
+  @IsIn(LABEL_FORMATS)
+  lotLabelFormat?: ProductLabelFormat;
+
+  @IsOptional()
+  @IsBoolean()
+  autoAllocation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoBatch?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  @IsIn(BATCH_GROUPS, { each: true })
+  batchGroupBy?: Array<(typeof BATCH_GROUPS)[number]>;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  batchMaxTransfers?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  batchMaxLines?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -1054,6 +1497,10 @@ export class UpdateOperationTypeConfigDto {
   defaultDestinationLocationId?: string | null;
 
   @IsOptional()
+  @IsUUID('all')
+  returnOperationTypeId?: string | null;
+
+  @IsOptional()
   @IsIn(BACKORDER_POLICIES)
   createBackorder?: (typeof BACKORDER_POLICIES)[number];
 
@@ -1079,6 +1526,54 @@ export class UpdateOperationTypeConfigDto {
   @IsOptional()
   @IsBoolean()
   showOnDashboard?: boolean;
+
+  @IsOptional()
+  @IsIn(SHIPPING_POLICIES)
+  shippingPolicy?: (typeof SHIPPING_POLICIES)[number];
+
+  @IsOptional()
+  @IsBoolean()
+  autoPrintSlip?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(AUTO_PRINTS.map((p) => p.value), { each: true, message: 'Unknown document to print' })
+  autoPrints?: AutoPrint[];
+
+  @IsOptional()
+  @IsIn(LABEL_FORMATS)
+  productLabelFormat?: ProductLabelFormat;
+
+  @IsOptional()
+  @IsIn(LABEL_FORMATS)
+  lotLabelFormat?: ProductLabelFormat;
+
+  @IsOptional()
+  @IsBoolean()
+  autoAllocation?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoBatch?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  @IsIn(BATCH_GROUPS, { each: true })
+  batchGroupBy?: Array<(typeof BATCH_GROUPS)[number]>;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1000)
+  batchMaxTransfers?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  batchMaxLines?: number;
 
   @IsOptional()
   @IsBoolean()
@@ -1132,4 +1627,223 @@ export class QueryFefoDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   includeExpired?: boolean;
+}
+
+export class SavePackageTypeDto {
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsNotEmpty({ message: 'Enter a name' })
+  @MaxLength(100)
+  name?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100000)
+  sequence?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  barcode?: string | null;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0, { message: 'A size cannot be negative' })
+  @Max(1_000_000)
+  length?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0, { message: 'A size cannot be negative' })
+  @Max(1_000_000)
+  width?: number;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0, { message: 'A size cannot be negative' })
+  @Max(1_000_000)
+  height?: number;
+
+  @IsOptional()
+  @IsNumber(QTY)
+  @Min(0, { message: 'A weight cannot be negative' })
+  @Max(1_000_000)
+  baseWeight?: number;
+
+  @IsOptional()
+  @IsNumber(QTY)
+  @Min(0, { message: 'A weight cannot be negative' })
+  @Max(1_000_000)
+  maxWeight?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  version?: number;
+}
+
+export class QueryPackagesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  packageTypeId?: string;
+
+  /** Packages that are at this location or under it */
+  @IsOptional()
+  @IsUUID('all')
+  locationId?: string;
+
+  @IsOptional()
+  @IsUUID('all')
+  productId?: string;
+
+  /** The packages a transfer fills or takes from */
+  @IsOptional()
+  @IsUUID('all')
+  operationId?: string;
+
+  @IsOptional()
+  @IsIn(['in-stock', 'shipped', 'empty'])
+  state?: 'in-stock' | 'shipped' | 'empty';
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+}
+
+export class UpdateStockPackageDto {
+  @IsInt({ message: 'The document version is required' })
+  version: number;
+
+  @IsOptional()
+  @IsUUID('all')
+  packageTypeId?: string | null;
+
+  @IsOptional()
+  @IsNumber(QTY)
+  @Min(0, { message: 'A weight cannot be negative' })
+  @Max(1_000_000)
+  shippingWeight?: number | null;
+
+  @IsOptional()
+  @IsDateString({}, { message: 'Invalid pack date' })
+  packDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string | null;
+}
+
+export class ContainPackagesDto {
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Choose the packages' })
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  packageIds: string[];
+
+  @IsIn(['new', 'existing', 'none'])
+  to: 'new' | 'existing' | 'none';
+
+  @ValidateIf((o: ContainPackagesDto) => o.to === 'existing')
+  @IsUUID('all', { message: 'Choose the package they go into' })
+  containerId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  packageTypeId?: string | null;
+
+  @IsOptional()
+  @IsNumber(QTY)
+  @Min(0, { message: 'A weight cannot be negative' })
+  @Max(1_000_000)
+  shippingWeight?: number | null;
+}
+
+/** Labels of the chosen packages, or of everything that is packed on a transfer */
+export class PackageLabelsDto {
+  @ValidateIf((o: PackageLabelsDto) => !o.operationId)
+  @Transform(({ value }) => (typeof value === 'string' ? value.split(',').filter(Boolean) : value))
+  @IsArray({ message: 'Choose the packages' })
+  @ArrayMinSize(1, { message: 'Choose the packages' })
+  @ArrayMaxSize(200, { message: 'Print at most 200 labels at once' })
+  @IsUUID('all', { each: true })
+  ids?: string[];
+
+  @IsOptional()
+  @IsUUID('all')
+  operationId?: string;
+}
+
+export class PackLineDto {
+  @IsUUID('all')
+  lineId: string;
+
+  @IsNumber(QTY, { message: 'The quantity must be a number (max. 4 decimals)' })
+  @Min(0.0001, { message: 'The quantity must be greater than 0' })
+  @Max(99999999999)
+  quantity: number;
+}
+
+export class PackOperationDto {
+  @IsInt({ message: 'The document version is required' })
+  version: number;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Choose what goes into the package' })
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => PackLineDto)
+  lines: PackLineDto[];
+
+  @IsOptional()
+  @IsUUID('all')
+  packageId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all')
+  packageTypeId?: string | null;
+
+  @IsOptional()
+  @IsNumber(QTY)
+  @Min(0, { message: 'A weight cannot be negative' })
+  @Max(1_000_000)
+  shippingWeight?: number | null;
+}
+
+export class UnpackOperationLinesDto {
+  @IsInt({ message: 'The document version is required' })
+  version: number;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  lineIds: string[];
+}
+
+export class AddPackageDto {
+  @IsInt({ message: 'The document version is required' })
+  version: number;
+
+  @IsUUID('all', { message: 'Choose a package' })
+  packageId: string;
 }

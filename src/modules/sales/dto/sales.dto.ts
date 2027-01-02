@@ -51,7 +51,7 @@ export {
   GenerateLoyaltyCardsDto,
   AdjustLoyaltyCardDto,
 };
-import { IsMoney, IsPercent, IsQuantity, IsWholeNumber } from '../../../common/numeric';
+import { NumericField, IsMoney, IsPercent, IsQuantity, IsWholeNumber } from '../../../common/numeric';
 
 /** Largest value the Int sequence columns hold: a bigger one is a 400, not a database error */
 export const SALES_SEQUENCE_MAX = 2_000_000_000;
@@ -79,6 +79,16 @@ export class CreateSalesOrderLineDto {
   @IsOptional()
   @IsBoolean()
   isOptional?: boolean;
+
+  /** Null or absent = as set on the product */
+  @IsOptional()
+  @IsIn(['STOCK', 'DROPSHIP'])
+  supplyRoute?: 'STOCK' | 'DROPSHIP' | null;
+
+  /** An inventory route for this line alone; it goes before those of the product */
+  @IsOptional()
+  @IsUUID()
+  routeId?: string | null;
 
   @IsOptional()
   @IsUUID()
@@ -749,6 +759,26 @@ export class ConfirmSalesOrderDto {
   @IsOptional()
   @IsBoolean({ message: 'overrideCreditLimit must be true or false' })
   overrideCreditLimit?: boolean;
+}
+
+export class QueryShippingOptionsDto {
+  /** Kg */
+  @IsOptional()
+  @NumericField('Weight', { min: 0.001, max: 100_000, decimals: 3 })
+  weight?: number;
+}
+
+export class ChooseShippingDto extends QueryShippingOptionsDto {
+  @IsUUID('all', { message: 'Choose a delivery method' })
+  carrierId!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  service?: string | null;
+
+  @IsWholeNumber('Version')
+  version!: number;
 }
 
 export class ApplyPromoCodeDto {

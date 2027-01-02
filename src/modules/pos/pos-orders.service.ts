@@ -12,6 +12,7 @@ import { DomainEventsService } from '../../core/events/domain-events.service';
 import { LedgerService } from '../invoicing/ledger.service';
 import { ZERO, money, sum } from '../invoicing/invoicing.constants';
 import { entryInclude, toEntryDto } from '../invoicing/invoicing.repository';
+import { KitLinesService } from '../inventory/kit-lines.service';
 import { LotFefoService } from '../inventory/lot-fefo.service';
 import { StockOperationsService } from '../inventory/stock-operations.service';
 import { StockLedgerRepository } from '../inventory/stock-ledger.repository';
@@ -107,6 +108,7 @@ export class PosOrdersService {
     private readonly ledger: LedgerService,
     private readonly stock: StockOperationsService,
     private readonly stockLedger: StockLedgerRepository,
+    private readonly kits: KitLinesService,
     private readonly sessions: PosSessionsService,
     private readonly config: PosConfigService,
     private readonly pricing: PriceResolverService,
@@ -139,13 +141,13 @@ export class PosOrdersService {
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     });
-    const [available, prices, isPkp] = await Promise.all([
-      this.availability(register.stockLocationId, actor.companyId, products.filter((p) => p.productType === 'GOODS').map((p) => p.id)),
+    const [stock, prices, isPkp] = await Promise.all([
+      this.availability(actor, register.stockLocationId, products.filter((p) => p.productType === 'GOODS').map((p) => p.id)),
       this.prices(actor, register.id, products.map((p) => p.id)),
       this.isPkp(actor),
     ]);
     return {
-      items: products.map((p) => this.toCatalogItem(p, available, prices, isPkp)),
+      items: products.map((p) => this.toCatalogItem(p, stock, prices, isPkp)),
       categories,
     };
   }
@@ -161,12 +163,12 @@ export class PosOrdersService {
     });
     if (matches.length === 0) throw new NotFoundException(`No product with barcode/SKU "${value}"`);
     if (matches.length > 1) throw new ConflictException(`Code "${value}" matches more than one product. Choose the product from the list.`);
-    const [available, prices, isPkp] = await Promise.all([
-      this.availability(register.stockLocationId, actor.companyId, matches[0]!.productType === 'GOODS' ? [matches[0]!.id] : []),
+    const [stock, prices, isPkp] = await Promise.all([
+      this.availability(actor, register.stockLocationId, matches[0]!.productType === 'GOODS' ? [matches[0]!.id] : []),
       this.prices(actor, register.id, [matches[0]!.id]),
       this.isPkp(actor),
     ]);
-    return this.toCatalogItem(matches[0]!, available, prices, isPkp);
+    return this.toCatalogItem(matches[0]!, stock, prices, isPkp);
   }
 
   /** Authoritative per-base-unit prices from an installed pricing module (Retail); master price otherwise. */
@@ -174,15 +176,18 @@ export class PosOrdersService {
     return this.pricing.resolve(this.prisma, { tenantId: actor.tenantId, companyId: actor.companyId, registerId, productIds, quantities, at: new Date() });
   }
 
-  private async availability(locationId: string, companyId: string, productIds: string[]): Promise<Map<string, Prisma.Decimal>> {
-    const result = new Map<string, Prisma.Decimal>();
-    if (productIds.length === 0) return result;
-    const [onHand, reserved] = await Promise.all([
-      this.stockLedger.onHandAtLocation(this.prisma, companyId, locationId, productIds),
-      this.stockLedger.reservedAtLocation(this.prisma, companyId, locationId, productIds),
-    ]);
-    for (const id of productIds) result.set(id, (onHand.get(id) ?? ZERO).sub(reserved.get(id) ?? ZERO));
-    return result;
+  /** What the register can sell of each product; a kit is never stocked, so its components decide */
+  private async availability({ tenantId, companyId }: PosActor, locationId: string, productIds: string[]): Promise<{ free: Map<string, Prisma.Decimal>; kits: Map<string, Prisma.Decimal> }> {
+    const freeOf = async (ids: string[]) => {
+      const [onHand, reserved] = await Promise.all([
+        this.stockLedger.onHandAtLocation(this.prisma, companyId, locationId, ids),
+        this.stockLedger.reservedAtLocation(this.prisma, companyId, locationId, ids),
+      ]);
+      return new Map(ids.map((id) => [id, (onHand.get(id) ?? ZERO).sub(reserved.get(id) ?? ZERO)]));
+    };
+    if (productIds.length === 0) return { free: new Map(), kits: new Map() };
+    const [free, kits] = await Promise.all([freeOf(productIds), this.kits.available(this.prisma, { tenantId, companyId }, productIds, freeOf)]);
+    return { free, kits };
   }
 
   /** The lots a cashier can sell of a product at the register's location, earliest expiry first */
@@ -193,7 +198,7 @@ export class PosOrdersService {
 
   private toCatalogItem(
     p: Prisma.ProductGetPayload<{ include: { baseUom: { select: { name: true } }; category: { select: { name: true } }; saleTaxCode: true } }>,
-    available: Map<string, Prisma.Decimal>,
+    stock: { free: Map<string, Prisma.Decimal>; kits: Map<string, Prisma.Decimal> },
     prices: Map<string, ResolvedPrice>,
     isPkp: boolean,
   ): PosCatalogItemDto {
@@ -205,14 +210,15 @@ export class PosOrdersService {
       sku: p.internalReference,
       barcode: p.barcode,
       productType: p.productType,
-      trackingMethod: p.trackingMethod,
+      // The lots of a kit are those of its components: the sale picks them
+      trackingMethod: stock.kits.has(p.id) ? 'NONE' : p.trackingMethod,
       categoryId: p.categoryId,
       categoryName: p.category?.name ?? null,
       uomId: p.baseUomId,
       uomName: p.baseUom.name,
       salePrice: (resolved?.price ?? p.salePrice).toFixed(2),
       priceListName: resolved?.priceListName ?? null,
-      available: p.productType === 'GOODS' ? Prisma.Decimal.max(available.get(p.id) ?? ZERO, ZERO).toFixed(QTY_DP) : null,
+      available: p.productType === 'GOODS' ? Prisma.Decimal.max(stock.kits.get(p.id) ?? stock.free.get(p.id) ?? ZERO, ZERO).toFixed(QTY_DP) : null,
       tax: code ? { id: code.id, name: code.name, rule: taxRuleOfLine(taxSnapshotOf(code))! } : null,
     };
   }
@@ -680,16 +686,22 @@ export class PosOrdersService {
     let stockOperationId: string | null = null;
     const goods = order.lines.filter((l) => l.productType === 'GOODS');
     if (goods.length > 0) {
+      const moved = await this.kits.expand(tx, { tenantId: actor.tenantId, companyId: actor.companyId }, goods.map((l) => ({ line: l, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity.toNumber(), lotId: l.lotId ?? undefined })));
       const posted = await this.stock.postImmediate(tx, actor, {
         type: 'DELIVERY',
         locationId: order.register.stockLocationId,
         partnerId: order.customerId,
         notes: `Penjualan POS ${orderNumber}`,
-        lines: goods.map((l) => ({ productId: l.productId, uomId: l.uomId, quantity: l.quantity, lotId: l.lotId })),
+        lines: moved.map((m) => ({ productId: m.productId, uomId: m.uomId, quantity: new Prisma.Decimal(m.plannedQuantity), lotId: m.lotId })),
       });
       stockOperationId = posted.operationId;
-      for (const [i, l] of goods.entries()) {
-        await tx.posOrderLine.update({ where: { id: l.id }, data: { stockOperationLineId: posted.lineIds[i] } });
+      for (const l of goods) {
+        const parts = moved.filter((m) => m.line === l);
+        const isKit = parts.some((m) => m.productId !== l.productId);
+        await tx.posOrderLine.update({
+          where: { id: l.id },
+          data: { stockOperationLineId: posted.lineIds[moved.indexOf(parts[0]!)], ...(isKit ? { kitComponents: parts.map((m) => ({ productId: m.productId, uomId: m.uomId, quantity: m.plannedQuantity })) } : {}) },
+        });
       }
     }
 

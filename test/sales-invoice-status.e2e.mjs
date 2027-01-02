@@ -89,7 +89,8 @@ test('Phase 18.2 — Quotation Sending, Invoicing Status & Templates E2E Suite',
     customerContactId = customer.id;
 
     const products = await prisma.product.findMany({
-      where: { tenantId, companyId, isActive: true },
+      where: { tenantId, companyId, isActive: true, canBeSold: true },
+      orderBy: { name: 'asc' },
       take: 2,
       include: { baseUom: true },
     });

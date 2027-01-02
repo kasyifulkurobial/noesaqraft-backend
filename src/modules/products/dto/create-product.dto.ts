@@ -128,6 +128,38 @@ export class CreateProductDto {
 
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
+  @IsUUID('all', { message: 'Responsible must be a valid user' })
+  responsibleId?: string | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Customer lead time must be a whole number of days' })
+  @Min(0)
+  @Max(DAYS_MAX)
+  customerLeadDays?: number;
+
+  /** Odoo Dropship route: the vendor ships a sale of this product straight to the customer */
+  @IsOptional()
+  @IsBoolean()
+  isDropship?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  receiptNote?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  deliveryNote?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX)
+  transferNote?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
   @IsUUID('all', { message: 'Category ID must be a valid UUID' })
   categoryId?: string | null;
 

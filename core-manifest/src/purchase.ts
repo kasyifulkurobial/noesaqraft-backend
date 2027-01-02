@@ -38,12 +38,19 @@ export interface PurchaseOrderListItemDto {
   vendorName: string;
   vendorReference: string | null;
   status: PurchaseOrderStatus;
+  priority?: number;
   isLocked?: boolean;
+  acknowledged?: boolean;
+  buyerId?: string | null;
+  buyerName?: string | null;
+  origin?: string | null;
   /** Billing and receipt progress of a confirmed order (kept by Invoicing; NOTHING until it is known) */
   invoiceStatus: PurchaseOrderInvoiceStatus;
   receiptStatus: PurchaseOrderReceiptStatus;
   orderDate: string;
+  confirmedAt?: string | null;
   expectedArrivalDate: string | null;
+  untaxedTotal?: number | string;
   totalAmount: number | string;
   currencyCode: string;
   lineCount: number;
@@ -58,17 +65,40 @@ export interface PurchaseOrderDetailDto extends TaxedDocumentFields {
   vendorId: string;
   vendorReference: string | null;
   status: PurchaseOrderStatus;
+  priority?: number;
   isLocked: boolean;
+  acknowledged?: boolean;
+  acknowledgedAt?: string | null;
   invoiceStatus: PurchaseOrderInvoiceStatus;
   receiptStatus: PurchaseOrderReceiptStatus;
   orderDate: string;
   expectedArrivalDate: string | null;
+  receiptReminderEmail?: boolean;
+  reminderDateBeforeReceipt?: number;
   /** Warehouse the goods are received into (null = the default receiving warehouse) */
   warehouseId?: string | null;
   warehouseName?: string | null;
   /** Payment term carried onto generated vendor bills (Odoo payment_term_id) */
   paymentTermId?: string | null;
   paymentTermName?: string | null;
+  /** Fiscal position overriding line taxes (Odoo fiscal_position_id) */
+  fiscalPositionId?: string | null;
+  fiscalPositionName?: string | null;
+  /** Buyer responsible for this order (Odoo user_id) */
+  buyerId?: string | null;
+  buyerName?: string | null;
+  /** Source document (Odoo origin) */
+  origin?: string | null;
+  /** Incoterm code & location (Odoo incoterm_id / incoterm_location) */
+  incotermCode?: string | null;
+  incotermLocation?: string | null;
+  /** Dropship: the sales order the goods are bought for and the customer the vendor ships them to */
+  salesOrderId?: string | null;
+  salesOrderNumber?: string | null;
+  dropshipContactId?: string | null;
+  dropshipContactName?: string | null;
+  agreementId?: string | null;
+  agreementNumber?: string | null;
   confirmedAt: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
@@ -116,10 +146,21 @@ export interface CreatePurchaseOrderLinePayload {
 export interface CreatePurchaseOrderPayload {
   vendorId: string;
   vendorReference?: string | null;
+  priority?: number;
   orderDate?: string;
   expectedArrivalDate?: string | null;
+  receiptReminderEmail?: boolean;
+  reminderDateBeforeReceipt?: number;
   warehouseId?: string | null;
+  /** The vendor ships straight to this customer instead of to a warehouse */
+  dropshipContactId?: string | null;
   paymentTermId?: string | null;
+  fiscalPositionId?: string | null;
+  buyerId?: string | null;
+  origin?: string | null;
+  incotermCode?: string | null;
+  incotermLocation?: string | null;
+  agreementId?: string | null;
   currencyCode?: string;
   notes?: string | null;
   termsAndConditions?: string | null;
@@ -132,10 +173,21 @@ export interface UpdatePurchaseOrderPayload {
   version?: number;
   vendorId?: string;
   vendorReference?: string | null;
+  priority?: number;
   orderDate?: string;
   expectedArrivalDate?: string | null;
+  receiptReminderEmail?: boolean;
+  reminderDateBeforeReceipt?: number;
   warehouseId?: string | null;
+  /** The vendor ships straight to this customer instead of to a warehouse */
+  dropshipContactId?: string | null;
   paymentTermId?: string | null;
+  fiscalPositionId?: string | null;
+  buyerId?: string | null;
+  origin?: string | null;
+  incotermCode?: string | null;
+  incotermLocation?: string | null;
+  agreementId?: string | null;
   currencyCode?: string;
   notes?: string | null;
   termsAndConditions?: string | null;
@@ -420,8 +472,91 @@ export interface PurchaseOverviewKpiDto {
   toApproveCount: number;
   confirmedCount: number;
   cancelledCount: number;
+  lateRfqCount?: number;
+  notAcknowledgedCount?: number;
+  lateReceiptCount?: number;
+  avgDaysToOrder?: number;
   totalConfirmedAmount: number | string;
   recentOrders: PurchaseOrderListItemDto[];
+}
+
+export type PurchaseAgreementType = 'BLANKET_ORDER' | 'PURCHASE_TEMPLATE';
+export type PurchaseAgreementStatus = 'DRAFT' | 'CONFIRMED' | 'DONE' | 'CANCELLED';
+
+export interface PurchaseAgreementLineDto {
+  id: string;
+  agreementId: string;
+  sequence: number;
+  productId: string;
+  productNameSnapshot: string;
+  productSkuSnapshot: string | null;
+  description: string | null;
+  quantity: number | string;
+  qtyOrdered: number;
+  uomId: string;
+  uomNameSnapshot: string;
+  unitPrice: number | string;
+  analyticDistribution?: Record<string, number> | null;
+}
+
+export interface PurchaseAgreementListItemDto {
+  id: string;
+  documentNumber: string;
+  agreementType: PurchaseAgreementType;
+  status: PurchaseAgreementStatus;
+  vendorId: string | null;
+  vendorName: string | null;
+  buyerId: string | null;
+  buyerName: string | null;
+  reference: string | null;
+  currencyCode: string;
+  dateStart: string | null;
+  dateEnd: string | null;
+  orderCount: number;
+  lineCount: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface PurchaseAgreementDetailDto extends PurchaseAgreementListItemDto {
+  notes: string | null;
+  createdById: string | null;
+  updatedAt: string;
+  lines: PurchaseAgreementLineDto[];
+}
+
+export interface PurchaseAgreementLinePayload {
+  productId: string;
+  description?: string | null;
+  quantity: number;
+  uomId: string;
+  unitPrice: number;
+  analyticDistribution?: Record<string, number> | null;
+}
+
+export interface CreatePurchaseAgreementPayload {
+  agreementType?: PurchaseAgreementType;
+  vendorId?: string | null;
+  buyerId?: string | null;
+  reference?: string | null;
+  currencyCode?: string;
+  dateStart?: string | null;
+  dateEnd?: string | null;
+  notes?: string | null;
+  lines: PurchaseAgreementLinePayload[];
+}
+
+export interface UpdatePurchaseAgreementPayload {
+  agreementType?: PurchaseAgreementType;
+  vendorId?: string | null;
+  buyerId?: string | null;
+  reference?: string | null;
+  currencyCode?: string;
+  dateStart?: string | null;
+  dateEnd?: string | null;
+  notes?: string | null;
+  isActive?: boolean;
+  lines?: PurchaseAgreementLinePayload[];
 }
 
 export interface FutureGoodsReceiptContract {

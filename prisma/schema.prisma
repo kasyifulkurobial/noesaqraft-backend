@@ -58,13 +58,26 @@ model Tenant {
   recordActivities     RecordActivity[]
   chatterMessages      ChatterMessage[]
   chatterAttachments   ChatterAttachment[]
-  purchaseOrders       PurchaseOrder[]
-  purchaseOrderLines   PurchaseOrderLine[]
-  vendorProductPrices  VendorProductPrice[]
+  purchaseOrders         PurchaseOrder[]
+  purchaseOrderLines     PurchaseOrderLine[]
+  purchaseAgreements     PurchaseAgreement[]
+  purchaseAgreementLines PurchaseAgreementLine[]
+  vendorProductPrices    VendorProductPrice[]
   documentSequences    CompanyDocumentSequence[]
   warehouses           Warehouse[]
   stockLocations       StockLocation[]
   stockOperations      StockOperation[]
+  stockRoutes StockRoute[]
+  stockRules StockRule[]
+  stockSupplies StockSupply[]
+  stockAllocations StockAllocation[]
+  qualityTeams QualityTeam[]
+  qualityStages QualityAlertStage[]
+  qualityTerms QualityTerm[]
+  qualityPoints QualityPoint[]
+  qualityChecks QualityCheck[]
+  qualityAlerts QualityAlert[]
+  stockBatches         StockBatch[]
   stockOperationLines  StockOperationLine[]
   stockMovements       StockMovement[]
   stockReservations    StockReservation[]
@@ -158,6 +171,11 @@ model Tenant {
   calendarAttendees   CalendarAttendee[]
   calendarFilters     CalendarFilter[]
   calendarHolidays    CalendarPublicHoliday[]
+  packageTypes  PackageType[]
+  stockPackages StockPackage[]
+  stockShipments StockShipment[]
+  mpsSchedules  MpsSchedule[]
+
   @@map("core_tenants")
 }
 
@@ -189,6 +207,9 @@ model Company {
   website       String?   @db.VarChar(255)
   receiptHeader String?   @db.VarChar(300)
   receiptFooter String?   @db.VarChar(300)
+  /// Every stock location is counted once a year on this day (a day past the end of the month is its last day); month null = no annual count
+  annualCountMonth Int?   @default(12)
+  annualCountDay   Int    @default(31)
 
   tenant               Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   logo                 CompanyLogo?
@@ -222,13 +243,27 @@ model Company {
   recordActivities     RecordActivity[]
   chatterMessages      ChatterMessage[]
   chatterAttachments   ChatterAttachment[]
-  purchaseOrders       PurchaseOrder[]
-  purchaseOrderLines   PurchaseOrderLine[]
-  vendorProductPrices  VendorProductPrice[]
+  purchaseOrders         PurchaseOrder[]
+  purchaseOrderLines     PurchaseOrderLine[]
+  purchaseAgreements     PurchaseAgreement[]
+  purchaseAgreementLines PurchaseAgreementLine[]
+  vendorProductPrices    VendorProductPrice[]
   documentSequences    CompanyDocumentSequence[]
   warehouses           Warehouse[]
   stockLocations       StockLocation[]
   stockOperations      StockOperation[]
+  stockRoutes StockRoute[]
+  stockRules StockRule[]
+  stockSupplies StockSupply[]
+  stockAllocations StockAllocation[]
+  stockRouteUses StockRouteUse[]
+  qualityTeams QualityTeam[]
+  qualityStages QualityAlertStage[]
+  qualityTerms QualityTerm[]
+  qualityPoints QualityPoint[]
+  qualityChecks QualityCheck[]
+  qualityAlerts QualityAlert[]
+  stockBatches         StockBatch[]
   stockOperationLines  StockOperationLine[]
   stockMovements       StockMovement[]
   stockReservations    StockReservation[]
@@ -318,6 +353,11 @@ model Company {
   calendarAttendees   CalendarAttendee[]
   calendarFilters     CalendarFilter[]
   calendarHolidays    CalendarPublicHoliday[]
+  packageTypes  PackageType[]
+  stockPackages StockPackage[]
+  stockShipments StockShipment[]
+  mpsSchedules  MpsSchedule[]
+
   @@unique([tenantId, code])
   @@index([tenantId])
   @@map("core_companies")
@@ -414,9 +454,10 @@ model FiscalPosition {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  taxes    TaxCode[] @relation("FiscalPositionTaxes")
-  contacts Contact[]
-  invoices Invoice[]
+  taxes          TaxCode[]       @relation("FiscalPositionTaxes")
+  contacts       Contact[]
+  invoices       Invoice[]
+  purchaseOrders PurchaseOrder[]
 
   @@unique([companyId, name])
   @@index([tenantId, companyId, isActive])
@@ -492,8 +533,15 @@ model User {
   mailLogsCreated          MailLog[]           @relation("MailLogCreator")
   purchaseOrdersCreated    PurchaseOrder[]     @relation("PurchaseOrderCreator")
   purchaseOrdersUpdated    PurchaseOrder[]     @relation("PurchaseOrderUpdater")
+  purchaseOrdersBuyer      PurchaseOrder[]     @relation("PurchaseOrderBuyer")
+  purchaseAgreementsBuyer  PurchaseAgreement[] @relation("PurchaseAgreementBuyer")
+  purchaseAgreementsCreated PurchaseAgreement[] @relation("PurchaseAgreementCreator")
+  purchaseAgreementsUpdated PurchaseAgreement[] @relation("PurchaseAgreementUpdater")
   stockOperationsCreated   StockOperation[]    @relation("StockOperationCreator")
   stockOperationsValidated StockOperation[]    @relation("StockOperationValidator")
+  stockOperationsResponsible StockOperation[]  @relation("StockOperationResponsible")
+  stockBatchesResponsible  StockBatch[]        @relation("StockBatchResponsible")
+  productsResponsible      Product[]           @relation("ProductResponsible")
   invoicesCreated          Invoice[]           @relation("InvoiceCreator")
   invoicesAssigned         Invoice[]           @relation("InvoiceSalesperson")
   paymentsCreated          Payment[]           @relation("PaymentCreator")
@@ -532,6 +580,10 @@ model User {
   calendarAttendances            CalendarAttendee[]       @relation("CalendarAttendeeUser")
   calendarFiltersOwned           CalendarFilter[]         @relation("CalendarFilterOwner")
   calendarFiltersTarget          CalendarFilter[]         @relation("CalendarFilterTargetUser")
+  qualityPoints QualityPoint[]
+  qualityChecksToDo QualityCheck[] @relation("QualityCheckResponsible")
+  qualityChecksDone QualityCheck[] @relation("QualityCheckDoneBy")
+  qualityAlerts QualityAlert[]
 
   @@unique([tenantId, email])
   @@index([tenantId])
@@ -768,6 +820,7 @@ model Contact {
   /// Shown to whoever picks the contact on a document
   saleWarning         String?  @db.VarChar(500)
   purchaseWarning     String?  @db.VarChar(500)
+  transferWarning     String?  @db.VarChar(500)
   /// AUTOMATIC | MANUAL: whether the automatic follow-up levels write to this customer
   followUpMode        String   @default("AUTOMATIC") @db.VarChar(10)
   followUpUserId      String?
@@ -810,6 +863,7 @@ model Contact {
   crmRecords              CrmRecord[]
   salesOrders             SalesOrder[]
   purchaseOrders          PurchaseOrder[]
+  purchaseAgreements      PurchaseAgreement[]
   vendorProductPrices     VendorProductPrice[]
   stockOperations         StockOperation[]
   reorderingRules         ReorderingRule[]         @relation("ReorderingRuleVendor")
@@ -831,6 +885,13 @@ model Contact {
   calendarFiltersTarget CalendarFilter[] @relation("CalendarFilterTargetContact")
 
   // Lists: filtered by company and active state, sorted by creation date (default) or name
+  dropshipPurchaseOrders PurchaseOrder[]    @relation("PurchaseOrderDropshipContact")
+  ownedStockOperations   StockOperation[]   @relation("StockOperationOwner")
+  ownedStockMovements    StockMovement[]    @relation("StockMovementOwner")
+  ownedStockReservations StockReservation[] @relation("StockReservationOwner")
+  mpsSchedules           MpsSchedule[]
+  qualityAlerts QualityAlert[]
+
   @@index([tenantId, companyId, isActive, createdAt(sort: Desc)])
   @@index([tenantId, companyId, isActive, name])
   @@index([tenantId, companyId, isCustomer])
@@ -1078,12 +1139,15 @@ model ProductCategory {
   company       Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   costingMethod    CostingMethod     @default(AVCO)
   valuationMode    ValuationMode     @default(AUTOMATED)
+  /// FEFO, FIFO or LIFO; wins over the location (Odoo removal_strategy_id)
+  removalStrategy  String?           @db.VarChar(10)
   avataxCategoryId String?
   avataxCategory   AvataxCategory?   @relation(fields: [avataxCategoryId], references: [id], onDelete: SetNull)
   parent           ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
   children      ProductCategory[] @relation("CategoryHierarchy")
   products       Product[]
   commissionAchievements CommissionPlanAchievement[]
+  stockRoutes    StockRouteUse[]
 
   templates      ProductTemplate[]
   priceListItems PriceListItem[]
@@ -1148,8 +1212,10 @@ model Uom {
   baseProducts           Product[]               @relation("ProductBaseUom")
   purchaseProducts       Product[]               @relation("ProductPurchaseUom")
   salesOrderLines        SalesOrderLine[]
+  kitComponents          OrderLineKitComponent[]
   quotationTemplateLines QuotationTemplateLine[]
   purchaseOrderLines     PurchaseOrderLine[]
+  purchaseAgreementLines PurchaseAgreementLine[]
   vendorProductPrices    VendorProductPrice[]
   stockOperationLines    StockOperationLine[]
   stockMovements         StockMovement[]
@@ -1204,6 +1270,16 @@ model Product {
   useTimeDays           Int?
   removalTimeDays       Int?
   alertTimeDays         Int?
+  /// Odoo Dropship route: a sale is bought from the vendor, who ships it straight to the customer
+  isDropship            Boolean                @default(false)
+  /// Odoo responsible_id: who looks after the logistics of this product
+  responsibleId         String?
+  /// Odoo sale_delay: days between the order and the delivery, when the order promises no date
+  customerLeadDays      Int                    @default(0)
+  /// Odoo description_pickingin / pickingout / picking: shown and printed on the lines of receipts, deliveries and internal transfers
+  receiptNote           String?                @db.Text
+  deliveryNote          String?                @db.Text
+  transferNote          String?                @db.Text
   currencyCode          String                 @default("IDR")
   canBeSold             Boolean                @default(true)
   canBePurchased        Boolean                @default(true)
@@ -1230,9 +1306,12 @@ model Product {
   category             ProductCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   baseUom              Uom                   @relation("ProductBaseUom", fields: [baseUomId], references: [id], onDelete: Restrict)
   purchaseUom          Uom?                  @relation("ProductPurchaseUom", fields: [purchaseUomId], references: [id], onDelete: SetNull)
-  salesOrderLines      SalesOrderLine[]
-  purchaseOrderLines   PurchaseOrderLine[]
-  vendorProductPrices  VendorProductPrice[]
+  responsible          User?                 @relation("ProductResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  salesOrderLines        SalesOrderLine[]
+  kitComponents          OrderLineKitComponent[]
+  purchaseOrderLines     PurchaseOrderLine[]
+  purchaseAgreementLines PurchaseAgreementLine[]
+  vendorProductPrices    VendorProductPrice[]
   stockOperationLines  StockOperationLine[]
   stockMovements       StockMovement[]
   stockReservations    StockReservation[]
@@ -1248,6 +1327,9 @@ model Product {
   productTagLinks        ProductTagVariantLink[]
   productComboItems      ProductComboItem[]
   commissionAchievements CommissionPlanAchievement[]
+  stockRoutes            StockRouteUse[]
+  stockSupplies          StockSupply[]
+  stockAllocations       StockAllocation[]
 
   posOrderLines PosOrderLine[]
 
@@ -1270,6 +1352,9 @@ model Product {
   mrpByProducts        MrpBomByProduct[]
   mrpProdByProducts    MrpProductionByProduct[]
   image                ProductImage?
+  mpsSchedules         MpsSchedule[]
+  qualityChecks QualityCheck[]
+  qualityAlerts QualityAlert[]
 
   @@unique([companyId, internalReference])
   @@unique([templateId, variantKey])
@@ -1651,6 +1736,10 @@ model SalesOrder {
   priceListId             String?
   warehouseId             String?
   deliveryDate            DateTime?
+  carrierId               String?
+  /// The service chosen from a courier provider ("jne/reg"); null for a method with its own price
+  courierService          String?                 @db.VarChar(60)
+  courierServiceName      String?                 @db.VarChar(120)
   sourceDocument          String?                 @db.VarChar(100)
   utmCampaignId           String?
   utmMediumId             String?
@@ -1681,6 +1770,7 @@ model SalesOrder {
   paymentTerm     PaymentTerm?       @relation(fields: [paymentTermId], references: [id], onDelete: SetNull)
   priceList       PriceList?         @relation(fields: [priceListId], references: [id], onDelete: SetNull)
   warehouse       Warehouse?         @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  carrier         DeliveryCarrier?   @relation(fields: [carrierId], references: [id], onDelete: SetNull)
   utmCampaign     UtmCampaign?       @relation(fields: [utmCampaignId], references: [id], onDelete: SetNull)
   utmMedium       UtmMedium?         @relation(fields: [utmMediumId], references: [id], onDelete: SetNull)
   utmSource       UtmSource?         @relation(fields: [utmSourceId], references: [id], onDelete: SetNull)
@@ -1713,6 +1803,7 @@ model SalesOrder {
   closeReason          SubscriptionCloseReason? @relation(fields: [closeReasonId], references: [id], onDelete: SetNull)
   subscriptionParent   SalesOrder?              @relation("SubscriptionRenewals", fields: [subscriptionParentId], references: [id], onDelete: SetNull)
   subscriptionRenewals SalesOrder[]             @relation("SubscriptionRenewals")
+  purchaseOrders PurchaseOrder[]
 
   @@unique([companyId, documentNumber])
   @@index([tenantId, companyId, status])
@@ -1747,6 +1838,11 @@ enum SalesOrderLineType {
   NOTE
   /// Discount a Discount & Loyalty program gave on the order: a negative line the server owns, never a product
   REWARD
+}
+
+enum SalesSupplyRoute {
+  STOCK
+  DROPSHIP
 }
 
 model SalesOrderLine {
@@ -1789,6 +1885,12 @@ model SalesOrderLine {
   taxAmount            Decimal            @default(0) @db.Decimal(15, 2)
   /// REWARD lines: the program that gave the discount (a program with sales on it is deactivated, never deleted)
   loyaltyProgramId     String?
+  /// Chosen on the line; null follows the product (Odoo route_ids)
+  supplyRoute          SalesSupplyRoute?
+  /// A stock route chosen on the line; it wins over the routes of the product
+  routeId              String?
+  /// Frozen when the order is confirmed: the vendor ships this line, so no delivery from stock is made for it
+  isDropship           Boolean            @default(false)
 
   tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -1809,6 +1911,10 @@ model SalesOrderLine {
   withholdingTaxRate         Decimal             @default(0) @db.Decimal(5, 2)
   withholdingTaxAmount       Decimal             @default(0) @db.Decimal(15, 2)
   withholdingTaxCode         WithholdingTaxCode? @relation(fields: [withholdingTaxCodeId], references: [id], onDelete: Restrict)
+  purchaseOrderLines         PurchaseOrderLine[]
+  kitComponents              OrderLineKitComponent[]
+  route                      StockRoute?         @relation(fields: [routeId], references: [id], onDelete: SetNull)
+  stockSupplies              StockSupply[]
 
   @@index([salesOrderId, sequence])
   @@index([tenantId, companyId])
@@ -1817,6 +1923,38 @@ model SalesOrderLine {
   @@index([taxCodeId])
   @@index([loyaltyProgramId])
   @@map("mod_sales_order_lines")
+}
+
+/// The sold or purchased product is a kit: what the delivery or receipt moves instead of it. Copied from the kit recipe when that
+/// document is made, so a recipe changed later never changes an order that runs. Owned by Inventory; without rows the line moves its
+/// own product. Exactly one of the two lines is set.
+model OrderLineKitComponent {
+  id                  String  @id @default(uuid())
+  salesOrderLineId    String?
+  purchaseOrderLineId String?
+  sequence            Int
+  /// The kit the rows were copied for: when the product of the line changes they no longer count
+  kitProductId     String
+  productId        String
+  uomId            String
+  /// Base units of the component that go into `kitQuantity` base units of the kit
+  baseQuantity     Decimal @db.Decimal(20, 6)
+  kitQuantity      Decimal @db.Decimal(20, 6)
+  /// Part of the price of a purchased kit this component carries; the components of one line add up to 1
+  costShare        Decimal @default(0) @db.Decimal(9, 8)
+
+  salesOrderLine    SalesOrderLine?    @relation(fields: [salesOrderLineId], references: [id], onDelete: Cascade)
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Cascade)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  uom               Uom                @relation(fields: [uomId], references: [id], onDelete: Restrict)
+
+  @@unique([salesOrderLineId, productId])
+  /// Not unique like the sales side: rows are only written while the purchase order is locked, and db push asks to accept data loss
+  /// for a new unique index on an existing table
+  @@index([purchaseOrderLineId])
+  @@index([productId])
+  @@index([uomId])
+  @@map("mod_inventory_kit_components")
 }
 
 enum PurchaseOrderStatus {
@@ -1884,16 +2022,38 @@ model PurchaseOrder {
   vendorId              String
   vendorReference       String?             @db.VarChar(100)
   status                PurchaseOrderStatus @default(DRAFT)
+  /// Odoo 19 purchase.order priority: 0 = Normal, 1 = Urgent (starred)
+  priority              Int                 @default(0)
   /// Locked confirmed POs cannot be edited or cancelled until unlocked (Odoo purchase.order.locked)
   isLocked              Boolean             @default(false)
+  /// Odoo 19 purchase.order acknowledged flag & timestamp
+  acknowledged          Boolean             @default(false)
+  acknowledgedAt        DateTime?
   invoiceStatus         PurchaseOrderInvoiceStatus @default(NOTHING)
   receiptStatus         PurchaseOrderReceiptStatus @default(NOTHING)
   orderDate             DateTime            @default(now())
   expectedArrivalDate   DateTime?
+  /// Automatic confirmation reminder to vendor N days before expected arrival
+  receiptReminderEmail      Boolean         @default(false)
+  reminderDateBeforeReceipt Int             @default(1)
   /// Where the goods are received (Odoo "Deliver To"); empty = the default receiving warehouse
   warehouseId           String?
   /// Payment terms carried to generated vendor bills (Odoo payment_term_id)
   paymentTermId         String?
+  /// Fiscal position overriding default taxes on lines (Odoo fiscal_position_id)
+  fiscalPositionId      String?
+  /// Buyer / Representative responsible for this purchase (Odoo user_id)
+  buyerId               String?
+  /// Source document reference (Odoo origin)
+  origin                String?             @db.VarChar(120)
+  /// Incoterm 2020 code & location (Odoo incoterm_id / incoterm_location)
+  incotermCode          String?             @db.VarChar(20)
+  incotermLocation      String?             @db.VarChar(120)
+  /// Source blanket order or purchase template (Odoo requisition_id)
+  agreementId           String?
+  /// Dropship: the sales order the goods are bought for, and the customer the vendor ships them to (Odoo dest_address_id)
+  salesOrderId          String?
+  dropshipContactId     String?
   confirmedAt           DateTime?
   cancelledAt           DateTime?
   cancelReason          String?
@@ -1927,24 +2087,33 @@ model PurchaseOrder {
   vendor          Contact             @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   warehouse       Warehouse?          @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
   paymentTerm     PaymentTerm?        @relation(fields: [paymentTermId], references: [id], onDelete: SetNull)
+  fiscalPosition  FiscalPosition?     @relation(fields: [fiscalPositionId], references: [id], onDelete: SetNull)
+  agreement       PurchaseAgreement?  @relation(fields: [agreementId], references: [id], onDelete: SetNull)
   lines           PurchaseOrderLine[]
   stockOperations StockOperation[]
   invoices        Invoice[]
+  buyer           User?               @relation("PurchaseOrderBuyer", fields: [buyerId], references: [id], onDelete: SetNull)
   createdBy       User?               @relation("PurchaseOrderCreator", fields: [createdById], references: [id], onDelete: SetNull)
   updatedBy       User?               @relation("PurchaseOrderUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  salesOrder      SalesOrder?         @relation(fields: [salesOrderId], references: [id], onDelete: SetNull)
+  dropshipContact Contact?            @relation("PurchaseOrderDropshipContact", fields: [dropshipContactId], references: [id], onDelete: SetNull)
 
   @@unique([companyId, documentNumber])
   @@index([tenantId, companyId, status])
   @@index([tenantId, companyId, orderDate])
   @@index([vendorId])
+  @@index([buyerId])
   @@index([warehouseId])
   @@index([paymentTermId])
+  @@index([fiscalPositionId])
+  @@index([agreementId])
   @@index([alternativeGroupId])
   @@index([documentNumber])
   // List search box (ILIKE '%text%'): one trigram index per searched column
   @@index([documentNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_number_trgm_idx")
   @@index([vendorNameSnapshot(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_vendor_name_trgm_idx")
   @@index([vendorReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "mod_purchase_orders_vendor_ref_trgm_idx")
+  @@index([salesOrderId])
   @@map("mod_purchase_orders")
 }
 
@@ -1967,6 +2136,8 @@ model PurchaseOrderLine {
   discountAmount       Decimal  @default(0.00) @db.Decimal(15, 2)
   totalAmount          Decimal  @default(0.00) @db.Decimal(15, 2)
   leadTimeDays         Int?     @default(1)
+  /// Dropship: the sales order line this line is bought for (Odoo sale_line_id)
+  salesOrderLineId     String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
   /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
@@ -2000,10 +2171,13 @@ model PurchaseOrderLine {
   withholdingTaxRate         Decimal             @default(0) @db.Decimal(5, 2)
   withholdingTaxAmount       Decimal             @default(0) @db.Decimal(15, 2)
   withholdingTaxCode         WithholdingTaxCode? @relation(fields: [withholdingTaxCodeId], references: [id], onDelete: Restrict)
+  salesOrderLine       SalesOrderLine?     @relation(fields: [salesOrderLineId], references: [id], onDelete: SetNull)
+  kitComponents        OrderLineKitComponent[]
 
   @@index([purchaseOrderId, sequence])
   @@index([tenantId, companyId])
   @@index([productId])
+  @@index([salesOrderLineId])
   @@map("mod_purchase_order_lines")
 }
 
@@ -2041,6 +2215,84 @@ model VendorProductPrice {
   @@map("mod_vendor_product_prices")
 }
 
+enum PurchaseAgreementType {
+  BLANKET_ORDER
+  PURCHASE_TEMPLATE
+}
+
+enum PurchaseAgreementStatus {
+  DRAFT
+  CONFIRMED
+  DONE
+  CANCELLED
+}
+
+/// Odoo 19 purchase.requisition: Blanket Orders and Purchase Templates under Purchase > Orders
+model PurchaseAgreement {
+  id            String                  @id @default(uuid())
+  tenantId      String
+  companyId     String
+  documentNumber String                 @db.VarChar(50)
+  agreementType PurchaseAgreementType   @default(BLANKET_ORDER)
+  status        PurchaseAgreementStatus @default(DRAFT)
+  vendorId      String?
+  buyerId       String?
+  reference     String?                 @db.VarChar(120)
+  currencyCode  String                  @default("IDR") @db.VarChar(10)
+  dateStart     DateTime?               @db.Date
+  dateEnd       DateTime?               @db.Date
+  notes         String?
+  isActive      Boolean                 @default(true)
+  createdById   String?
+  updatedById   String?
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+
+  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company        Company                 @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  vendor         Contact?                @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  buyer          User?                   @relation("PurchaseAgreementBuyer", fields: [buyerId], references: [id], onDelete: SetNull)
+  createdBy      User?                   @relation("PurchaseAgreementCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy      User?                   @relation("PurchaseAgreementUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  lines          PurchaseAgreementLine[]
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([companyId, documentNumber])
+  @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, agreementType])
+  @@index([vendorId])
+  @@index([buyerId])
+  @@map("mod_purchase_agreements")
+}
+
+model PurchaseAgreementLine {
+  id                   String  @id @default(uuid())
+  tenantId             String
+  companyId            String
+  agreementId          String
+  sequence             Int     @default(0)
+  productId            String
+  productNameSnapshot  String  @db.VarChar(255)
+  productSkuSnapshot   String? @db.VarChar(100)
+  description          String?
+  quantity             Decimal @default(1.0000) @db.Decimal(15, 4)
+  uomId                String
+  uomNameSnapshot      String  @db.VarChar(50)
+  unitPrice            Decimal @default(0.00) @db.Decimal(15, 2)
+  analyticDistribution Json?
+
+  tenant    Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company   Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  agreement PurchaseAgreement @relation(fields: [agreementId], references: [id], onDelete: Cascade)
+  product   Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  uom       Uom               @relation(fields: [uomId], references: [id], onDelete: Restrict)
+
+  @@index([agreementId, sequence])
+  @@index([tenantId, companyId])
+  @@index([productId])
+  @@map("mod_purchase_agreement_lines")
+}
+
 // Stock On Hand is derived exclusively from posted StockMovement rows.
 
 enum StockLocationType {
@@ -2060,6 +2312,8 @@ enum StockOperationType {
   ADJUSTMENT
   /// Component consumption and finished goods of a manufacturing order (posted by the Manufacturing module)
   PRODUCTION
+  /// Straight from the vendor to the customer (Odoo stock_dropshipping): the goods never enter a warehouse
+  DROPSHIP
 }
 
 enum StockOperationStatus {
@@ -2090,6 +2344,9 @@ model Warehouse {
   name              String   @db.VarChar(120)
   code              String   @db.VarChar(10)
   address           String?
+  /// Where the courier picks up; empty fields follow the company
+  postalCode        String?  @db.VarChar(10)
+  phone             String?  @db.VarChar(30)
   stockLocationId   String?  @unique
   receptionSteps    String   @default("one_step") @db.VarChar(30)
   deliverySteps     String   @default("ship_only") @db.VarChar(30)
@@ -2097,6 +2354,8 @@ model Warehouse {
   qualityLocationId String?  @unique
   packingLocationId String?  @unique
   outputLocationId  String?  @unique
+  /// Odoo resupply_wh_ids: the warehouses this one can be restocked from
+  resupplyFromIds   String[] @default([])
   isActive          Boolean  @default(true)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -2112,10 +2371,16 @@ model Warehouse {
   locations       StockLocation[]       @relation("WarehouseLocations")
   operations      StockOperation[]
   reorderingRules ReorderingRule[]
+  resupplyRules   ReorderingRule[] @relation("ReorderingRuleResupply")
+  stockBatches    StockBatch[]
   salesOrders     SalesOrder[]
   purchaseOrders  PurchaseOrder[]
+  stockRoutes     StockRouteUse[]
+  stockRules      StockRule[]
+  stockSupplies   StockSupply[]
 
   posRegisters PosRegister[]
+  mpsSchedules MpsSchedule[]
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, isActive])
@@ -2133,6 +2398,14 @@ model StockLocation {
   name        String            @db.VarChar(120)
   code        String            @db.VarChar(60)
   type        StockLocationType @default(INTERNAL)
+  /// Scanned to find the location; unique in the company (checked by the service)
+  barcode     String?           @db.VarChar(60)
+  /// FEFO, FIFO or LIFO: which lots leave first from here and below. Null follows the parent location, then FEFO
+  removalStrategy String?       @db.VarChar(10)
+  /// Cyclic count: every so many days (0 = only the annual count of the company)
+  countEveryDays Int            @default(0)
+  lastCountDate  DateTime?      @db.Date
+  nextCountDate  DateTime?      @db.Date
   isSystem    Boolean           @default(false)
   isActive    Boolean           @default(true)
   createdAt   DateTime          @default(now())
@@ -2158,8 +2431,12 @@ model StockLocation {
   scrapDestinationOrders      ScrapOrder[]          @relation("ScrapDestinationLocation")
   operationTypesDefaultSource OperationTypeConfig[] @relation("OperationTypeDefaultSource")
   operationTypesDefaultDest   OperationTypeConfig[] @relation("OperationTypeDefaultDestination")
+  rulesFrom                   StockRule[]           @relation("RuleSource")
+  rulesTo                     StockRule[]           @relation("RuleDestination")
+  supplies                    StockSupply[]
 
   posRegisters PosRegister[]
+  qualityChecks QualityCheck[]
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, type, isActive])
@@ -2180,6 +2457,8 @@ model StockOperation {
   sourceLocationId       String
   destinationLocationId  String
   partnerId              String?
+  /// Odoo owner_id: whose goods these are (consignment); null = the company's own
+  ownerId                String?
   purchaseOrderId        String?
   salesOrderId           String?
   backorderOfId          String?
@@ -2188,7 +2467,13 @@ model StockOperation {
   chainedPredecessorId   String?
   stepNumber             Int                    @default(1)
   totalSteps             Int                    @default(1)
+  /// The route that made this document, when it is not the standard one of the warehouse
+  routeId                String?
+  /// Documents of an order with the same key are the steps of one chain; null = the standard steps of the warehouse
+  routeKey               String?                @db.VarChar(40)
   adjustmentReason       StockAdjustmentReason?
+  /// A count: whether the person counting sees what the books expect (false = blind count)
+  showExpected           Boolean                @default(true)
   scheduledDate          DateTime               @default(now())
   /// Set when stock was asked for (Reserve / Check availability) and not everything could be reserved: the operation waits and
   /// reserves again when stock arrives. Null for an operation that never asked, and again once it is ready, unreserved or done.
@@ -2199,6 +2484,18 @@ model StockOperation {
   cancelledAt            DateTime?
   cancelReason           String?
   notes                  String?
+  isUrgent               Boolean                @default(false)
+  deadline               DateTime?
+  responsibleId          String?
+  /// DIRECT or ONE; null follows the operation type
+  shippingPolicy         String?                @db.VarChar(10)
+  carrierId              String?
+  /// As on SalesOrder
+  courierService         String?                @db.VarChar(60)
+  courierServiceName     String?                @db.VarChar(120)
+  trackingReference      String?                @db.VarChar(120)
+  shippingWeight         Decimal?               @db.Decimal(15, 4)
+  batchId                String?
   version                Int                    @default(1)
   createdById            String?
   createdAt              DateTime               @default(now())
@@ -2206,8 +2503,12 @@ model StockOperation {
 
   tenant              Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   company             Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  responsible         User?                 @relation("StockOperationResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  carrier             DeliveryCarrier?      @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+  batch               StockBatch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
   warehouse           Warehouse?            @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   operationType       OperationTypeConfig?  @relation(fields: [operationTypeId], references: [id], onDelete: SetNull)
+  route               StockRoute?           @relation(fields: [routeId], references: [id], onDelete: SetNull)
   sourceLocation      StockLocation         @relation("OperationSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
   destinationLocation StockLocation         @relation("OperationDestination", fields: [destinationLocationId], references: [id], onDelete: Restrict)
   partner             Contact?              @relation(fields: [partnerId], references: [id], onDelete: SetNull)
@@ -2230,6 +2531,11 @@ model StockOperation {
   posOrder            PosOrder?             @relation("PosOrderStock")
   posRefund           PosRefund?            @relation("PosRefundStock")
   LandedCostOperation LandedCostOperation[]
+  signature           StockOperationSignature?
+  shipments           StockShipment[]
+  owner               Contact?              @relation("StockOperationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  qualityChecks       QualityCheck[]
+  qualityAlerts       QualityAlert[]
 
   @@unique([companyId, documentNumber])
   @@index([tenantId, companyId, type, status])
@@ -2239,7 +2545,489 @@ model StockOperation {
   @@index([returnOfId])
   @@index([chainedPredecessorId])
   @@index([operationTypeId])
+  @@index([batchId])
+  @@index([ownerId])
   @@map("mod_inventory_operations")
+}
+
+enum StockRuleAction {
+  PULL
+  PUSH
+  PULL_PUSH
+  BUY
+  MANUFACTURE
+}
+
+enum StockRuleSupply {
+  STOCK
+  ORDER
+  STOCK_ELSE_ORDER
+}
+
+/// A way goods travel (Odoo stock.route): its rules say which transfers, purchases or productions bring them where they are needed
+model StockRoute {
+  id          String   @id @default(uuid())
+  tenantId    String
+  companyId   String
+  name        String   @db.VarChar(120)
+  sequence    Int      @default(10)
+  isActive    Boolean  @default(true)
+  /// Built in, its rules follow the warehouses: MTO, BUY, MANUFACTURE, CROSS_DOCK or RESUPPLY:<warehouse>:<from warehouse>
+  systemKey   String?  @db.VarChar(100)
+  forProduct  Boolean  @default(true)
+  forCategory Boolean  @default(false)
+  forWarehouse Boolean @default(false)
+  forSale     Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  rules           StockRule[]
+  uses            StockRouteUse[]
+  salesOrderLines SalesOrderLine[]
+  operations      StockOperation[]
+
+  @@unique([companyId, systemKey])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_inventory_routes")
+}
+
+/// Odoo stock.rule
+model StockRule {
+  id                    String          @id @default(uuid())
+  tenantId              String
+  companyId             String
+  routeId               String
+  sequence              Int             @default(10)
+  action                StockRuleAction
+  /// Null when the goods are bought or made
+  sourceLocationId      String?
+  destinationLocationId String
+  /// Null = the first operation type of the warehouse that fits
+  operationTypeId       String?
+  /// Pull: take what is at the source, or ask another rule to bring it there first
+  supply                StockRuleSupply @default(STOCK)
+  leadDays              Int             @default(0)
+  /// Push: goods go straight to the destination, without a document of their own (Odoo auto "transparent")
+  isAutomatic           Boolean         @default(false)
+  /// Only for orders and goods of this warehouse
+  warehouseId           String?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  route               StockRoute           @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  sourceLocation      StockLocation?       @relation("RuleSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
+  destinationLocation StockLocation        @relation("RuleDestination", fields: [destinationLocationId], references: [id], onDelete: Restrict)
+  operationType       OperationTypeConfig? @relation(fields: [operationTypeId], references: [id], onDelete: SetNull)
+  warehouse           Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@index([routeId, sequence])
+  @@index([sourceLocationId])
+  @@index([destinationLocationId])
+  @@map("mod_inventory_route_rules")
+}
+
+/// Who follows a route: one product, one category (with the categories below it) or one warehouse
+model StockRouteUse {
+  id          String  @id @default(uuid())
+  companyId   String
+  routeId     String
+  productId   String?
+  categoryId  String?
+  warehouseId String?
+
+  company   Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  route     StockRoute       @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  product   Product?         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category  ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  warehouse Warehouse?       @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([routeId, productId])
+  @@unique([routeId, categoryId])
+  @@unique([routeId, warehouseId])
+  @@index([productId])
+  @@index([categoryId])
+  @@index([warehouseId])
+  @@map("mod_inventory_route_uses")
+}
+
+enum QualityControlPer {
+  OPERATION
+  PRODUCT
+  QUANTITY
+}
+
+enum QualityFrequency {
+  ALL
+  RANDOM
+  PERIODICAL
+  ON_DEMAND
+}
+
+enum QualityTestType {
+  INSTRUCTIONS
+  PICTURE
+  PASS_FAIL
+  MEASURE
+}
+
+enum QualityCheckStatus {
+  TODO
+  PASSED
+  FAILED
+}
+
+/// Odoo quality.alert.team
+model QualityTeam {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String
+  name      String   @db.VarChar(120)
+  sequence  Int      @default(10)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  points  QualityPoint[]
+  checks  QualityCheck[]
+  alerts  QualityAlert[]
+
+  @@unique([companyId, name])
+  @@map("mod_inventory_quality_teams")
+}
+
+/// Odoo quality.alert.stage
+model QualityAlertStage {
+  id        String   @id @default(uuid())
+  tenantId  String
+  companyId String
+  name      String   @db.VarChar(80)
+  sequence  Int      @default(10)
+  isFolded  Boolean  @default(false)
+  /// An alert that enters this stage is closed
+  isDone    Boolean  @default(false)
+  /// Only for the alerts of these teams; empty = every team
+  teamIds   String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  alerts  QualityAlert[]
+
+  @@unique([companyId, name])
+  @@map("mod_inventory_quality_alert_stages")
+}
+
+/// The words an alert is sorted by: REASON (Odoo quality.reason, its root cause) or TAG (quality.tag)
+model QualityTerm {
+  id        String @id @default(uuid())
+  tenantId  String
+  companyId String
+  kind      String @db.VarChar(10)
+  name      String @db.VarChar(80)
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  alerts  QualityAlert[]
+
+  @@unique([companyId, kind, name])
+  @@map("mod_inventory_quality_terms")
+}
+
+/// Odoo quality.point: which checks are asked for, and when
+model QualityPoint {
+  id               String            @id @default(uuid())
+  tenantId         String
+  companyId        String
+  number           String            @db.VarChar(20)
+  title            String            @db.VarChar(150)
+  sequence         Int               @default(10)
+  isActive         Boolean           @default(true)
+  teamId           String
+  responsibleId    String?
+  /// Transfers of these operation types
+  operationTypeIds String[]          @default([])
+  /// Manufacturing orders
+  forProduction    Boolean           @default(false)
+  /// Both empty = every product. A category counts with the categories below it
+  productIds       String[]          @default([])
+  categoryIds      String[]          @default([])
+  controlPer       QualityControlPer @default(PRODUCT)
+  frequency        QualityFrequency  @default(ALL)
+  randomPercent    Decimal           @default(10) @db.Decimal(5, 2)
+  everyValue       Int               @default(1)
+  /// DAY, WEEK or MONTH
+  everyUnit        String            @default("DAY") @db.VarChar(5)
+  testType         QualityTestType   @default(PASS_FAIL)
+  /// The part of the quantity that has to be tested
+  lotTestPercent   Decimal           @default(100) @db.Decimal(5, 2)
+  norm             Decimal?          @db.Decimal(15, 4)
+  toleranceMin     Decimal?          @db.Decimal(15, 4)
+  toleranceMax     Decimal?          @db.Decimal(15, 4)
+  normUnit         String            @default("mm") @db.VarChar(20)
+  instructions     String?
+  failureMessage   String?
+  /// Where failed goods go; the person who checks chooses one
+  failureLocationIds String[]        @default([])
+  /// Why this control exists
+  notes            String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  tenant      Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company     Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  team        QualityTeam    @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  responsible User?          @relation(fields: [responsibleId], references: [id], onDelete: SetNull)
+  checks      QualityCheck[]
+
+  @@unique([companyId, number])
+  @@index([tenantId, companyId, isActive])
+  @@map("mod_inventory_quality_points")
+}
+
+/// Odoo quality.check. What is asked is copied from the control point, so a finished check keeps what it was judged by.
+model QualityCheck {
+  id                 String             @id @default(uuid())
+  tenantId           String
+  companyId          String
+  number             String             @db.VarChar(20)
+  /// What it was made for, so the same check is never made twice: point, document and product or line
+  key                String             @unique @db.VarChar(200)
+  pointId            String?
+  operationId        String?
+  operationLineId    String?
+  /// A manufacturing order; its number is kept because Inventory does not read Manufacturing
+  productionId       String?
+  productionNumber   String?            @db.VarChar(50)
+  productId          String?
+  lotId              String?
+  controlPer         QualityControlPer
+  testType           QualityTestType
+  title              String             @db.VarChar(150)
+  instructions       String?
+  failureMessage     String?
+  failureLocationIds String[]           @default([])
+  norm               Decimal?           @db.Decimal(15, 4)
+  toleranceMin       Decimal?           @db.Decimal(15, 4)
+  toleranceMax       Decimal?           @db.Decimal(15, 4)
+  normUnit           String             @default("mm") @db.VarChar(20)
+  lotTestPercent     Decimal            @default(100) @db.Decimal(5, 2)
+  teamId             String
+  responsibleId      String?
+  status             QualityCheckStatus @default(TODO)
+  measure            Decimal?           @db.Decimal(15, 4)
+  /// The quantity the check is about, in `uomSymbol`; null for a whole document
+  quantity           Decimal?           @db.Decimal(15, 4)
+  uomSymbol          String?            @db.VarChar(20)
+  quantityTested     Decimal?           @db.Decimal(15, 4)
+  quantityFailed     Decimal?           @db.Decimal(15, 4)
+  failureLocationId  String?
+  /// The transfer that took the failed goods away, when they did not travel with the checked document
+  rejectOperationId  String?
+  note               String?
+  checkedAt          DateTime?
+  checkedById        String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  tenant          Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company         Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  point           QualityPoint?        @relation(fields: [pointId], references: [id], onDelete: SetNull)
+  operation       StockOperation?      @relation(fields: [operationId], references: [id], onDelete: SetNull)
+  operationLine   StockOperationLine?  @relation(fields: [operationLineId], references: [id], onDelete: SetNull)
+  product         Product?             @relation(fields: [productId], references: [id], onDelete: SetNull)
+  lot             LotSerial?           @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  team            QualityTeam          @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  responsible     User?                @relation("QualityCheckResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  checkedBy       User?                @relation("QualityCheckDoneBy", fields: [checkedById], references: [id], onDelete: SetNull)
+  failureLocation StockLocation?       @relation(fields: [failureLocationId], references: [id], onDelete: SetNull)
+  picture         QualityCheckPicture?
+  alerts          QualityAlert[]
+
+  @@unique([companyId, number])
+  @@index([tenantId, companyId, status])
+  @@index([pointId, createdAt])
+  @@index([operationId])
+  @@index([operationLineId])
+  @@index([productionId])
+  @@index([productId])
+  @@index([lotId])
+  @@map("mod_inventory_quality_checks")
+}
+
+model QualityCheckPicture {
+  checkId  String       @id
+  mimeType String       @db.VarChar(30)
+  image    Bytes
+  check    QualityCheck @relation(fields: [checkId], references: [id], onDelete: Cascade)
+
+  @@map("mod_inventory_quality_check_pictures")
+}
+
+/// Odoo quality.alert
+model QualityAlert {
+  id               String    @id @default(uuid())
+  tenantId         String
+  companyId        String
+  number           String    @db.VarChar(20)
+  title            String    @db.VarChar(200)
+  description      String?
+  stageId          String
+  teamId           String
+  responsibleId    String?
+  /// 0 normal, 1 low, 2 high, 3 very high
+  priority         Int       @default(0)
+  tagIds           String[]  @default([])
+  rootCauseId      String?
+  productId        String?
+  lotId            String?
+  vendorId         String?
+  checkId          String?
+  operationId      String?
+  productionId     String?
+  productionNumber String?   @db.VarChar(50)
+  correctiveAction String?
+  preventiveAction String?
+  closedAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  stage       QualityAlertStage @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  team        QualityTeam       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  responsible User?             @relation(fields: [responsibleId], references: [id], onDelete: SetNull)
+  rootCause   QualityTerm?      @relation(fields: [rootCauseId], references: [id], onDelete: SetNull)
+  product     Product?          @relation(fields: [productId], references: [id], onDelete: SetNull)
+  lot         LotSerial?        @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  vendor      Contact?          @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  check       QualityCheck?     @relation(fields: [checkId], references: [id], onDelete: SetNull)
+  operation   StockOperation?   @relation(fields: [operationId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, number])
+  @@index([tenantId, companyId, stageId])
+  @@index([productId])
+  @@index([lotId])
+  @@index([checkId])
+  @@index([operationId])
+  @@index([productionId])
+  @@map("mod_inventory_quality_alerts")
+}
+
+/// What a confirmed sales line has bought or made for it (Odoo make to order), per product it ships
+/// Incoming goods set aside for one document that needs them (Odoo report_reception). Both sides are a stock operation or a
+/// manufacturing order, so the ids have no relation (like StockHold): the services remove the rows with their documents.
+model StockAllocation {
+  id           String    @id @default(uuid())
+  tenantId     String
+  companyId    String
+  /// TRANSFER or PRODUCTION
+  supplyKind   String    @db.VarChar(10)
+  supplyId     String
+  demandKind   String    @db.VarChar(10)
+  demandId     String
+  productId    String
+  baseQuantity Decimal   @db.Decimal(20, 6)
+  /// Null while the goods are on their way: until then the demand reserves that much less of other stock
+  arrivedAt    DateTime?
+  createdById  String?
+  createdAt    DateTime  @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([supplyId, demandId, productId])
+  @@index([companyId, demandId])
+  @@index([companyId, productId])
+  @@map("mod_inventory_allocations")
+}
+
+model StockSupply {
+  id               String          @id @default(uuid())
+  tenantId         String
+  companyId        String
+  salesOrderLineId String
+  productId        String
+  /// BUY or MANUFACTURE
+  action           StockRuleAction
+  warehouseId      String
+  /// Where the goods have to arrive
+  locationId       String
+  /// What the line ships and how much of it is ordered, in base units
+  demandQuantity   Decimal         @db.Decimal(20, 6)
+  orderQuantity    Decimal         @db.Decimal(20, 6)
+  /// The delivery takes only what arrived for it; false = any stock will do
+  waits            Boolean         @default(true)
+  neededAt         DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company        Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  salesOrderLine SalesOrderLine @relation(fields: [salesOrderLineId], references: [id], onDelete: Cascade)
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouse      Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  location       StockLocation  @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@unique([salesOrderLineId, productId])
+  @@index([companyId, productId])
+  @@index([warehouseId])
+  @@index([locationId])
+  @@map("mod_inventory_supplies")
+}
+
+/// The signature of who received a delivery (Odoo stock.picking.signature)
+model StockOperationSignature {
+  operationId String         @id
+  signerName  String         @db.VarChar(150)
+  image       Bytes
+  signedAt    DateTime       @default(now())
+  createdById String?
+  operation   StockOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+
+  @@map("mod_inventory_operation_signatures")
+}
+
+/// Odoo stock.picking.batch: transfers handled together. A wave holds only the lines that were picked out of their transfers.
+model StockBatch {
+  id              String             @id @default(uuid())
+  tenantId        String
+  companyId       String
+  documentNumber  String             @db.VarChar(50)
+  isWave          Boolean            @default(false)
+  status          StockBatchStatus   @default(DRAFT)
+  type            StockOperationType
+  warehouseId     String?
+  operationTypeId String?
+  responsibleId   String?
+  scheduledDate   DateTime?
+  notes           String?
+  createdById     String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company     Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  warehouse   Warehouse?       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  responsible User?            @relation("StockBatchResponsible", fields: [responsibleId], references: [id], onDelete: SetNull)
+  operations  StockOperation[]
+
+  @@unique([companyId, documentNumber])
+  @@index([tenantId, companyId, isWave, status])
+  @@map("mod_inventory_batches")
+}
+
+enum StockBatchStatus {
+  DRAFT
+  IN_PROGRESS
+  DONE
+  CANCELLED
 }
 
 model StockOperationLine {
@@ -2260,8 +3048,14 @@ model StockOperationLine {
   sourceLocationId    String?
   /// Incoming lines: the location a putaway rule sends the goods to (null = the destination of the operation)
   destinationLocationId String?
+  /// Taken out of this package (Odoo package_id); chosen by a person or carried over from the previous step
+  packageId           String?
+  /// Put into this package (Odoo result_package_id)
+  resultPackageId     String?
   lotId               String?
   lotNumberSnapshot   String?  @db.VarChar(100)
+  /// Expiry of a lot that is received here for the first time
+  expirationDate      DateTime?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -2275,12 +3069,17 @@ model StockOperationLine {
   lot               LotSerial?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
   movement          StockMovement?
   reservation       StockReservation?
+  package           StockPackage?      @relation("LinePackage", fields: [packageId], references: [id], onDelete: Restrict)
+  resultPackage     StockPackage?      @relation("LineResultPackage", fields: [resultPackageId], references: [id], onDelete: Restrict)
+  qualityChecks     QualityCheck[]
 
   @@index([operationId, sequence])
   @@index([tenantId, companyId, productId])
   @@index([purchaseOrderLineId])
   @@index([salesOrderLineId])
   @@index([lotId])
+  @@index([packageId])
+  @@index([resultPackageId])
   @@map("mod_inventory_operation_lines")
 }
 
@@ -2299,6 +3098,10 @@ model StockMovement {
   baseQuantity          Decimal  @db.Decimal(20, 6)
   unitCost              Decimal  @default(0) @db.Decimal(15, 4)
   totalValue            Decimal  @default(0) @db.Decimal(15, 2)
+  /// Goods of somebody else are counted, never valued
+  ownerId               String?
+  packageId             String?
+  resultPackageId       String?
   lotId                 String?
   lotNumberSnapshot     String?  @db.VarChar(100)
   effectiveAt           DateTime @default(now())
@@ -2317,12 +3120,18 @@ model StockMovement {
   lot                  LotSerial?             @relation(fields: [lotId], references: [id], onDelete: SetNull)
   scrapOrders          ScrapOrder[]
   LandedCostAdjustment LandedCostAdjustment[]
+  owner                Contact?               @relation("StockMovementOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  package              StockPackage?          @relation("MovementPackage", fields: [packageId], references: [id], onDelete: Restrict)
+  resultPackage        StockPackage?          @relation("MovementResultPackage", fields: [resultPackageId], references: [id], onDelete: Restrict)
 
   @@index([companyId, productId, destinationLocationId])
   @@index([companyId, productId, sourceLocationId])
   @@index([companyId, effectiveAt])
   @@index([operationId])
   @@index([lotId])
+  @@index([ownerId])
+  @@index([packageId])
+  @@index([resultPackageId])
   @@map("mod_inventory_movements")
 }
 
@@ -2335,6 +3144,9 @@ model StockReservation {
   locationId      String
   /// The lot a tracked line holds (one lot per line: a line is split per lot when it is reserved); null for untracked products
   lotId           String?
+  ownerId         String?
+  /// The package the stock was found in when it was reserved
+  packageId       String?
   baseQuantity    Decimal                @db.Decimal(20, 6)
   status          StockReservationStatus @default(ACTIVE)
   createdAt       DateTime               @default(now())
@@ -2346,10 +3158,120 @@ model StockReservation {
   product       Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
   location      StockLocation      @relation(fields: [locationId], references: [id], onDelete: Restrict)
   lot           LotSerial?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  owner         Contact?           @relation("StockReservationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  package       StockPackage?      @relation(fields: [packageId], references: [id], onDelete: Restrict)
 
   @@index([companyId, productId, locationId, status])
   @@index([companyId, lotId, status])
+  @@index([packageId])
   @@map("mod_inventory_reservations")
+}
+
+/// Odoo stock.package.type: box, pallet… with its size and how much it may weigh
+model PackageType {
+  id         String   @id @default(uuid())
+  tenantId   String
+  companyId  String
+  name       String   @db.VarChar(100)
+  sequence   Int      @default(10)
+  barcode    String?  @db.VarChar(60)
+  /// Millimetres
+  length     Decimal  @default(0) @db.Decimal(12, 2)
+  width      Decimal  @default(0) @db.Decimal(12, 2)
+  height     Decimal  @default(0) @db.Decimal(12, 2)
+  /// Kilograms: the empty package, and the most it may weigh when full (0 = no limit)
+  baseWeight Decimal  @default(0) @db.Decimal(15, 4)
+  maxWeight  Decimal  @default(0) @db.Decimal(15, 4)
+  isActive   Boolean  @default(true)
+  version    Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  packages StockPackage[]
+
+  @@unique([companyId, name])
+  @@index([tenantId, companyId])
+  @@map("mod_inventory_package_types")
+}
+
+/// Odoo stock.package. What is inside follows from the movements; it is never stored here.
+/// A delivery handed to a courier through its provider (Odoo send_shipping): one waybill. A cancelled one stays, another can follow it.
+model StockShipment {
+  id            String    @id @default(uuid())
+  tenantId      String
+  companyId     String
+  operationId   String
+  carrierId     String?
+  provider      String    @db.VarChar(20)
+  /// "jne/reg"
+  service       String    @db.VarChar(60)
+  serviceName   String    @db.VarChar(120)
+  /// BOOKING until the provider answered; then the statuses of core-manifest SHIPMENT_STATUS
+  status        String    @default("BOOKING") @db.VarChar(30)
+  externalId    String?   @db.VarChar(60)
+  waybill       String?   @db.VarChar(120)
+  routingCode   String?   @db.VarChar(60)
+  trackingLink  String?   @db.VarChar(1000)
+  driverName    String?   @db.VarChar(120)
+  driverPhone   String?   @db.VarChar(40)
+  weight        Decimal   @default(0) @db.Decimal(15, 4)
+  price         Decimal?  @db.Decimal(15, 2)
+  isTest        Boolean   @default(false)
+  /// [{ status, note, at }] as the provider reports it, oldest first
+  history       Json      @default("[]")
+  problem       String?   @db.VarChar(500)
+  checkedAt     DateTime  @default(now())
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company   Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  operation StockOperation   @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  carrier   DeliveryCarrier? @relation(fields: [carrierId], references: [id], onDelete: SetNull)
+
+  @@index([operationId, createdAt])
+  @@index([externalId])
+  @@index([status, checkedAt])
+  @@index([tenantId, companyId])
+  @@map("mod_inventory_shipments")
+}
+
+model StockPackage {
+  id             String   @id @default(uuid())
+  tenantId       String
+  companyId      String
+  number         String   @db.VarChar(50)
+  packageTypeId  String?
+  /// Weight on the scale; null = worked out from the package type and what is inside
+  shippingWeight Decimal? @db.Decimal(15, 4)
+  packDate       DateTime @default(now())
+  /// The container (pallet, crate) this package is in (Odoo parent_package_id)
+  parentId       String?
+  notes          String?  @db.VarChar(1000)
+  version        Int      @default(1)
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  tenant          Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company         Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  packageType     PackageType?         @relation(fields: [packageTypeId], references: [id], onDelete: Restrict)
+  parent          StockPackage?        @relation("PackageContainer", fields: [parentId], references: [id], onDelete: SetNull)
+  children        StockPackage[]       @relation("PackageContainer")
+  sourceLines     StockOperationLine[] @relation("LinePackage")
+  resultLines     StockOperationLine[] @relation("LineResultPackage")
+  movementsOut    StockMovement[]      @relation("MovementPackage")
+  movementsIn     StockMovement[]      @relation("MovementResultPackage")
+  reservations    StockReservation[]
+
+  @@unique([companyId, number])
+  @@index([tenantId, companyId])
+  @@index([packageTypeId])
+  @@index([parentId])
+  @@map("mod_inventory_packages")
 }
 
 /// Perpetual stock valuation layer (AVCO, FIFO, Standard Cost).
@@ -2398,7 +3320,12 @@ model PutawayRule {
   locationInId  String
   productId     String?
   categoryId    String?
+  /// Only goods in a package of one of these types; empty = any goods
+  packageTypeIds String[] @default([])
   locationOutId String
+  /// NO: at the location itself; LAST_USED: where the product was stored last; CLOSEST: the first place below it of storageCategoryId with room
+  sublocation       String  @default("NO") @db.VarChar(10)
+  storageCategoryId String?
   sequence      Int      @default(10)
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
@@ -2409,7 +3336,6 @@ model PutawayRule {
   @@map("mod_inventory_putaway_rules")
 }
 
-/// Odoo storage category: how much of each product a location may hold and whether products may be mixed there.
 model StorageCategory {
   id              String   @id @default(uuid())
   tenantId        String
@@ -2417,6 +3343,8 @@ model StorageCategory {
   name            String   @db.VarChar(120)
   /// EMPTY: only into an empty location; SAME: only where nothing else is stored; MIXED: no restriction
   allowNewProduct String   @default("MIXED") @db.VarChar(10)
+  /// Kilograms a location can hold, all products together; null = no limit
+  maxWeight       Decimal? @db.Decimal(15, 4)
   isActive        Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -2431,11 +3359,14 @@ model StorageCapacity {
   tenantId          String
   companyId         String
   storageCategoryId String
-  productId         String
+  /// One of the two: base units of a product, or packages of a type
+  productId         String?
+  packageTypeId     String?
   quantity          Decimal  @db.Decimal(20, 6)
   createdAt         DateTime @default(now())
 
   @@unique([storageCategoryId, productId])
+  @@index([packageTypeId])
   @@map("mod_inventory_storage_capacities")
 }
 
@@ -2470,6 +3401,8 @@ model LotSerial {
   companyId      String
   productId      String
   lotNumber      String    @db.VarChar(100)
+  /// Odoo ref: the number of the vendor or manufacturer, when it differs from ours
+  reference      String?   @db.VarChar(100)
   expirationDate DateTime?
   useDate        DateTime?
   removalDate    DateTime?
@@ -2485,6 +3418,8 @@ model LotSerial {
   movements      StockMovement[]
   scrapOrders    ScrapOrder[]
   reservations   StockReservation[]
+  qualityChecks QualityCheck[]
+  qualityAlerts QualityAlert[]
 
   @@unique([companyId, productId, lotNumber])
   @@index([tenantId, companyId, productId])
@@ -2501,10 +3436,21 @@ model ReorderingRule {
   locationId       String
   warehouseId      String?
   vendorId         String?
+  /// Restocked with a transfer from this warehouse instead of a purchase
+  resupplyWarehouseId String?
   minQuantity      Decimal  @db.Decimal(15, 4)
   maxQuantity      Decimal  @db.Decimal(15, 4)
   multipleQuantity Decimal  @default(1) @db.Decimal(15, 4)
   leadTimeDays     Int      @default(0)
+  /// AUTOMATIC: ordered by the scheduler (Odoo trigger "auto"), MANUAL: waits on the Replenishment page
+  trigger          String   @default("MANUAL") @db.VarChar(10)
+  /// Who switched it to automatic: the scheduler orders in their name
+  automatedById    String?
+  /// Left out of the replenishment until this day
+  snoozedUntil     DateTime? @db.Date
+  lastRunAt        DateTime?
+  lastRunMessage   String?  @db.VarChar(300)
+  lastRunFailed    Boolean  @default(false)
   isActive         Boolean  @default(true)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
@@ -2515,6 +3461,7 @@ model ReorderingRule {
   location  StockLocation @relation(fields: [locationId], references: [id], onDelete: Restrict)
   warehouse Warehouse?    @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
   vendor    Contact?      @relation("ReorderingRuleVendor", fields: [vendorId], references: [id], onDelete: SetNull)
+  resupplyWarehouse Warehouse? @relation("ReorderingRuleResupply", fields: [resupplyWarehouseId], references: [id], onDelete: SetNull)
 
   @@unique([companyId, productId, locationId])
   @@index([tenantId, companyId, productId])
@@ -2543,6 +3490,8 @@ model ScrapOrder {
   unitCost         Decimal     @default(0) @db.Decimal(15, 4)
   totalCost        Decimal     @default(0) @db.Decimal(15, 2)
   reason           String?     @db.VarChar(255)
+  /// Orders the scrapped quantity again through the reordering rule of the product
+  shouldReplenish  Boolean     @default(false)
   status           ScrapStatus @default(DRAFT)
   origin           String?     @db.VarChar(120)
   stockOperationId String?
@@ -2593,12 +3542,29 @@ model OperationTypeConfig {
   sequencePrefix               String             @db.VarChar(20)
   defaultSourceLocationId      String?
   defaultDestinationLocationId String?
+  /// Operation type used for the returns of this one (Odoo return_picking_type_id)
+  returnOperationTypeId        String?
   createBackorder              BackorderPolicy    @default(ASK)
   reservationMethod            ReservationMethod  @default(AT_CONFIRM)
   reservationDaysBefore        Int                @default(0)
   useCreateLots                Boolean            @default(true)
   useExistingLots              Boolean            @default(true)
   showOnDashboard              Boolean            @default(true)
+  /// Odoo move_type: DIRECT ships what is available, ONE waits until everything is
+  shippingPolicy               String             @default("DIRECT") @db.VarChar(10)
+  /// Opens the delivery slip (or receipt / transfer slip) once the operation is validated
+  autoPrintSlip                Boolean            @default(false)
+  /// What else is printed by itself (OPERATION_PRINTS in core-manifest), and on which label paper
+  autoPrints                   String[]           @default([])
+  productLabelFormat           String             @default("a4-4x7") @db.VarChar(10)
+  lotLabelFormat               String             @default("a4-4x7") @db.VarChar(10)
+  /// Opens the allocation page after validation when other documents need what arrived
+  autoAllocation               Boolean            @default(false)
+  /// Ready transfers are grouped into batches by themselves: same PARTNER, COUNTRY, SOURCE and/or DESTINATION (none = all together); 0 = no limit
+  autoBatch                    Boolean            @default(false)
+  batchGroupBy                 String[]           @default([])
+  batchMaxTransfers            Int                @default(0)
+  batchMaxLines                Int                @default(0)
   isActive                     Boolean            @default(true)
   sequence                     Int                @default(10)
   createdAt                    DateTime           @default(now())
@@ -2610,6 +3576,7 @@ model OperationTypeConfig {
   defaultSourceLocation      StockLocation?   @relation("OperationTypeDefaultSource", fields: [defaultSourceLocationId], references: [id], onDelete: SetNull)
   defaultDestinationLocation StockLocation?   @relation("OperationTypeDefaultDestination", fields: [defaultDestinationLocationId], references: [id], onDelete: SetNull)
   operations                 StockOperation[]
+  stockRules                 StockRule[]
 
   @@unique([companyId, sequencePrefix])
   @@index([tenantId, companyId, warehouseId, type, isActive])
@@ -3690,6 +4657,8 @@ model PosOrderLine {
   refundedQuantity     Decimal     @default(0) @db.Decimal(15, 4)
   /// Traceability to the Inventory movement source; Inventory never reads POS tables
   stockOperationLineId String?     @unique
+  /// The product is a kit: what left the stock for the whole line, [{ productId, uomId, quantity }]. A refund takes back the same goods
+  kitComponents        Json?
   /// The lot or serial the cashier chose for a tracked product (null = the earliest-expiring free lots, picked at the sale)
   lotId                String?
   /// Tax snapshot; untaxed = totalAmount − taxAmount when taxPriceIncluded, else totalAmount
@@ -4772,7 +5741,7 @@ model DeliveryCarrier {
   name                String   @db.VarChar(150)
   sequence            Int      @default(10)
   isActive            Boolean  @default(true)
-  deliveryType        String   @default("FIXED") @db.VarChar(20) // 'FIXED' | 'BASE_ON_RULE'
+  deliveryType        String   @default("FIXED") @db.VarChar(20) // 'FIXED' | 'BASE_ON_RULE' | a courier provider ('BITESHIP')
   allowCashOnDelivery Boolean  @default(false)
   productId           String
   fixedPrice          Decimal  @default(0.00) @db.Decimal(18, 2)
@@ -4787,6 +5756,19 @@ model DeliveryCarrier {
   maxWeight           Decimal? @db.Decimal(12, 3)
   maxVolume           Decimal? @db.Decimal(12, 3)
   carrierDescription  String?
+  /// Courier providers: key of the account there (never leaves the server) and the couriers offered from it
+  apiKey              String?  @db.VarChar(1000)
+  courierCodes        String[] @default([])
+  /// 'pickup' | 'drop_off'
+  collectionMethod    String   @default("pickup") @db.VarChar(10)
+  /// Percent of the goods value that is insured
+  insurancePercent    Int      @default(0)
+  /// Odoo integration_level: book the courier when the delivery is validated, or leave it to a button
+  bookOnValidate      Boolean  @default(true)
+  /// Odoo invoice_policy: 'ESTIMATED' (the rate of the quotation) | 'REAL' (what the courier charged)
+  invoicePolicy       String   @default("ESTIMATED") @db.VarChar(10)
+  /// Part of the address the provider sends its status updates to
+  webhookToken        String?  @default(uuid())
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -4797,9 +5779,13 @@ model DeliveryCarrier {
   mustHaveTags DeliveryCarrierMustHaveTag[]
   excludedTags DeliveryCarrierExcludedTag[]
   contacts     Contact[]
+  stockOperations StockOperation[]
+  salesOrders  SalesOrder[]
+  shipments    StockShipment[]
 
   @@index([tenantId, companyId, isActive])
   @@index([productId])
+  @@index([webhookToken])
   @@map("mod_core_delivery_carriers")
 }
 
@@ -5682,6 +6668,9 @@ model MrpBom {
   makeToOrder  Boolean    @default(false)
   /// Subcontract recipes: confirming a purchase order sends the missing components to the vendor (Odoo "Resupply Subcontractor on Order")
   autoResupply Boolean    @default(false)
+  /// Days one run takes, and days needed before it to get the components (Odoo produce_delay, days_to_prepare_mo)
+  produceDays  Int        @default(0)
+  prepareDays  Int        @default(0)
   /// Counts every saved change; history lives in MrpBomRevision and orders remember the revision they were planned with
   revision     Int        @default(1)
   notes        String?    @db.VarChar(1000)
@@ -5699,6 +6688,7 @@ model MrpBom {
   byProducts     MrpBomByProduct[]
   revisions      MrpBomRevision[]
   subcontractors MrpBomSubcontractor[]
+  mpsSchedules   MpsSchedule[]
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, productId])
@@ -5712,6 +6702,8 @@ model MrpBomLine {
   componentId String
   quantity    Decimal @db.Decimal(15, 4)
   uomId       String
+  /// Kits only: percent of the price of a purchased kit this component carries (Odoo cost_share); all 0 = split evenly
+  costShare   Decimal @default(0) @db.Decimal(5, 2)
 
   bom       MrpBom  @relation(fields: [bomId], references: [id], onDelete: Cascade)
   component Product @relation(fields: [componentId], references: [id], onDelete: Restrict)
@@ -6657,4 +7649,63 @@ model CalendarPublicHoliday {
   @@unique([companyId, date, name])
   @@index([tenantId, companyId, date])
   @@map("mod_calendar_public_holidays")
+}
+
+// MASTER PRODUCTION SCHEDULE (Odoo 19 mrp_mps)
+
+enum MpsReplenishTrigger {
+  MANUAL
+  AUTOMATIC
+  NEVER
+}
+
+/// Odoo mrp.production.schedule: one product planned in one warehouse
+model MpsSchedule {
+  id             String              @id @default(uuid())
+  tenantId       String
+  companyId      String
+  productId      String
+  warehouseId    String
+  /// Chosen recipe or vendor; null = the active recipe of the product, else its vendor
+  bomId          String?
+  vendorId       String?
+  sequence       Int                 @default(10)
+  /// Stock to keep at the end of every period, in the product's base unit
+  safetyStock    Decimal             @default(0) @db.Decimal(15, 4)
+  minToReplenish Decimal             @default(0) @db.Decimal(15, 4)
+  /// Days to make or buy it; null = the vendor's or the reordering rule's
+  leadTimeDays   Int?
+  trigger        MpsReplenishTrigger @default(MANUAL)
+  version        Int                 @default(1)
+  createdById    String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  tenant    Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  company   Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product   Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouse Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  bom       MrpBom?       @relation(fields: [bomId], references: [id], onDelete: SetNull)
+  vendor    Contact?      @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  forecasts MpsForecast[]
+
+  @@unique([companyId, productId, warehouseId])
+  @@index([tenantId, companyId, warehouseId])
+  @@map("mod_mrp_mps_schedules")
+}
+
+/// Odoo mrp.product.forecast: stored by date, so the same numbers add up in days, weeks, months and years
+model MpsForecast {
+  id               String   @id @default(uuid())
+  scheduleId       String
+  date             DateTime @db.Date
+  forecastQuantity Decimal  @default(0) @db.Decimal(15, 4)
+  /// Typed over the computed quantity to replenish; null = computed
+  replenishQuantity Decimal? @db.Decimal(15, 4)
+  launched         Boolean  @default(false)
+
+  schedule MpsSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, date])
+  @@map("mod_mrp_mps_forecasts")
 }

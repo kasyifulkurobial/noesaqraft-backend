@@ -191,6 +191,35 @@ test('Inventory audit fixes', async (t) => {
     ctx.stockReceipt = receipt.id;
   });
 
+  await t.test('4b. The lot that is typed is the lot that leaves, not the one that expires first', async () => {
+    const product = await prisma.product.create({ data: { tenantId: ctx.tenantId, companyId: ctx.hq, name: `Barang Lot ${TAG}`, internalReference: `IAF-${TAG}-LT`, productType: 'GOODS', baseUomId: ctx.pcs, salePrice: 2000, purchasePrice: 1000, trackingMethod: 'LOT' } });
+    ctx.products.push(product.id);
+    let stockId;
+    for (const [lotNumber, quantity, expirationDate] of [[`TUA-${TAG}`, 4, '2031-01-01'], [`BARU-${TAG}`, 10, '2032-01-01']]) {
+      const po = await makePo([{ productId: product.id, description: 'x', quantity, uomId: ctx.pcs, unitPrice: 500 }]);
+      const receipt = await prisma.stockOperation.findFirstOrThrow({ where: { purchaseOrderId: po.id, type: 'RECEIPT' } });
+      ok(await validate(receipt.id, [{ lotNumber, expirationDate }]), `receive ${lotNumber}`);
+      stockId = receipt.destinationLocationId;
+    }
+    // Stock is looked for per location only when there are locations below the source
+    const { warehouseId, code } = await prisma.stockLocation.findUniqueOrThrow({ where: { id: stockId } });
+    const shelf = await prisma.stockLocation.create({ data: { tenantId: ctx.tenantId, companyId: ctx.hq, warehouseId, parentId: stockId, name: `Rak ${TAG}`, code: `${code}/R${TAG}`, type: 'INTERNAL' } });
+    const leaves = async (line, typed) => {
+      const d = await api('POST', '/inventory/operations', { ...A(), body: { type: 'DELIVERY', sourceLocationId: stockId, lines: [{ productId: product.id, uomId: ctx.pcs, plannedQuantity: 5, ...line }] } });
+      ok(d, 'delivery');
+      ctx.ops.push(d.data.id);
+      const done = await validate(d.data.id, [typed]);
+      if (done.status >= 300) return done.data.message;
+      const moves = await prisma.stockMovement.findMany({ where: { operationId: d.data.id }, include: { lot: { select: { lotNumber: true } } } });
+      return moves.map((m) => [m.lot.lotNumber, Number(m.quantity)]);
+    };
+    assert.deepEqual(await leaves({}, { doneQuantity: 5, lotNumber: `BARU-${TAG}` }), [[`BARU-${TAG}`, 5]], 'typed while validating');
+    assert.deepEqual(await leaves({ lotNumber: `BARU-${TAG}` }, { doneQuantity: 5 }), [[`BARU-${TAG}`, 5]], 'typed on the draft');
+    assert.match(await leaves({ lotNumber: `SALAH-${TAG}` }, { doneQuantity: 5 }), new RegExp(`SALAH-${TAG}" not found`), 'a lot that does not exist');
+    assert.match(await leaves({}, { doneQuantity: 5, lotId: shelf.id }), /not found in inventory/, 'an id that is not a lot');
+    await prisma.stockLocation.delete({ where: { id: shelf.id } });
+  });
+
   await t.test('5. A line of the original operation is returned once per return; the returns have their own list', async () => {
     const op = (await api('GET', `/inventory/operations/${ctx.stockReceipt}`, A())).data;
     const lineId = op.lines[0].id;

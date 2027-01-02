@@ -33,6 +33,10 @@ export class CreateProductCategoryDto {
   @IsOptional()
   @IsIn(['AUTOMATED', 'MANUAL'])
   valuationMode?: ValuationMode;
+
+  @IsOptional()
+  @IsIn(['FEFO', 'FIFO', 'LIFO'])
+  removalStrategy?: 'FEFO' | 'FIFO' | 'LIFO' | null;
 }
 
 export class CreateAvataxCategoryDto {
@@ -84,4 +88,8 @@ export class UpdateProductCategoryDto {
   @IsOptional()
   @IsIn(['AUTOMATED', 'MANUAL'])
   valuationMode?: ValuationMode;
+
+  @IsOptional()
+  @IsIn(['FEFO', 'FIFO', 'LIFO'])
+  removalStrategy?: 'FEFO' | 'FIFO' | 'LIFO' | null;
 }

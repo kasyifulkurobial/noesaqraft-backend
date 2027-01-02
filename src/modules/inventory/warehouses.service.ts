@@ -5,10 +5,13 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { Prisma, StockLocation, StockLocationType, StockOperationType } from '@prisma/client';
-import type { PaginatedResult, StockLocationDto, WarehouseDto } from '@nusa-erp/core-manifest';
+import type { AnnualCountDto, PaginatedResult, StockLocationDto, WarehouseDto } from '@nusa-erp/core-manifest';
+import { jakartaDay } from '../../common/date-range';
 import { pageOf, pagingOf } from './list-paging';
+import { addDays, nextCountDate } from './count-schedule';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { AuditService } from '../../core/audit/audit.service';
+import { assertOwned } from '../../core/commercial/ownership';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { OWNED_LOCATION_TYPES, VIRTUAL_LOCATIONS } from './inventory.constants';
 import {
@@ -67,7 +70,7 @@ export class WarehousesService {
       orderBy: { code: 'asc' },
       ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
     }), paging ? this.prisma.warehouse.count({ where }) : Promise.resolve(0)]);
-    const items = rows.map((w) => this.toWarehouseDto(w));
+    const items = await this.toWarehouseDtos(companyId, rows);
     return paging ? pageOf(items, total, paging) : items;
   }
 
@@ -84,12 +87,14 @@ export class WarehousesService {
       },
     });
     if (!w) throw new NotFoundException('Warehouse not found');
-    return this.toWarehouseDto(w);
+    return (await this.toWarehouseDtos(companyId, [w]))[0]!;
   }
 
   async createWarehouse(tenantId: string, companyId: string, userId: string | null, dto: CreateWarehouseDto): Promise<WarehouseDto> {
     const code = dto.code.trim().toUpperCase();
     const stockCode = `${code}/STOCK`;
+
+    const resupplyFromIds = await this.checkedResupply(tenantId, companyId, dto.resupplyFromIds);
 
     const clash = await this.prisma.stockLocation.findFirst({ where: { companyId, code: stockCode } });
     if (clash) throw new ConflictException(`The location code "${stockCode}" is already used in this company`);
@@ -107,8 +112,11 @@ export class WarehousesService {
             name: dto.name.trim(),
             code,
             address: dto.address?.trim() || null,
+            postalCode: dto.postalCode?.trim() || null,
+            phone: dto.phone?.trim() || null,
             receptionSteps: dto.receptionSteps || 'one_step',
             deliverySteps: dto.deliverySteps || 'ship_only',
+            resupplyFromIds,
           },
         });
         const stock = await tx.stockLocation.create({
@@ -149,6 +157,13 @@ export class WarehousesService {
   async updateWarehouse(tenantId: string, companyId: string, userId: string | null, id: string, dto: UpdateWarehouseDto): Promise<WarehouseDto> {
     const existing = await this.prisma.warehouse.findFirst({ where: { id, tenantId, companyId } });
     if (!existing) throw new NotFoundException('Warehouse not found');
+
+    const resupplyFromIds = await this.checkedResupply(tenantId, companyId, dto.resupplyFromIds, id);
+    const dropped = existing.resupplyFromIds.filter((w) => resupplyFromIds && !resupplyFromIds.includes(w));
+    if (dropped.length) {
+      const inUse = await this.prisma.reorderingRule.findFirst({ where: { companyId, resupplyWarehouseId: { in: dropped }, location: { warehouseId: id } }, select: { product: { select: { name: true } } } });
+      if (inUse) throw new BadRequestException(`The reordering rule of "${inUse.product.name}" still restocks from a warehouse you removed. Change the rule first.`);
+    }
 
     const toggling = dto.isActive !== undefined && dto.isActive !== existing.isActive;
 
@@ -192,9 +207,12 @@ export class WarehousesService {
         data: {
           name: dto.name?.trim(),
           address: dto.address !== undefined ? dto.address?.trim() || null : undefined,
+          postalCode: dto.postalCode !== undefined ? dto.postalCode?.trim() || null : undefined,
+          phone: dto.phone !== undefined ? dto.phone?.trim() || null : undefined,
           isActive: dto.isActive,
           receptionSteps: dto.receptionSteps,
           deliverySteps: dto.deliverySteps,
+          resupplyFromIds,
           ...routingLocs,
         },
       });
@@ -208,6 +226,7 @@ export class WarehousesService {
 
   async listLocations(tenantId: string, companyId: string, q: QueryLocationsDto): Promise<StockLocationDto[] | PaginatedResult<StockLocationDto>> {
     await this.ensureVirtualLocations(this.prisma, tenantId, companyId);
+    const today = jakartaDay();
     const where: Prisma.StockLocationWhereInput = {
       tenantId,
       companyId,
@@ -216,7 +235,12 @@ export class WarehousesService {
       ...(q.system === undefined ? {} : { isSystem: q.system }),
       ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}),
       ...(q.search
-        ? { OR: [{ name: { contains: q.search, mode: 'insensitive' } }, { code: { contains: q.search, mode: 'insensitive' } }] }
+        ? { OR: [{ name: { contains: q.search, mode: 'insensitive' } }, { code: { contains: q.search, mode: 'insensitive' } }, { barcode: q.search }] }
+        : {}),
+      ...(q.countDue
+        ? {
+            AND: [{ type: { in: OWNED_LOCATION_TYPES }, isSystem: false, isActive: true, nextCountDate: { lte: today } }],
+          }
         : {}),
     };
     const paging = pagingOf(q);
@@ -226,14 +250,15 @@ export class WarehousesService {
       orderBy: [{ isSystem: 'asc' }, { code: 'asc' }],
       ...(paging ? { skip: paging.skip, take: paging.limit } : {}),
     }), paging ? this.prisma.stockLocation.count({ where }) : Promise.resolve(0)]);
-    const items = rows.map((l) => this.toLocationDto(l));
+    const annual = await this.annualCount(companyId);
+    const items = rows.map((l) => this.toLocationDto(l, today, annual));
     return paging ? pageOf(items, total, paging) : items;
   }
 
   async getLocation(tenantId: string, companyId: string, id: string): Promise<StockLocationDto> {
     const l = await this.prisma.stockLocation.findFirst({ where: { id, tenantId, companyId }, include: locationInclude });
     if (!l) throw new NotFoundException('Stock location not found');
-    return this.toLocationDto(l);
+    return this.toLocationDto(l, jakartaDay(), await this.annualCount(companyId));
   }
 
   async createLocation(tenantId: string, companyId: string, userId: string | null, dto: CreateStockLocationDto): Promise<StockLocationDto> {
@@ -262,6 +287,7 @@ export class WarehousesService {
     const prefix = parent?.code ?? warehouse?.code ?? 'TRANSIT';
     const code = `${prefix}/${dto.code.trim().toUpperCase()}`;
     if (code.length > 60) throw new BadRequestException('The full location code exceeds 60 characters');
+    const barcode = await this.checkedBarcode(companyId, dto.barcode);
 
     try {
       const created = await this.prisma.stockLocation.create({
@@ -273,6 +299,10 @@ export class WarehousesService {
           name: dto.name.trim(),
           code,
           type: dto.type,
+          barcode,
+          removalStrategy: dto.removalStrategy ?? null,
+          countEveryDays: dto.countEveryDays ?? 0,
+          nextCountDate: dto.countEveryDays ? addDays(jakartaDay(), dto.countEveryDays) : null,
           storageCategoryId: dto.type === 'INTERNAL' ? await this.checkedStorageCategory(tenantId, companyId, dto.storageCategoryId ?? null) : null,
         },
       });
@@ -301,6 +331,7 @@ export class WarehousesService {
           : null
         : undefined;
 
+    const barcode = await this.checkedBarcode(companyId, dto.barcode, id);
     const reparenting = dto.parentId !== undefined && dto.parentId !== existing.parentId;
     const restoring = dto.isActive === true && !existing.isActive;
     await this.prisma.$transaction(async (tx) => {
@@ -344,6 +375,11 @@ export class WarehousesService {
           name: dto.name?.trim(),
           parentId: dto.parentId,
           isActive: dto.isActive,
+          barcode,
+          removalStrategy: dto.removalStrategy,
+          ...(dto.countEveryDays !== undefined && dto.countEveryDays !== existing.countEveryDays
+            ? { countEveryDays: dto.countEveryDays, nextCountDate: dto.countEveryDays ? addDays(existing.lastCountDate ?? jakartaDay(), dto.countEveryDays) : null }
+            : {}),
           ...(storageCategoryId !== undefined ? { storageCategoryId } : {}),
         },
       });
@@ -432,6 +468,123 @@ export class WarehousesService {
   }
 
   /**
+   * Idempotently seed default operation types (Receipts, Delivery Orders,
+   * Internal Transfers per warehouse + company-wide Inventory Adjustments)
+   * matching Odoo 19's `stock.warehouse._create_or_update_sequences_and_picking_types`.
+   */
+  async ensureOperationTypes(db: Db, tenantId: string, companyId: string): Promise<void> {
+    const virtual = await this.ensureVirtualLocations(db, tenantId, companyId);
+    const [whList, existing] = await Promise.all([
+      db.warehouse.findMany({
+        where: { tenantId, companyId, isActive: true },
+        select: { id: true, name: true, code: true, stockLocationId: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      db.operationTypeConfig.findMany({
+        where: { tenantId, companyId },
+        select: { warehouseId: true, type: true, sequencePrefix: true },
+      }),
+    ]);
+
+    const hasType = (warehouseId: string | null, type: StockOperationType) =>
+      existing.some((e) => e.warehouseId === warehouseId && e.type === type);
+    const usedPrefixes = new Set(existing.map((e) => e.sequencePrefix.toUpperCase()));
+
+    const uniquePrefix = (desired: string): string => {
+      const base = desired.toUpperCase().slice(0, 20);
+      if (!usedPrefixes.has(base)) {
+        usedPrefixes.add(base);
+        return base;
+      }
+      let n = 2;
+      while (usedPrefixes.has(`${base}-${n}`)) n++;
+      const candidate = `${base}-${n}`.slice(0, 20);
+      usedPrefixes.add(candidate);
+      return candidate;
+    };
+
+    const toCreate: Prisma.OperationTypeConfigCreateManyInput[] = [];
+
+    whList.forEach((wh, idx) => {
+      const baseSeq = (idx + 1) * 10;
+      if (!hasType(wh.id, 'RECEIPT')) {
+        toCreate.push({
+          tenantId,
+          companyId,
+          warehouseId: wh.id,
+          type: 'RECEIPT',
+          name: 'Receipts',
+          sequencePrefix: uniquePrefix(`${wh.code}/IN`),
+          defaultSourceLocationId: virtual.SUPPLIER,
+          defaultDestinationLocationId: wh.stockLocationId,
+          sequence: baseSeq + 1,
+        });
+      }
+      if (!hasType(wh.id, 'DELIVERY')) {
+        toCreate.push({
+          tenantId,
+          companyId,
+          warehouseId: wh.id,
+          type: 'DELIVERY',
+          name: 'Delivery Orders',
+          sequencePrefix: uniquePrefix(`${wh.code}/OUT`),
+          defaultSourceLocationId: wh.stockLocationId,
+          defaultDestinationLocationId: virtual.CUSTOMER,
+          sequence: baseSeq + 2,
+        });
+      }
+      if (!hasType(wh.id, 'INTERNAL_TRANSFER')) {
+        toCreate.push({
+          tenantId,
+          companyId,
+          warehouseId: wh.id,
+          type: 'INTERNAL_TRANSFER',
+          name: 'Internal Transfers',
+          sequencePrefix: uniquePrefix(`${wh.code}/INT`),
+          defaultSourceLocationId: wh.stockLocationId,
+          defaultDestinationLocationId: wh.stockLocationId,
+          sequence: baseSeq + 3,
+        });
+      }
+    });
+
+    const firstStockLocationId = whList[0]?.stockLocationId ?? null;
+    if (!existing.some((e) => e.type === 'ADJUSTMENT')) {
+      toCreate.push({
+        tenantId,
+        companyId,
+        warehouseId: null,
+        type: 'ADJUSTMENT',
+        name: 'Inventory Adjustments',
+        sequencePrefix: uniquePrefix('INV/ADJ'),
+        defaultSourceLocationId: virtual.INVENTORY_ADJUSTMENT,
+        defaultDestinationLocationId: firstStockLocationId,
+        sequence: 90,
+      });
+    }
+    if (!existing.some((e) => e.type === 'DROPSHIP')) {
+      toCreate.push({
+        tenantId,
+        companyId,
+        warehouseId: null,
+        type: 'DROPSHIP',
+        name: 'Dropship',
+        sequencePrefix: uniquePrefix('DS'),
+        defaultSourceLocationId: virtual.SUPPLIER,
+        defaultDestinationLocationId: virtual.CUSTOMER,
+        sequence: 80,
+      });
+    }
+
+    if (toCreate.length > 0) {
+      await db.operationTypeConfig.createMany({
+        data: toCreate,
+        skipDuplicates: true,
+      });
+    }
+  }
+
+  /**
    * Resolve and validate the location pair for an operation type.
    * Client-supplied ids are only accepted when they belong to the company and match the type rules.
    */
@@ -441,25 +594,29 @@ export class WarehousesService {
     companyId: string,
     type: StockOperationType,
     requested: { sourceLocationId?: string; destinationLocationId?: string; warehouseId?: string | null },
+    samePlace = false,
   ): Promise<OperationLocations> {
     const virtual = await this.ensureVirtualLocations(db, tenantId, companyId);
+    // The first document of a company or warehouse can come from an order, before anyone opened Inventory
+    await this.ensureOperationTypes(db, tenantId, companyId);
 
-    let defaultWhStockLocId: string | undefined;
+    const main = await this.defaultWarehouse(db, companyId);
+    let defaultLoc = main?.stockLocationId ?? undefined;
     if (requested.warehouseId) {
       const wh = await db.warehouse.findFirst({
         where: { id: requested.warehouseId, companyId, isActive: true },
         select: { stockLocationId: true },
       });
-      if (wh?.stockLocationId) defaultWhStockLocId = wh.stockLocationId;
+      if (wh?.stockLocationId) defaultLoc = wh.stockLocationId;
     }
-    const defaultLoc = defaultWhStockLocId ?? (await this.defaultStockLocationId(db, companyId));
 
     const opConfig = await db.operationTypeConfig.findFirst({
       where: {
         companyId,
         type,
         isActive: true,
-        ...(requested.warehouseId ? { warehouseId: requested.warehouseId } : {}),
+        // Without a warehouse the document belongs to the main one, whatever the order of the operation types
+        ...(requested.warehouseId ? { warehouseId: requested.warehouseId } : { OR: [{ warehouseId: main?.id ?? null }, { warehouseId: null }] }),
       },
       orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
@@ -483,6 +640,10 @@ export class WarehousesService {
         source = requested.sourceLocationId ?? opConfig?.defaultSourceLocationId ?? virtual.INVENTORY_ADJUSTMENT;
         destination = requested.destinationLocationId ?? opConfig?.defaultDestinationLocationId ?? defaultLoc;
         break;
+      case 'DROPSHIP':
+        source = virtual.SUPPLIER;
+        destination = virtual.CUSTOMER;
+        break;
     }
 
     if (!source || !destination) {
@@ -492,7 +653,7 @@ export class WarehousesService {
           : 'There is no active warehouse. Create one first in Inventory › Warehouses.',
       );
     }
-    if (source === destination) throw new BadRequestException('Source and destination locations cannot be the same');
+    if (source === destination && !(samePlace && type === 'INTERNAL_TRANSFER')) throw new BadRequestException('Source and destination locations cannot be the same');
 
     const locations = await db.stockLocation.findMany({
       where: { id: { in: [source, destination] }, tenantId, companyId, isActive: true },
@@ -508,6 +669,7 @@ export class WarehousesService {
       INTERNAL_TRANSFER: owned(src.type) && owned(dst.type),
       ADJUSTMENT: src.type === 'INVENTORY_ADJUSTMENT' && owned(dst.type),
       PRODUCTION: false, // only the Manufacturing module posts these
+      DROPSHIP: src.type === 'SUPPLIER' && dst.type === 'CUSTOMER',
     };
     if (!rules[type]) throw new BadRequestException('The location combination does not match the operation type');
 
@@ -515,13 +677,12 @@ export class WarehousesService {
     return { sourceLocationId: src.id, destinationLocationId: dst.id, warehouseId: internalSide.warehouseId };
   }
 
-  private async defaultStockLocationId(db: Db, companyId: string): Promise<string | undefined> {
-    const warehouse = await db.warehouse.findFirst({
+  private defaultWarehouse(db: Db, companyId: string) {
+    return db.warehouse.findFirst({
       where: { companyId, isActive: true, stockLocationId: { not: null }, stockLocation: { isActive: true } },
       orderBy: { createdAt: 'asc' },
-      select: { stockLocationId: true },
+      select: { id: true, stockLocationId: true },
     });
-    return warehouse?.stockLocationId ?? undefined;
   }
 
   private assertValidParent(parent: StockLocation | null, warehouseId: string | null): asserts parent is StockLocation {
@@ -594,6 +755,8 @@ export class WarehousesService {
     if (openOps > 0) {
       throw new BadRequestException(`${label} is still used by ${openOps} open stock operation(s)`);
     }
+    const rule = await db.stockRule.findFirst({ where: { companyId, route: { isActive: true }, OR: [{ sourceLocationId: { in: locationIds } }, { destinationLocationId: { in: locationIds } }] }, select: { route: { select: { name: true } } } });
+    if (rule) throw new BadRequestException(`${label} is used by the route "${rule.route.name}". Change or archive that route first.`);
   }
 
   private async syncWarehouseRoutingLocations(
@@ -655,12 +818,40 @@ export class WarehousesService {
     return updates;
   }
 
-  private toWarehouseDto(w: any): WarehouseDto {
+  private async checkedResupply(tenantId: string, companyId: string, ids: string[] | undefined, ownId?: string): Promise<string[] | undefined> {
+    if (ids === undefined) return undefined;
+    const unique = Array.from(new Set(ids));
+    if (ownId && unique.includes(ownId)) throw new BadRequestException('A warehouse cannot be restocked from itself');
+    await assertOwned(this.prisma, { tenantId, companyId }, { warehouse: unique });
+    return unique;
+  }
+
+  /** Where goods are while they travel between two warehouses of the company; they stay owned stock */
+  async interWarehouseTransit(db: Db, tenantId: string, companyId: string): Promise<string> {
+    const code = 'TRANSIT/INTERWH';
+    const row = await db.stockLocation.upsert({
+      where: { companyId_code: { companyId, code } },
+      create: { tenantId, companyId, code, name: 'Inter-warehouse Transit', type: 'TRANSIT', isSystem: true },
+      update: {},
+      select: { id: true },
+    });
+    return row.id;
+  }
+
+  private async toWarehouseDtos(companyId: string, rows: any[]): Promise<WarehouseDto[]> {
+    const ids = Array.from(new Set(rows.flatMap((w) => w.resupplyFromIds as string[])));
+    const sources = ids.length ? await this.prisma.warehouse.findMany({ where: { companyId, id: { in: ids } }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } }) : [];
+    return rows.map((w) => ({ ...this.toWarehouseDto(w), resupplyFrom: sources.filter((x) => w.resupplyFromIds.includes(x.id)) }));
+  }
+
+  private toWarehouseDto(w: any): Omit<WarehouseDto, 'resupplyFrom'> {
     return {
       id: w.id,
       name: w.name,
       code: w.code,
       address: w.address,
+      postalCode: w.postalCode,
+      phone: w.phone,
       isActive: w.isActive,
       stockLocationId: w.stockLocationId,
       stockLocationCode: w.stockLocation?.code ?? null,
@@ -680,6 +871,18 @@ export class WarehousesService {
     };
   }
 
+  /** The day every location is counted once a year (Odoo annual_inventory_month and _day of the company) */
+  async annualCount(companyId: string): Promise<AnnualCountDto> {
+    const { annualCountMonth, annualCountDay } = await this.prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { annualCountMonth: true, annualCountDay: true } });
+    return { month: annualCountMonth, day: annualCountDay };
+  }
+
+  async setAnnualCount(tenantId: string, companyId: string, userId: string | null, dto: AnnualCountDto): Promise<AnnualCountDto> {
+    await this.prisma.company.update({ where: { id: companyId }, data: { annualCountMonth: dto.month, annualCountDay: dto.day } });
+    await this.audit.log({ tenantId, companyId, userId, action: 'inventory.annual_count.updated', entity: 'Company', entityId: companyId, payload: { ...dto } });
+    return this.annualCount(companyId);
+  }
+
   private async checkedStorageCategory(tenantId: string, companyId: string, id: string | null): Promise<string | null> {
     if (!id) return null;
     const found = await this.prisma.storageCategory.findFirst({ where: { id, tenantId, companyId, isActive: true }, select: { id: true } });
@@ -687,7 +890,22 @@ export class WarehousesService {
     return found.id;
   }
 
-  private toLocationDto(l: Prisma.StockLocationGetPayload<{ include: typeof locationInclude }>): StockLocationDto {
+  private async checkedBarcode(companyId: string, value: string | null | undefined, ownId?: string): Promise<string | null | undefined> {
+    if (value === undefined) return undefined;
+    const barcode = value?.trim() || null;
+    // shortcut: two saves at the same instant could both take a barcode, add a unique index when locations are created by import or scanner
+    const other = barcode ? await this.prisma.stockLocation.findFirst({ where: { companyId, barcode, ...(ownId ? { id: { not: ownId } } : {}) }, select: { code: true } }) : null;
+    if (other) throw new ConflictException(`The barcode "${barcode}" is already used by location "${other.code}"`);
+    return barcode;
+  }
+
+  private toLocationDto(
+    l: Prisma.StockLocationGetPayload<{ include: typeof locationInclude }>,
+    today: Date,
+    annual: AnnualCountDto,
+  ): StockLocationDto {
+    const countable = !l.isSystem && l.isActive && OWNED_LOCATION_TYPES.includes(l.type);
+    const next = countable ? nextCountDate(l.nextCountDate, today, annual) : null;
     return {
       id: l.id,
       warehouseId: l.warehouseId,
@@ -695,6 +913,12 @@ export class WarehousesService {
       parentId: l.parentId,
       parentCode: l.parent?.code ?? null,
       storageCategoryId: l.storageCategoryId ?? null,
+      barcode: l.barcode,
+      removalStrategy: l.removalStrategy as StockLocationDto['removalStrategy'],
+      countEveryDays: l.countEveryDays,
+      lastCountDate: l.lastCountDate?.toISOString().slice(0, 10) ?? null,
+      nextCountDate: next?.toISOString().slice(0, 10) ?? null,
+      countDue: next !== null && next <= today,
       name: l.name,
       code: l.code,
       type: l.type,

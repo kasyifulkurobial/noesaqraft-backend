@@ -86,9 +86,10 @@ export interface DashboardOperation {
   operationTypeId?: string | null;
   scheduledDate: Date;
   backorderOfId: string | null;
+  batchId?: string | null;
 }
 
-type CardDefinition = Omit<OperationTypeCardDto, 'toProcessCount' | 'readyCount' | 'waitingCount' | 'lateCount' | 'backordersCount' | 'graph'>;
+type CardDefinition = Omit<OperationTypeCardDto, 'toProcessCount' | 'readyCount' | 'waitingCount' | 'lateCount' | 'backordersCount' | 'batchesCount' | 'graph'>;
 
 const WAREHOUSE_CARD_TYPES: { type: StockOperationType; title: string; suffix: string; actionLabel: string }[] = [
   { type: 'RECEIPT', title: 'Receipts', suffix: 'IN', actionLabel: 'To Receive' },
@@ -150,6 +151,9 @@ function cardDefinitions(warehouses: DashboardWarehouse[], configs?: DashboardOp
   return defs;
 }
 
+/** Adjustments and dropships belong to the company, not to one warehouse */
+const isCompanyWide = (type: StockOperationType) => type === 'ADJUSTMENT' || type === 'DROPSHIP';
+
 /** How many cards the overview has in all, whatever `limit` shows */
 export function operationCardTotal(warehouses: DashboardWarehouse[], configs?: DashboardOperationTypeConfig[], warehouseId?: string): number {
   return inWarehouse(cardDefinitions(warehouses, configs), warehouseId).length;
@@ -182,19 +186,19 @@ export function buildOperationCards(
   // OperationTypeConfigs of the same (type, warehouseId) never double-count the same operations.
   const firstCardByBucket = new Map<string, string>();
   for (const def of allDefs) {
-    const key = def.type === 'ADJUSTMENT' ? 'ADJUSTMENT' : `${def.type}|${def.warehouseId ?? ''}`;
+    const key = isCompanyWide(def.type) ? def.type : `${def.type}|${def.warehouseId ?? ''}`;
     if (!firstCardByBucket.has(key)) firstCardByBucket.set(key, def.id);
   }
 
   return defs.map((def) => {
-    const bucketKey = def.type === 'ADJUSTMENT' ? 'ADJUSTMENT' : `${def.type}|${def.warehouseId ?? ''}`;
+    const bucketKey = isCompanyWide(def.type) ? def.type : `${def.type}|${def.warehouseId ?? ''}`;
     const isPrimaryForBucket = firstCardByBucket.get(bucketKey) === def.id;
     const ops = openOperations.filter((op) => {
       if (op.operationTypeId && def.operationTypeId) {
         return op.operationTypeId === def.operationTypeId;
       }
       if (!isPrimaryForBucket) return false;
-      return op.type === def.type && (def.type === 'ADJUSTMENT' || (op.warehouseId ?? fallbackWarehouseId) === def.warehouseId);
+      return op.type === def.type && (isCompanyWide(def.type) || (op.warehouseId ?? fallbackWarehouseId) === def.warehouseId);
     });
 
     const bucketCounts = new Map<OperationScheduleBucket, number>(SCHEDULE_BUCKET_KEYS.map((b) => [b, 0]));
@@ -210,6 +214,7 @@ export function buildOperationCards(
       waitingCount: ops.filter((op) => op.status === 'DRAFT').length,
       lateCount: ops.filter((op) => op.scheduledDate < startToday).length,
       backordersCount: ops.filter((op) => op.backorderOfId !== null).length,
+      batchesCount: new Set(ops.flatMap((op) => op.batchId ?? [])).size,
       graph: BUCKETS.map((b) => ({ ...b, count: bucketCounts.get(b.bucket) ?? 0 })),
     };
   });

@@ -40,7 +40,7 @@ export class OrderCancelGuardService implements OnModuleInit {
       const lines = await this.quantities.orderLines(tx, ctx.kind, ctx.documentId);
       const invoiced = await this.quantities.invoicedQuantities(tx, ctx.kind, ctx.changes.map((c) => c.lineId), ['DRAFT', 'POSTED']);
       const tenant = ctx.tenantId;
-      const shipped = (await this.quantities.inventoryInstalled(tx, tenant)) ? await this.quantities.shippedQuantities(tx, ctx.kind, lines) : new Map();
+      const shipped = (await this.quantities.inventoryInstalled(tx, tenant)) ? await this.quantities.shippedQuantities(tx, ctx.kind, lines, 'STARTED') : new Map();
       const verb = ctx.kind === 'sales' ? 'delivered' : 'received';
       for (const change of ctx.changes) {
         const billed = invoiced.get(change.lineId) ?? ZERO;

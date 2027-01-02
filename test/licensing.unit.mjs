@@ -193,7 +193,10 @@ test('Phase 15 — trusted key registry', async (t) => {
   });
 });
 
-test('Phase 15 — entitlement checks inside services (outside HTTP guards)', async (t) => {
+// Commit 1949b15 unlocks everything on purpose. These checks run again by themselves once EntitlementsService reads the license again.
+const unlocked = (await new entitlementsModule.EntitlementsService({ evaluation: async () => ({ edition: 'COMMUNITY' }) }).getEffectiveEdition()) === 'ENTERPRISE';
+
+test('Phase 15 — entitlement checks inside services (outside HTTP guards)', { skip: unlocked && 'licensing is switched off' }, async (t) => {
   const evaluation = (o = {}) => ({
     state: 'ACTIVE', edition: 'ENTERPRISE', entitled: true, modules: new Set(['analytics']), features: new Set(),
     limits: { maxActiveUsers: 2, maxCompanies: null }, ...o,

@@ -4,10 +4,19 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockNames, sameName } from '../../common/unique-name';
 import { assertActorCompanyAccess } from '../../common/company-scope';
+import { courierProvider } from './couriers/courier-registry';
+import {
+  isCourierMethod,
+  SHIPMENT_STATUS,
+  type CourierCollection,
+  type ShippingInvoicePolicy,
+} from '@nusa-erp/core-manifest';
 import type {
   CreateDeliveryCarrierInput,
   DeliveryCarrierDto,
@@ -24,6 +33,8 @@ export interface DeliveryActor {
   userId?: string;
   isSystemAdmin?: boolean;
 }
+
+const CLOSED_SHIPMENTS = Object.keys(SHIPMENT_STATUS).filter((s) => s !== 'BOOKING' && !SHIPMENT_STATUS[s]!.open);
 
 const CARRIER_INCLUDE = {
   company: { select: { name: true } },
@@ -56,7 +67,10 @@ function uniqueIds(values?: string[] | null): string[] {
  */
 @Injectable()
 export class DeliveryCarriersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
 
   private mapRule(r: any): DeliveryPriceRuleDto {
     return {
@@ -104,6 +118,14 @@ export class DeliveryCarriersService {
       maxWeight: c.maxWeight !== null && c.maxWeight !== undefined ? c.maxWeight.toString() : null,
       maxVolume: c.maxVolume !== null && c.maxVolume !== undefined ? c.maxVolume.toString() : null,
       carrierDescription: c.carrierDescription ?? null,
+      hasApiKey: Boolean(c.apiKey),
+      isTestKey: Boolean(c.apiKey) && isCourierMethod(c.deliveryType) && courierProvider(c.deliveryType).isTestKey(c.apiKey),
+      courierCodes: c.courierCodes,
+      collectionMethod: c.collectionMethod as CourierCollection,
+      insurancePercent: c.insurancePercent,
+      bookOnValidate: c.bookOnValidate,
+      invoicePolicy: c.invoicePolicy as ShippingInvoicePolicy,
+      webhookPath: isCourierMethod(c.deliveryType) && c.webhookToken ? `/shipping-updates/${c.webhookToken}` : null,
       priceRules: c.priceRules ? c.priceRules.map((r: any) => this.mapRule(r)) : undefined,
       priceRulesCount: c._count?.priceRules ?? c.priceRules?.length ?? 0,
       createdAt: c.createdAt.toISOString(),
@@ -122,6 +144,23 @@ export class DeliveryCarriersService {
     if (!/^https?:\/\/\S+$/i.test(clean)) {
       throw new BadRequestException('Tracking URL must start with http:// or https://');
     }
+  }
+
+  /** Undefined: the saved key stays. A key the provider does not know is refused; a provider that does not answer stops nobody from saving. */
+  private async keyOf(deliveryType: string, apiKey: string | undefined): Promise<string | null | undefined> {
+    const key = apiKey?.trim();
+    if (key === undefined) return undefined;
+    if (!key) return null;
+    if (isCourierMethod(deliveryType)) {
+      await courierProvider(deliveryType).checkKey(key).catch((err) => {
+        if (err instanceof BadRequestException) throw err;
+      });
+    }
+    return key;
+  }
+
+  private async keyChanged(actor: DeliveryActor, carrier: { id: string; name: string }): Promise<void> {
+    await this.audit.log({ tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, action: 'delivery-method.account-changed', entity: 'DeliveryCarrier', entityId: carrier.id, payload: { name: carrier.name } });
   }
 
   private async assertProductOwned(
@@ -210,6 +249,7 @@ export class DeliveryCarriersService {
     const resolvedCompanyId = dto.companyId === undefined ? actor.companyId : dto.companyId;
     const mustHaveTagIds = uniqueIds(dto.mustHaveTagIds);
     const excludedTagIds = uniqueIds(dto.excludedTagIds);
+    const apiKey = await this.keyOf(dto.deliveryType, dto.apiKey);
 
     const created = await this.prisma.$transaction(async (tx) => {
       await this.assertCompanyOwned(tx, actor, resolvedCompanyId);
@@ -239,6 +279,12 @@ export class DeliveryCarriersService {
           maxWeight: dto.maxWeight ?? null,
           maxVolume: dto.maxVolume ?? null,
           carrierDescription: dto.carrierDescription?.trim() || null,
+          apiKey,
+          courierCodes: dto.courierCodes,
+          collectionMethod: dto.collectionMethod,
+          insurancePercent: dto.insurancePercent,
+          bookOnValidate: dto.bookOnValidate,
+          invoicePolicy: dto.invoicePolicy,
           mustHaveTags: mustHaveTagIds.length
             ? { create: mustHaveTagIds.map((tagId) => ({ tagId })) }
             : undefined,
@@ -265,6 +311,7 @@ export class DeliveryCarriersService {
       });
     });
 
+    if (apiKey) await this.keyChanged(actor, created);
     return this.toDto(created);
   }
 
@@ -275,7 +322,7 @@ export class DeliveryCarriersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true, companyId: true },
+      select: { id: true, companyId: true, deliveryType: true, webhookToken: true },
     });
     if (!existing) {
       throw new NotFoundException('Delivery method not found');
@@ -283,6 +330,7 @@ export class DeliveryCarriersService {
     if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
       throw new BadRequestException('Only a system administrator can modify a tenant-wide delivery method');
     }
+    const apiKey = await this.keyOf(dto.deliveryType ?? existing.deliveryType, dto.apiKey);
     if (dto.trackingUrl !== undefined) {
       this.assertValidTrackingUrl(dto.trackingUrl);
     }
@@ -341,6 +389,14 @@ export class DeliveryCarriersService {
           maxVolume: dto.maxVolume,
           carrierDescription:
             dto.carrierDescription !== undefined ? (dto.carrierDescription?.trim() || null) : undefined,
+          apiKey,
+          courierCodes: dto.courierCodes,
+          collectionMethod: dto.collectionMethod,
+          insurancePercent: dto.insurancePercent,
+          bookOnValidate: dto.bookOnValidate,
+          invoicePolicy: dto.invoicePolicy,
+          // Methods from before there were couriers have none
+          webhookToken: existing.webhookToken ?? randomUUID(),
           mustHaveTags: mustHaveTagIds?.length
             ? { create: mustHaveTagIds.map((tagId) => ({ tagId })) }
             : undefined,
@@ -368,6 +424,7 @@ export class DeliveryCarriersService {
       });
     });
 
+    if (apiKey !== undefined) await this.keyChanged(actor, updated);
     return this.toDto(updated);
   }
 
@@ -378,11 +435,13 @@ export class DeliveryCarriersService {
         tenantId: actor.tenantId,
         OR: [{ companyId: actor.companyId }, { companyId: null }],
       },
-      select: { id: true, companyId: true },
+      select: { id: true, companyId: true, _count: { select: { shipments: { where: { status: { notIn: CLOSED_SHIPMENTS } } } } } },
     });
     if (!existing) {
       throw new NotFoundException('Delivery method not found');
     }
+    // Its key is what the parcels are followed and cancelled with
+    if (existing._count.shipments > 0) throw new BadRequestException(`${existing._count.shipments} parcel(s) of this delivery method are still on their way. Archive it instead`);
     if (existing.companyId === null && actor.userId && actor.isSystemAdmin === false) {
       throw new BadRequestException('Only a system administrator can delete a tenant-wide delivery method');
     }

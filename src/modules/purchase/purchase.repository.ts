@@ -80,6 +80,11 @@ export class PurchaseRepository {
         },
         warehouse: { select: { id: true, name: true } },
         paymentTerm: { select: { id: true, name: true } },
+        fiscalPosition: { select: { id: true, name: true } },
+        agreement: { select: { id: true, documentNumber: true } },
+        salesOrder: { select: { documentNumber: true } },
+        dropshipContact: { select: { name: true } },
+        buyer: { select: { fullName: true } },
         createdBy: {
           select: { fullName: true },
         },
@@ -101,15 +106,33 @@ export class PurchaseRepository {
       vendorId: order.vendorId,
       vendorReference: order.vendorReference,
       status: order.status as any,
+      priority: order.priority,
       isLocked: order.isLocked,
+      acknowledged: order.acknowledged,
+      acknowledgedAt: order.acknowledgedAt?.toISOString() || null,
       invoiceStatus: order.invoiceStatus,
       receiptStatus: order.receiptStatus,
       orderDate: order.orderDate.toISOString(),
       expectedArrivalDate: order.expectedArrivalDate?.toISOString() || null,
+      receiptReminderEmail: order.receiptReminderEmail,
+      reminderDateBeforeReceipt: order.reminderDateBeforeReceipt,
       warehouseId: order.warehouseId ?? null,
       warehouseName: order.warehouse?.name ?? null,
       paymentTermId: order.paymentTermId ?? null,
       paymentTermName: order.paymentTerm?.name ?? null,
+      fiscalPositionId: order.fiscalPositionId ?? null,
+      fiscalPositionName: order.fiscalPosition?.name ?? null,
+      buyerId: order.buyerId ?? order.createdById ?? null,
+      buyerName: order.buyer?.fullName ?? order.createdBy?.fullName ?? null,
+      origin: order.origin ?? null,
+      incotermCode: order.incotermCode ?? null,
+      incotermLocation: order.incotermLocation ?? null,
+      salesOrderId: order.salesOrderId,
+      salesOrderNumber: order.salesOrder?.documentNumber ?? null,
+      dropshipContactId: order.dropshipContactId,
+      dropshipContactName: order.dropshipContact?.name ?? null,
+      agreementId: order.agreementId ?? null,
+      agreementNumber: order.agreement?.documentNumber ?? null,
       confirmedAt: order.confirmedAt?.toISOString() || null,
       cancelledAt: order.cancelledAt?.toISOString() || null,
       cancelReason: order.cancelReason,
@@ -170,6 +193,13 @@ export class PurchaseRepository {
       limit?: number;
       status?: PurchaseOrderStatus;
       vendorId?: string;
+      buyerId?: string;
+      agreementId?: string;
+      salesOrderId?: string;
+      priority?: number;
+      lateRfq?: boolean;
+      notAcknowledged?: boolean;
+      lateReceipt?: boolean;
       alternativeGroupId?: string;
       search?: string;
       isRfq?: boolean;
@@ -185,6 +215,8 @@ export class PurchaseRepository {
     const limit = Math.min(100, Math.max(1, params.limit || 20));
     const skip = (page - 1) * limit;
 
+    const now = new Date();
+    const andFilters: Prisma.PurchaseOrderWhereInput[] = [];
     const where: Prisma.PurchaseOrderWhereInput = {
       tenantId,
       companyId,
@@ -203,13 +235,37 @@ export class PurchaseRepository {
     if (params.vendorId) {
       where.vendorId = params.vendorId;
     }
+    if (params.salesOrderId) {
+      where.salesOrderId = params.salesOrderId;
+    }
+    if (params.agreementId) {
+      where.agreementId = params.agreementId;
+    }
+    if (params.buyerId) {
+      andFilters.push({ OR: [{ buyerId: params.buyerId }, { buyerId: null, createdById: params.buyerId }] });
+    }
+    if (params.priority !== undefined) {
+      where.priority = params.priority;
+    }
+    const orderDateRange: Prisma.DateTimeFilter<'PurchaseOrder'> = {};
+    if (params.lateRfq) {
+      where.status = { in: ['DRAFT', 'RFQ_SENT', 'TO_APPROVE'] };
+      orderDateRange.lt = now;
+    }
+    if (params.notAcknowledged) {
+      where.status = 'CONFIRMED';
+      where.acknowledged = false;
+    }
+    if (params.lateReceipt) {
+      where.status = 'CONFIRMED';
+      where.receiptStatus = { in: ['PENDING', 'PARTIAL'] };
+      where.expectedArrivalDate = { lt: now };
+    }
     if (params.receiptStatuses?.length) where.receiptStatus = { in: params.receiptStatuses };
     if (params.invoiceStatuses?.length) where.invoiceStatus = { in: params.invoiceStatuses };
-    if (params.startDate || params.endDate) {
-      where.orderDate = {};
-      if (params.startDate) where.orderDate.gte = startOfLocalDay(params.startDate);
-      if (params.endDate) where.orderDate.lte = endOfLocalDay(params.endDate);
-    }
+    if (params.startDate) orderDateRange.gte = startOfLocalDay(params.startDate);
+    if (params.endDate) orderDateRange.lte = endOfLocalDay(params.endDate);
+    if (Object.keys(orderDateRange).length > 0) where.orderDate = orderDateRange;
 
     if (params.alternativeGroupId) {
       where.alternativeGroupId = params.alternativeGroupId;
@@ -217,12 +273,16 @@ export class PurchaseRepository {
 
     if (params.search) {
       const q = params.search.trim();
-      where.OR = [
-        { documentNumber: { contains: q, mode: 'insensitive' } },
-        { vendorNameSnapshot: { contains: q, mode: 'insensitive' } },
-        { vendorReference: { contains: q, mode: 'insensitive' } },
-      ];
+      andFilters.push({
+        OR: [
+          { documentNumber: { contains: q, mode: 'insensitive' } },
+          { vendorNameSnapshot: { contains: q, mode: 'insensitive' } },
+          { vendorReference: { contains: q, mode: 'insensitive' } },
+          { origin: { contains: q, mode: 'insensitive' } },
+        ],
+      });
     }
+    if (andFilters.length > 0) where.AND = andFilters;
 
     const [total, orders] = await Promise.all([
       this.prisma.purchaseOrder.count({ where }),
@@ -232,6 +292,8 @@ export class PurchaseRepository {
         take: limit,
         orderBy: resolveOrderBy<Prisma.PurchaseOrderOrderByWithRelationInput>(params.sortBy, params.sortOrder ?? 'desc', PURCHASE_SORT, 'orderDate'),
         include: {
+          buyer: { select: { fullName: true } },
+          createdBy: { select: { fullName: true } },
           _count: {
             select: { lines: true },
           },
@@ -246,11 +308,18 @@ export class PurchaseRepository {
       vendorName: o.vendorNameSnapshot,
       vendorReference: o.vendorReference,
       status: o.status as any,
+      priority: o.priority,
       isLocked: o.isLocked,
+      acknowledged: o.acknowledged,
+      buyerId: o.buyerId ?? o.createdById ?? null,
+      buyerName: o.buyer?.fullName ?? o.createdBy?.fullName ?? null,
+      origin: o.origin ?? null,
       invoiceStatus: o.invoiceStatus,
       receiptStatus: o.receiptStatus,
       orderDate: o.orderDate.toISOString(),
+      confirmedAt: o.confirmedAt?.toISOString() || null,
       expectedArrivalDate: o.expectedArrivalDate?.toISOString() || null,
+      untaxedTotal: new Prisma.Decimal(o.totalAmount).sub(o.taxTotal).add(o.withholdingTaxTotal).toString(),
       totalAmount: o.totalAmount.toString(),
       currencyCode: o.currencyCode,
       lineCount: o._count.lines,
@@ -592,36 +661,62 @@ export class PurchaseRepository {
   }
 
   async getKpis(tenantId: string, companyId: string): Promise<PurchaseOverviewKpiDto> {
-    const [draftCount, rfqSentCount, toApproveCount, confirmedCount, cancelledCount, confirmedAgg, recent] =
-      await Promise.all([
-        this.prisma.purchaseOrder.count({
-          where: { tenantId, companyId, status: 'DRAFT' },
-        }),
-        this.prisma.purchaseOrder.count({
-          where: { tenantId, companyId, status: 'RFQ_SENT' },
-        }),
-        this.prisma.purchaseOrder.count({
-          where: { tenantId, companyId, status: 'TO_APPROVE' },
-        }),
-        this.prisma.purchaseOrder.count({
-          where: { tenantId, companyId, status: 'CONFIRMED' },
-        }),
-        this.prisma.purchaseOrder.count({
-          where: { tenantId, companyId, status: 'CANCELLED' },
-        }),
-        this.prisma.purchaseOrder.aggregate({
-          where: { tenantId, companyId, status: 'CONFIRMED' },
-          _sum: { totalAmount: true, taxTotal: true, withholdingTaxTotal: true },
-        }),
-        this.prisma.purchaseOrder.findMany({
-          where: { tenantId, companyId },
-          take: 5,
-          orderBy: { orderDate: 'desc' },
-          include: {
-            _count: { select: { lines: true } },
-          },
-        }),
-      ]);
+    const now = new Date();
+    const [
+      draftCount,
+      rfqSentCount,
+      toApproveCount,
+      confirmedCount,
+      cancelledCount,
+      lateRfqCount,
+      notAcknowledgedCount,
+      lateReceiptCount,
+      confirmedDates,
+      confirmedAgg,
+      recent,
+    ] = await Promise.all([
+      this.prisma.purchaseOrder.count({ where: { tenantId, companyId, status: 'DRAFT' } }),
+      this.prisma.purchaseOrder.count({ where: { tenantId, companyId, status: 'RFQ_SENT' } }),
+      this.prisma.purchaseOrder.count({ where: { tenantId, companyId, status: 'TO_APPROVE' } }),
+      this.prisma.purchaseOrder.count({ where: { tenantId, companyId, status: 'CONFIRMED' } }),
+      this.prisma.purchaseOrder.count({ where: { tenantId, companyId, status: 'CANCELLED' } }),
+      this.prisma.purchaseOrder.count({
+        where: { tenantId, companyId, status: { in: ['DRAFT', 'RFQ_SENT', 'TO_APPROVE'] }, orderDate: { lt: now } },
+      }),
+      this.prisma.purchaseOrder.count({
+        where: { tenantId, companyId, status: 'CONFIRMED', acknowledged: false },
+      }),
+      this.prisma.purchaseOrder.count({
+        where: { tenantId, companyId, status: 'CONFIRMED', receiptStatus: { in: ['PENDING', 'PARTIAL'] }, expectedArrivalDate: { lt: now } },
+      }),
+      this.prisma.purchaseOrder.findMany({
+        where: { tenantId, companyId, status: 'CONFIRMED', confirmedAt: { not: null } },
+        select: { orderDate: true, confirmedAt: true },
+        take: 200,
+        orderBy: { confirmedAt: 'desc' },
+      }),
+      this.prisma.purchaseOrder.aggregate({
+        where: { tenantId, companyId, status: 'CONFIRMED' },
+        _sum: { totalAmount: true, taxTotal: true, withholdingTaxTotal: true },
+      }),
+      this.prisma.purchaseOrder.findMany({
+        where: { tenantId, companyId },
+        take: 5,
+        orderBy: { orderDate: 'desc' },
+        include: {
+          buyer: { select: { fullName: true } },
+          createdBy: { select: { fullName: true } },
+          _count: { select: { lines: true } },
+        },
+      }),
+    ]);
+
+    const daysList = confirmedDates
+      .map((d) => (d.confirmedAt ? Math.max(0, (d.confirmedAt.getTime() - d.orderDate.getTime()) / 86_400_000) : null))
+      .filter((v): v is number => v !== null);
+    const avgDaysToOrder = daysList.length
+      ? Math.round((daysList.reduce((s, v) => s + v, 0) / daysList.length) * 100) / 100
+      : 0;
 
     return {
       draftCount,
@@ -629,6 +724,10 @@ export class PurchaseRepository {
       toApproveCount,
       confirmedCount,
       cancelledCount,
+      lateRfqCount,
+      notAcknowledgedCount,
+      lateReceiptCount,
+      avgDaysToOrder,
       // Purchase value excludes creditable PPN Masukan and restores PPh withholding (untaxed = total - tax + wht)
       totalConfirmedAmount: new Prisma.Decimal(confirmedAgg._sum.totalAmount || 0)
         .sub(confirmedAgg._sum.taxTotal || 0)
@@ -641,10 +740,16 @@ export class PurchaseRepository {
         vendorName: o.vendorNameSnapshot,
         vendorReference: o.vendorReference,
         status: o.status as any,
+        priority: o.priority,
         isLocked: o.isLocked,
+        acknowledged: o.acknowledged,
+        buyerId: o.buyerId ?? o.createdById ?? null,
+        buyerName: o.buyer?.fullName ?? o.createdBy?.fullName ?? null,
+        origin: o.origin ?? null,
         invoiceStatus: o.invoiceStatus,
         receiptStatus: o.receiptStatus,
         orderDate: o.orderDate.toISOString(),
+        confirmedAt: o.confirmedAt?.toISOString() || null,
         expectedArrivalDate: o.expectedArrivalDate?.toISOString() || null,
         totalAmount: o.totalAmount.toString(),
         currencyCode: o.currencyCode,

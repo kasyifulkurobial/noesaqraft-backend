@@ -259,6 +259,11 @@ export class ContactProfileDto {
   purchaseWarning?: string | null;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  transferWarning?: string | null;
+
+  @IsOptional()
   @IsIn(['AUTOMATIC', 'MANUAL'], { message: 'Reminders must be AUTOMATIC or MANUAL' })
   followUpMode?: 'AUTOMATIC' | 'MANUAL';
 

@@ -109,6 +109,13 @@ export class CreatePurchaseOrderDto {
   vendorReference?: string | null;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Priority must be 0 or 1' })
+  @Min(0)
+  @Max(1)
+  priority?: number;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid order date' })
   orderDate?: string;
 
@@ -117,12 +124,54 @@ export class CreatePurchaseOrderDto {
   expectedArrivalDate?: string | null;
 
   @IsOptional()
+  @IsBoolean()
+  receiptReminderEmail?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  reminderDateBeforeReceipt?: number;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid warehouse ID' })
   warehouseId?: string | null;
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid dropship customer' })
+  dropshipContactId?: string | null;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid payment term ID' })
   paymentTermId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid fiscal position ID' })
+  fiscalPositionId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid buyer ID' })
+  buyerId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Source document is too long (120 characters at most)' })
+  origin?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20, { message: 'Incoterm code is too long' })
+  incotermCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Incoterm location is too long' })
+  incotermLocation?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid purchase agreement ID' })
+  agreementId?: string | null;
 
   @IsOptional()
   @IsString()
@@ -169,6 +218,13 @@ export class UpdatePurchaseOrderDto {
   vendorReference?: string | null;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Priority must be 0 or 1' })
+  @Min(0)
+  @Max(1)
+  priority?: number;
+
+  @IsOptional()
   @IsDateString({}, { message: 'Invalid order date' })
   orderDate?: string;
 
@@ -177,12 +233,54 @@ export class UpdatePurchaseOrderDto {
   expectedArrivalDate?: string | null;
 
   @IsOptional()
+  @IsBoolean()
+  receiptReminderEmail?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  reminderDateBeforeReceipt?: number;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid warehouse ID' })
   warehouseId?: string | null;
 
   @IsOptional()
+  @IsUUID('all', { message: 'Invalid dropship customer' })
+  dropshipContactId?: string | null;
+
+  @IsOptional()
   @IsUUID('all', { message: 'Invalid payment term ID' })
   paymentTermId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid fiscal position ID' })
+  fiscalPositionId?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid buyer ID' })
+  buyerId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Source document is too long (120 characters at most)' })
+  origin?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20, { message: 'Incoterm code is too long' })
+  incotermCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Incoterm location is too long' })
+  incotermLocation?: string | null;
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid purchase agreement ID' })
+  agreementId?: string | null;
 
   @IsOptional()
   @IsString()

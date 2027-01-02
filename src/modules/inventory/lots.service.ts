@@ -10,8 +10,9 @@ import type {
   PaginatedResult,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
-import { AuditService } from '../../core/audit/audit.service';
+import { AuditService, changesOf } from '../../core/audit/audit.service';
 import type { InventoryActor } from './inventory-access';
+import { lotDatesFor } from './inventory.constants';
 import { CreateLotSerialDto, QueryLotsDto, UpdateLotSerialDto } from './dto/inventory.dto';
 
 function computeExpirationStatus(expirationDate: Date | null, alertDate: Date | null, now: Date = new Date(), removalDate: Date | null = null): LotExpirationStatus {
@@ -44,6 +45,7 @@ export class LotsService {
         ? {
             OR: [
               { lotNumber: { contains: q.search, mode: 'insensitive' } },
+              { reference: { contains: q.search, mode: 'insensitive' } },
               { product: { name: { contains: q.search, mode: 'insensitive' } } },
               { product: { internalReference: { contains: q.search, mode: 'insensitive' } } },
             ],
@@ -75,6 +77,8 @@ export class LotsService {
             select: {
               name: true,
               internalReference: true,
+              trackingMethod: true,
+              useExpirationDate: true,
               baseUom: { select: { symbol: true } },
             },
           },
@@ -116,6 +120,9 @@ export class LotsService {
         productSku: r.product.internalReference,
         baseUomSymbol: r.product.baseUom.symbol,
         lotNumber: r.lotNumber,
+        reference: r.reference,
+        trackingMethod: r.product.trackingMethod,
+        useExpirationDate: r.product.useExpirationDate,
         expirationDate: r.expirationDate?.toISOString() ?? null,
         useDate: r.useDate?.toISOString() ?? null,
         removalDate: r.removalDate?.toISOString() ?? null,
@@ -146,6 +153,8 @@ export class LotsService {
           select: {
             name: true,
             internalReference: true,
+            trackingMethod: true,
+            useExpirationDate: true,
             baseUom: { select: { symbol: true } },
           },
         },
@@ -187,6 +196,9 @@ export class LotsService {
       productSku: lot.product.internalReference,
       baseUomSymbol: lot.product.baseUom.symbol,
       lotNumber: lot.lotNumber,
+      reference: lot.reference,
+      trackingMethod: lot.product.trackingMethod,
+      useExpirationDate: lot.product.useExpirationDate,
       expirationDate: lot.expirationDate?.toISOString() ?? null,
       useDate: lot.useDate?.toISOString() ?? null,
       removalDate: lot.removalDate?.toISOString() ?? null,
@@ -274,7 +286,7 @@ export class LotsService {
 
     const product = await this.prisma.product.findFirst({
       where: { id: dto.productId, tenantId, companyId, isActive: true },
-      select: { id: true, name: true, trackingMethod: true },
+      select: { id: true, name: true, trackingMethod: true, useExpirationDate: true, expirationTimeDays: true, useTimeDays: true, removalTimeDays: true, alertTimeDays: true },
     });
 
     if (!product) {
@@ -300,16 +312,23 @@ export class LotsService {
       throw new ConflictException(`Lot/Serial number "${cleanLotNumber}" already exists for product "${product.name}".`);
     }
 
+    // A date left out follows the shelf life of the product, like a lot made by a receipt; an explicit null stays empty
+    const given = (value: string | null | undefined, fallback: Date | null) => (value === undefined ? fallback : value ? new Date(value) : null);
+    const shelfLife = product.useExpirationDate && product.expirationTimeDays ? new Date(Date.now() + product.expirationTimeDays * 86_400_000) : null;
+    const expirationDate = given(dto.expirationDate, shelfLife);
+    const derived = lotDatesFor(product, expirationDate);
+
     const created = await this.prisma.lotSerial.create({
       data: {
         tenantId,
         companyId,
         productId: product.id,
         lotNumber: cleanLotNumber,
-        expirationDate: dto.expirationDate ? new Date(dto.expirationDate) : null,
-        useDate: dto.useDate ? new Date(dto.useDate) : null,
-        removalDate: dto.removalDate ? new Date(dto.removalDate) : null,
-        alertDate: dto.alertDate ? new Date(dto.alertDate) : null,
+        reference: dto.reference?.trim() || null,
+        expirationDate,
+        useDate: given(dto.useDate, derived.useDate),
+        removalDate: given(dto.removalDate, derived.removalDate),
+        alertDate: given(dto.alertDate, derived.alertDate),
         notes: dto.notes?.trim() || null,
       },
     });
@@ -338,15 +357,28 @@ export class LotsService {
       throw new NotFoundException(`Lot or serial number "${id}" was not found.`);
     }
 
-    const updated = await this.prisma.lotSerial.update({
-      where: { id },
-      data: {
-        expirationDate: dto.expirationDate !== undefined ? (dto.expirationDate ? new Date(dto.expirationDate) : null) : undefined,
-        useDate: dto.useDate !== undefined ? (dto.useDate ? new Date(dto.useDate) : null) : undefined,
-        removalDate: dto.removalDate !== undefined ? (dto.removalDate ? new Date(dto.removalDate) : null) : undefined,
-        alertDate: dto.alertDate !== undefined ? (dto.alertDate ? new Date(dto.alertDate) : null) : undefined,
-        notes: dto.notes !== undefined ? (dto.notes?.trim() || null) : undefined,
-      },
+    const lotNumber = dto.lotNumber?.trim();
+    const renamed = Boolean(lotNumber && lotNumber !== existing.lotNumber);
+    if (renamed) {
+      const taken = await this.prisma.lotSerial.findUnique({ where: { companyId_productId_lotNumber: { companyId, productId: existing.productId, lotNumber: lotNumber! } }, select: { id: true } });
+      if (taken) throw new ConflictException(`Lot/Serial number "${lotNumber}" already exists for this product.`);
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Open transfers find their lot by the number on the line: with the old one they would make a new lot. Done ones keep what was moved.
+      if (renamed) await tx.stockOperationLine.updateMany({ where: { companyId, lotId: id, operation: { status: { in: ['DRAFT', 'READY'] } } }, data: { lotNumberSnapshot: lotNumber } });
+      return tx.lotSerial.update({
+        where: { id },
+        data: {
+          lotNumber: renamed ? lotNumber : undefined,
+          reference: dto.reference !== undefined ? dto.reference?.trim() || null : undefined,
+          expirationDate: dto.expirationDate !== undefined ? (dto.expirationDate ? new Date(dto.expirationDate) : null) : undefined,
+          useDate: dto.useDate !== undefined ? (dto.useDate ? new Date(dto.useDate) : null) : undefined,
+          removalDate: dto.removalDate !== undefined ? (dto.removalDate ? new Date(dto.removalDate) : null) : undefined,
+          alertDate: dto.alertDate !== undefined ? (dto.alertDate ? new Date(dto.alertDate) : null) : undefined,
+          notes: dto.notes !== undefined ? (dto.notes?.trim() || null) : undefined,
+        },
+      });
     });
 
     await this.audit.log({
@@ -356,7 +388,7 @@ export class LotsService {
       action: 'inventory.lot.updated',
       entity: 'LotSerial',
       entityId: updated.id,
-      payload: { lotNumber: updated.lotNumber },
+      payload: { lotNumber: updated.lotNumber, ...changesOf(existing, updated, ['lotNumber', 'reference', 'expirationDate', 'useDate', 'removalDate', 'alertDate', 'notes']) },
     });
 
     return this.findById(actor, updated.id);

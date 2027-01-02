@@ -24,6 +24,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { currencyOf } from '../../common/currency';
 import { readImageUpload } from '../../common/uploads';
+import { assertCompanyUser } from '../../core/modules/company-users';
 import { PRODUCT_NAME_MAX } from './product-limits';
 import { isUniqueViolation, lockBarcode, uniqueTarget } from './unique-conflict';
 
@@ -382,6 +383,13 @@ export class ProductsService {
       useTimeDays: product.useTimeDays,
       removalTimeDays: product.removalTimeDays,
       alertTimeDays: product.alertTimeDays,
+      responsibleId: product.responsibleId,
+      responsibleName: product.responsible?.fullName ?? null,
+      customerLeadDays: product.customerLeadDays,
+      isDropship: product.isDropship,
+      receiptNote: product.receiptNote,
+      deliveryNote: product.deliveryNote,
+      transferNote: product.transferNote,
       saleTaxCodeId: product.saleTaxCodeId,
       saleTaxCodeName: product.saleTaxCode?.name ?? null,
       purchaseTaxCodeId: product.purchaseTaxCodeId,
@@ -521,6 +529,7 @@ export class ProductsService {
       }
     }
 
+    await assertCompanyUser(this.prisma, tenantId, companyId, dto.responsibleId, 'The responsible');
     await this.taxes.assertDefaultCode(tenantId, companyId, dto.saleTaxCodeId, 'SALE');
     await this.taxes.assertDefaultCode(tenantId, companyId, dto.purchaseTaxCodeId, 'PURCHASE');
     const salePriceDecimal = new Prisma.Decimal(dto.salePrice !== undefined ? dto.salePrice : 0);
@@ -547,6 +556,12 @@ export class ProductsService {
       useTimeDays: dto.useTimeDays ?? null,
       removalTimeDays: dto.removalTimeDays ?? null,
       alertTimeDays: dto.alertTimeDays ?? null,
+      responsible: dto.responsibleId ? { connect: { id: dto.responsibleId } } : undefined,
+      customerLeadDays: dto.customerLeadDays ?? 0,
+      isDropship: dto.isDropship ?? false,
+      receiptNote: dto.receiptNote || null,
+      deliveryNote: dto.deliveryNote || null,
+      transferNote: dto.transferNote || null,
       category: dto.categoryId ? { connect: { id: dto.categoryId } } : undefined,
       baseUom: { connect: { id: dto.baseUomId } },
       purchaseUom: dto.purchaseUomId ? { connect: { id: dto.purchaseUomId } } : undefined,
@@ -707,6 +722,15 @@ export class ProductsService {
     if (dto.useTimeDays !== undefined) updateData.useTimeDays = dto.useTimeDays;
     if (dto.removalTimeDays !== undefined) updateData.removalTimeDays = dto.removalTimeDays;
     if (dto.alertTimeDays !== undefined) updateData.alertTimeDays = dto.alertTimeDays;
+    if (dto.responsibleId !== undefined) {
+      if (dto.responsibleId !== existing.responsibleId) await assertCompanyUser(this.prisma, tenantId, companyId, dto.responsibleId, 'The responsible');
+      updateData.responsible = dto.responsibleId ? { connect: { id: dto.responsibleId } } : { disconnect: true };
+    }
+    if (dto.customerLeadDays !== undefined) updateData.customerLeadDays = dto.customerLeadDays;
+    if (dto.isDropship !== undefined) updateData.isDropship = dto.isDropship;
+    if (dto.receiptNote !== undefined) updateData.receiptNote = dto.receiptNote || null;
+    if (dto.deliveryNote !== undefined) updateData.deliveryNote = dto.deliveryNote || null;
+    if (dto.transferNote !== undefined) updateData.transferNote = dto.transferNote || null;
     if (dto.categoryId !== undefined) {
       updateData.category = dto.categoryId ? { connect: { id: dto.categoryId } } : { disconnect: true };
     }
@@ -928,6 +952,12 @@ export class ProductsService {
       useTimeDays: source.useTimeDays,
       removalTimeDays: source.removalTimeDays,
       alertTimeDays: source.alertTimeDays,
+      responsible: source.responsibleId ? { connect: { id: source.responsibleId } } : undefined,
+      customerLeadDays: source.customerLeadDays,
+      isDropship: source.isDropship,
+      receiptNote: source.receiptNote,
+      deliveryNote: source.deliveryNote,
+      transferNote: source.transferNote,
       category: source.categoryId ? { connect: { id: source.categoryId } } : undefined,
       baseUom: { connect: { id: source.baseUomId } },
       purchaseUom: source.purchaseUomId ? { connect: { id: source.purchaseUomId } } : undefined,
@@ -941,6 +971,8 @@ export class ProductsService {
       isActive: true,
       createdById: userId,
     });
+    const routes = await this.prisma.stockRouteUse.findMany({ where: { companyId, productId: id }, select: { routeId: true } });
+    if (routes.length) await this.prisma.stockRouteUse.createMany({ data: routes.map((r) => ({ ...r, companyId, productId: created.id })) });
 
     await this.audit.log({
       tenantId,

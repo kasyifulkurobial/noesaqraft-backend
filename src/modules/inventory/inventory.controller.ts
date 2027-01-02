@@ -1,17 +1,23 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, UseGuards, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
+import { PrismaService } from '../../core/prisma/prisma.service';
+import { companyUsers } from '../../core/modules/company-users';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
 import { PermissionsGuard } from '../../core/auth/guards/permissions.guard';
 import { CurrentUser, type AuthenticatedRequestUser } from '../../core/auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../../core/auth/decorators/require-permissions.decorator';
 import { InventoryActiveGuard, CostVisibilityInterceptor, assertOperationPermission, toActor } from './inventory-access';
+import { DropshipService } from './dropship.service';
 import { WarehousesService } from './warehouses.service';
 import { StockOperationsService } from './stock-operations.service';
 import { InventoryReportsService } from './inventory-reports.service';
 import { CreateRevaluationDto } from './dto/putaway.dto';
 import { InventoryRevaluationService } from './inventory-revaluation.service';
+import { DeliveryProofService } from './delivery-proof.service';
 import { InventoryPdfService } from './inventory-pdf.service';
+import { sendPdf } from './stock-tools.controller';
 import {
+  AnnualCountSettingDto,
   CancelStockOperationDto,
   CreateReturnOperationDto,
   CreateStockLocationDto,
@@ -23,10 +29,13 @@ import {
   QueryMovesAnalysisDto,
   QueryOperationsDto,
   QueryOverviewDto,
+  QueryProductQuantitiesDto,
   QueryStockDto,
   QueryValuationDto,
   QueryValuationLayersDto,
   QueryWarehousesDto,
+  SignOperationDto,
+  UpdateOperationInfoDto,
   UpdateStockLocationDto,
   UpdateStockOperationDto,
   UpdateWarehouseDto,
@@ -45,6 +54,9 @@ export class InventoryController {
     private readonly reports: InventoryReportsService,
     private readonly revaluation: InventoryRevaluationService,
     private readonly pdf: InventoryPdfService,
+    private readonly prisma: PrismaService,
+    private readonly dropship: DropshipService,
+    private readonly proof: DeliveryProofService,
   ) { }
 
   @Get('overview')
@@ -57,7 +69,7 @@ export class InventoryController {
   @Get('stock')
   @RequirePermissions('inventory.reports.read')
   stock(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryStockDto) {
-    return this.reports.stock(toActor(user).companyId, q);
+    return this.reports.stock(user.tenantId, toActor(user).companyId, q);
   }
 
   @Get('valuation')
@@ -100,6 +112,19 @@ export class InventoryController {
     return this.reports.movesAnalysis(a.tenantId, a.companyId, q);
   }
 
+  @Get('users')
+  @RequirePermissions('inventory.read')
+  users(@CurrentUser() user: AuthenticatedRequestUser) {
+    const a = toActor(user);
+    return companyUsers(this.prisma, a.tenantId, a.companyId);
+  }
+
+  @Get('products/quantities')
+  @RequirePermissions('inventory.read')
+  productQuantities(@CurrentUser() user: AuthenticatedRequestUser, @Query() q: QueryProductQuantitiesDto) {
+    return this.reports.productQuantities(toActor(user).companyId, q.ids, q.grouped ?? false);
+  }
+
   @Get('products/:id/stock-summary')
   @RequirePermissions('inventory.read')
   productSummary(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
@@ -133,6 +158,19 @@ export class InventoryController {
   updateWarehouse(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateWarehouseDto) {
     const a = toActor(user);
     return this.warehouses.updateWarehouse(a.tenantId, a.companyId, a.userId, id, dto);
+  }
+
+  @Get('annual-count')
+  @RequirePermissions('inventory.read')
+  annualCount(@CurrentUser() user: AuthenticatedRequestUser) {
+    return this.warehouses.annualCount(toActor(user).companyId);
+  }
+
+  @Put('annual-count')
+  @RequirePermissions('inventory.warehouses.manage')
+  setAnnualCount(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: AnnualCountSettingDto) {
+    const a = toActor(user);
+    return this.warehouses.setAnnualCount(a.tenantId, a.companyId, a.userId, dto);
   }
 
   @Get('locations')
@@ -184,6 +222,20 @@ export class InventoryController {
     return this.operations.getOperation(toActor(user), id);
   }
 
+  /** What can be printed for a transfer now, the automatic ones of its operation type marked */
+  @Get('operations/:id/prints')
+  @RequirePermissions('inventory.read')
+  prints(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.pdf.printsOf(toActor(user), id);
+  }
+
+  @Get('operations/:id/return-slip')
+  @RequirePermissions('inventory.read')
+  async returnSlip(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Res() res: Response) {
+    const { buffer, filename } = await this.pdf.returnSlipPdf(toActor(user), id);
+    sendPdf(res, buffer, filename);
+  }
+
   @Get('operations/:id/pdf')
   @RequirePermissions('inventory.read')
   async operationPdf(
@@ -199,6 +251,31 @@ export class InventoryController {
       'Content-Length': buffer.length,
     });
     res.end(buffer);
+  }
+
+  @Put('operations/:id/signature')
+  @RequirePermissions('inventory.read')
+  async signOperation(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: SignOperationDto) {
+    const actor = toActor(user);
+    assertOperationPermission(user, await this.operations.getOperationType(actor, id), 'validate');
+    return this.proof.sign(actor, id, dto);
+  }
+
+  @Get('operations/:id/signature')
+  @RequirePermissions('inventory.read')
+  async operationSignature(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Res() res: Response) {
+    const image = await this.proof.signatureImage(toActor(user), id);
+    res.set({ 'Content-Type': 'image/png', 'Content-Length': image.length, 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-site', 'Cache-Control': 'private, no-cache' });
+    res.end(image);
+  }
+
+  @Post('operations/:id/email')
+  @HttpCode(200)
+  @RequirePermissions('inventory.read')
+  async emailOperation(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    const actor = toActor(user);
+    assertOperationPermission(user, await this.operations.getOperationType(actor, id), 'validate');
+    return this.proof.sendSlip(actor, id);
   }
 
   @Delete('operations/:id')
@@ -225,6 +302,14 @@ export class InventoryController {
     return this.operations.update(actor, id, dto);
   }
 
+  @Put('operations/:id/info')
+  @RequirePermissions('inventory.read')
+  async updateOperationInfo(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: UpdateOperationInfoDto) {
+    const actor = toActor(user);
+    assertOperationPermission(user, await this.operations.getOperationType(actor, id), 'create');
+    return this.operations.updateInfo(actor, id, dto);
+  }
+
   @Post('operations/:id/ready')
   @RequirePermissions('inventory.read')
   async markReady(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: OperationVersionDto) {
@@ -239,6 +324,15 @@ export class InventoryController {
     const actor = toActor(user);
     assertOperationPermission(user, await this.operations.getOperationType(actor, id), 'create');
     return this.operations.unreserve(actor, id, dto.version);
+  }
+
+  @Post('operations/:id/take-from-stock')
+  @HttpCode(200)
+  @RequirePermissions('inventory.read')
+  async takeFromStock(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string, @Body() dto: OperationVersionDto) {
+    const actor = toActor(user);
+    assertOperationPermission(user, await this.operations.getOperationType(actor, id), 'create');
+    return this.operations.takeFromStock(actor, id, dto.version);
   }
 
   @Post('operations/:id/validate')
@@ -291,6 +385,13 @@ export class InventoryController {
   @RequirePermissions('inventory.deliveries.create')
   createDeliveryForOrder(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
     return this.operations.ensureOperationForOrder(toActor(user), 'sales', id);
+  }
+
+  /** Buys what the dropshipped lines of a confirmed order still need: at confirmation this happens by itself */
+  @Post('integrations/sales-orders/:id/dropship')
+  @RequirePermissions('inventory.deliveries.create', 'purchase.create')
+  createDropshipForOrder(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', uuid) id: string) {
+    return this.dropship.syncOrder(toActor(user), id);
   }
 
   @Post('integrations/purchase-orders/:id/receipt')

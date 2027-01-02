@@ -251,7 +251,7 @@ test('Nusa ERP — Inventory & Warehouse Management E2E (Phase 10)', async (t) =
     });
     ok(r, 'create receipt');
     assert.equal(r.data.status, 'DRAFT');
-    assert.match(r.data.documentNumber, /^IN\/\d{4}\/\d{6}$/);
+    assert.match(r.data.documentNumber, /^\w+\/IN\/\d{4}\/\d{6}$/);
     ctx.receipt1 = r.data;
     assert.equal((await summary(ctx.productP)).onHand, '0', 'draft does not change stock');
 
@@ -344,7 +344,7 @@ test('Nusa ERP — Inventory & Warehouse Management E2E (Phase 10)', async (t) =
       lines: [{ productId: ctx.productP, uomId: ctx.pcs, plannedQuantity: 1 }],
     });
     ok(tr, 'create transfer');
-    assert.match(tr.data.documentNumber, /^INT\//);
+    assert.match(tr.data.documentNumber, /^\w+\/INT\//);
     // Asking for stock that is already reserved elsewhere does not fail: the draft waits (nothing is reserved for it)
     const reserveWait = await api('POST', `/inventory/operations/${tr.data.id}/ready`, { token: ctx.admin, body: { version: tr.data.version } });
     ok(reserveWait, 'reserve against reserved stock waits');
@@ -642,6 +642,21 @@ test('Nusa ERP — Inventory & Warehouse Management E2E (Phase 10)', async (t) =
     ok(overview, 'overview');
     assert.ok(overview.data.warehouseCount >= 2);
     assert.ok(overview.data.stockedProductCount >= 2);
+  });
+
+  await t.test('17b. Moves history filters by direction and text and names who did it; the stock report carries value', async () => {
+    const q = `/inventory/movements?productId=${ctx.productP}&limit=200`;
+    const all = (await api('GET', q, { token: ctx.admin })).data.items;
+    assert.ok(all.every((m) => m.doneByName), 'done by');
+    for (const direction of ['IN', 'OUT', 'INTERNAL']) {
+      const r = (await api('GET', `${q}&direction=${direction}`, { token: ctx.admin })).data;
+      assert.ok(r.items.every((m) => m.direction === direction), direction);
+      assert.equal(r.total, all.filter((m) => m.direction === direction).length, direction);
+    }
+    const found = (await api('GET', `${q}&search=${encodeURIComponent(all[0].operationNumber)}`, { token: ctx.admin })).data;
+    assert.ok(found.total >= 1 && found.items.every((m) => m.operationNumber === all[0].operationNumber));
+    const stock = (await api('GET', `/inventory/stock?productId=${ctx.productP}`, { token: ctx.admin })).data.items[0];
+    assert.equal(Number(stock.value), Number((Number(stock.onHand) * Number(stock.unitCost)).toFixed(2)));
   });
 
   await t.test('18. Archiving guards referenced locations', async () => {

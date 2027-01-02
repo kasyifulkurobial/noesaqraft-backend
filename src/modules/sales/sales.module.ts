@@ -30,6 +30,7 @@ import { PaymentMethodsController } from './payment-methods.controller';
 import { MailTemplatesController } from './mail-templates.controller';
 import { SubscriptionsController } from './subscriptions.controller';
 import { SalesRewardsService } from './sales-rewards.service';
+import { SalesShippingService } from './sales-shipping.service';
 import { GiftCardsEwalletController } from './gift-cards-ewallet.controller';
 import { CommissionsController } from './commissions.controller';
 import { CommissionsService } from './commissions.service';
@@ -72,6 +73,7 @@ import { CommissionsService } from './commissions.service';
     QuotationTemplatesService,
     HeadersFootersService,
     SalesRewardsService,
+    SalesShippingService,
     CommissionsService,
   ],
   exports: [

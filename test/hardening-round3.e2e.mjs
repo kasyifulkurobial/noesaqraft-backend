@@ -210,6 +210,7 @@ test('Hardening round 3 E2E', async (t) => {
 
   await t.test('8. The replenishment forecast counts RFQs already asked for; the moves analysis keeps both dates; lot filters page correctly', async () => {
     const product = await goods('Barang Reorder');
+    ok(await api('GET', '/inventory/operation-types', A()), 'operation types');
     const receiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: ctx.hq, type: 'RECEIPT', isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
     const rule = await api('POST', '/inventory/reordering-rules', { ...A(), body: { productId: product, locationId: receiptType.defaultDestinationLocationId, vendorId: ctx.partner, minQuantity: 10, maxQuantity: 30, multipleQuantity: 1 } });
     ok(rule, 'reordering rule');

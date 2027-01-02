@@ -175,8 +175,12 @@ test('Lock dates, fiscal year in the trial balance, automatic matching', async (
     assert.equal(row(nextYear, ctx.expense.id), undefined, 'a new fiscal year starts with income and expense at zero');
     const previous = nextYear.rows.find((r) => r.name === 'Previous years unallocated earnings');
     assert.ok(previous, 'what the years before made is one line of equity');
-    assert.ok(cents(previous.openingDebit) >= cents(mine.openingDebit), 'it holds at least the expenses of 2033');
-    assert.equal(previous.closingDebit, previous.openingDebit, 'and does not move during the year');
+    const earned = await prisma.journalEntryLine.aggregate({
+      where: { entry: { companyId: ctx.hq, date: { lt: new Date(`${Y + 1}-01-01`) } }, account: { type: { in: ['INCOME', 'EXPENSE'] } } },
+      _sum: { debit: true, credit: true },
+    });
+    assert.equal(cents(previous.openingDebit) - cents(previous.openingCredit), cents(earned._sum.debit) - cents(earned._sum.credit), 'it holds the income and expenses of every year up to 2033');
+    assert.deepEqual([previous.closingDebit, previous.closingCredit], [previous.openingDebit, previous.openingCredit], 'and does not move during the year');
   });
 
   await t.test('6. Automatic matching matches what is unambiguous and leaves the rest', async () => {

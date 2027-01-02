@@ -29,6 +29,8 @@ export interface ComputedOrderLine extends TotalledLine, Omit<TaxSnapshot, Withh
   sequence?: number;
   lineType: SalesOrderLineType;
   isOptional: boolean;
+  supplyRoute?: 'STOCK' | 'DROPSHIP' | null;
+  routeId?: string | null;
   productId: string | null;
   productNameSnapshot: string;
   productSkuSnapshot: string | null;

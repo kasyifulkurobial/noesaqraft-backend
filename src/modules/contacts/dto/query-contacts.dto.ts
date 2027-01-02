@@ -1,5 +1,6 @@
 import { IsOptional, IsString, IsEnum, IsIn, IsInt, IsUUID, Min, Max, MaxLength } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import type { PartnerWarningKind } from '@nusa-erp/core-manifest';
 import { ContactTypeEnum } from './create-contact.dto';
 
 /** Longest search text: a contact name is up to 200 characters, but nobody types a whole name to find it, and a long text is a costly substring match */
@@ -63,4 +64,9 @@ export class QueryContactsDto {
   @IsOptional()
   @IsIn(['asc', 'desc'])
   sortOrder?: 'asc' | 'desc' = 'desc';
+}
+
+export class QueryContactWarningsDto {
+  @IsIn(['sale', 'purchase', 'transfer'])
+  kind: PartnerWarningKind;
 }

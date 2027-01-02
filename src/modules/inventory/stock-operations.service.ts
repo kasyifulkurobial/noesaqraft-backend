@@ -16,15 +16,29 @@ import type {
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { documentDateOf } from '../../common/document-date';
+import { assertOwned } from '../../core/commercial/ownership';
 import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import { DomainEventsService } from '../../core/events/domain-events.service';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
+import { isBooked } from './shipment-view';
 import { StockOperationsRepository } from './stock-operations.repository';
 import { WarehousesService } from './warehouses.service';
 import { InventoryValuationService } from './inventory-valuation.service';
+import { jakartaDay } from '../../common/date-range';
+import { addDays } from './count-schedule';
+import { AutoBatchService } from './auto-batch.service';
+import { PackageLedgerService } from './package-ledger.service';
+import { KitLinesService, StockDemand } from './kit-lines.service';
+import { routeSteps, stepsKey, type RouteRule, type RouteStep } from './route-engine';
+import { StockRoutesService } from './stock-routes.service';
+import { StockSupplyService, supplyKey } from './stock-supply.service';
+import { StockAllocationLedgerService, addTo, type AllocationDocument, type AllocationOutcome, type Quantities } from './stock-allocation-ledger.service';
+import { ProductionSupplyService } from '../../core/events/production-supply.service';
+import { QualityGateService } from './quality-gate.service';
+import { splitLine } from './line-split';
 import { LotFefoService, lotAtKey } from './lot-fefo.service';
-import { PutawayRulesService } from './putaway-rules.service';
+import { PutawayRulesService, type PutawayGoods, type PutawayPending } from './putaway-rules.service';
 import {
   ZERO,
   formatQuantity,
@@ -38,7 +52,9 @@ import {
   CreateReturnOperationDto,
   CreateStockOperationDto,
   QueryOperationsDto,
+  StockOperationInfoDto,
   StockOperationLineDto,
+  UpdateOperationInfoDto,
   UpdateStockOperationDto,
   ValidateStockOperationDto,
 } from './dto/inventory.dto';
@@ -50,6 +66,11 @@ export interface InventoryActor {
 }
 
 export type OrderKind = 'sales' | 'purchase';
+
+type PushRules = ((line: { productId: string; salesOrderLineId?: string | null; purchaseOrderLineId?: string | null }, at: string) => RouteRule | null) | null;
+
+/** The delivery method chosen on the sales order */
+type OrderShipping = { carrierId: string | null; courierService: string | null; courierServiceName: string | null };
 
 type LineCreate = Omit<Prisma.StockOperationLineUncheckedCreateInput, 'operationId'>;
 
@@ -91,6 +112,8 @@ export interface ProductionStockRequest {
   holdSource?: { type: string; id: string };
   /** Work-order cost added to the finished goods on top of the components */
   laborCost: Prisma.Decimal;
+  /** Made for one sale: the goods wait for its delivery instead of being sent on by a push rule */
+  forSale?: boolean;
 }
 
 export interface ProductionStockResult {
@@ -108,11 +131,16 @@ export interface ProductionStockResult {
   producedLots: Array<{ productId: string; lotId: string; lotNumber: string; quantity: Prisma.Decimal }>;
 }
 
-const CONCURRENCY_MESSAGE = 'Concurrency conflict: the document was changed by another user. Reload and try again.';
+export const CONCURRENCY_MESSAGE = 'Concurrency conflict: the document was changed by another user. Reload and try again.';
 const TX_OPTIONS = { timeout: 20000, maxWait: 10000 };
 
 /** Operations that take stock out of an owned source location. */
-const OUTGOING_TYPES: StockOperationType[] = ['DELIVERY', 'INTERNAL_TRANSFER'];
+export const OUTGOING_TYPES: StockOperationType[] = ['DELIVERY', 'INTERNAL_TRANSFER'];
+
+/** The stock documents that follow an order. A dropship carries both orders and follows the purchase order. */
+function orderDocuments(kind: OrderKind, orderId: string): Prisma.StockOperationWhereInput {
+  return kind === 'sales' ? { salesOrderId: orderId, type: { not: 'DROPSHIP' } } : { purchaseOrderId: orderId };
+}
 
 /**
  * Odoo `reservation_method` of an operation type: AT_CONFIRM reserves the moment the operation is created, MANUAL only when the user
@@ -125,64 +153,15 @@ export function reservationDue(config: { reservationMethod: string; reservationD
   return scheduledDate.getTime() - (config?.reservationDaysBefore ?? 0) * 86_400_000 <= now.getTime();
 }
 
-interface RouteStep {
-  type: StockOperationType;
-  from: string;
-  to: string;
-  label: string;
+/** What a backorder, a split or the copy of a following step takes over from its document (not the tracking number: it names one shipment) */
+function carriedOver(op: Prisma.StockOperationGetPayload<object>) {
+  const { warehouseId, operationTypeId, sourceLocationId, destinationLocationId, partnerId, ownerId, salesOrderId, purchaseOrderId, scheduledDate, deadline, isUrgent, responsibleId, shippingPolicy, carrierId, courierService, courierServiceName, stepNumber, totalSteps, routeId, routeKey } = op;
+  return { warehouseId, operationTypeId, sourceLocationId, destinationLocationId, partnerId, ownerId, salesOrderId, purchaseOrderId, scheduledDate, deadline, isUrgent, responsibleId, shippingPolicy, carrierId, courierService, courierServiceName, stepNumber, totalSteps, routeId, routeKey };
 }
 
-/**
- * The documents a warehouse route creates for an order, or null for a one-step warehouse (or a route whose locations are
- * not set up: the order then falls back to a single document).
- */
-function routeSteps(
-  kind: OrderKind,
-  wh: {
-    stockLocationId: string | null;
-    inputLocationId: string | null;
-    qualityLocationId: string | null;
-    packingLocationId: string | null;
-    outputLocationId: string | null;
-    receptionSteps: string;
-    deliverySteps: string;
-  },
-  locations: { sourceLocationId: string; destinationLocationId: string },
-): RouteStep[] | null {
-  const stock = wh.stockLocationId;
-  if (!stock) return null;
-  if (kind === 'sales') {
-    const customer = locations.destinationLocationId;
-    if (wh.deliverySteps === 'pick_ship' && wh.outputLocationId) {
-      return [
-        { type: 'INTERNAL_TRANSFER', from: stock, to: wh.outputLocationId, label: 'Pick' },
-        { type: 'DELIVERY', from: wh.outputLocationId, to: customer, label: 'Pengiriman pelanggan' },
-      ];
-    }
-    if (wh.deliverySteps === 'pick_pack_ship' && wh.packingLocationId && wh.outputLocationId) {
-      return [
-        { type: 'INTERNAL_TRANSFER', from: stock, to: wh.packingLocationId, label: 'Pick' },
-        { type: 'INTERNAL_TRANSFER', from: wh.packingLocationId, to: wh.outputLocationId, label: 'Pack' },
-        { type: 'DELIVERY', from: wh.outputLocationId, to: customer, label: 'Pengiriman pelanggan' },
-      ];
-    }
-    return null;
-  }
-  const supplier = locations.sourceLocationId;
-  if (wh.receptionSteps === 'two_steps' && wh.inputLocationId) {
-    return [
-      { type: 'RECEIPT', from: supplier, to: wh.inputLocationId, label: 'Penerimaan' },
-      { type: 'INTERNAL_TRANSFER', from: wh.inputLocationId, to: stock, label: 'Simpan ke gudang' },
-    ];
-  }
-  if (wh.receptionSteps === 'three_steps' && wh.inputLocationId && wh.qualityLocationId) {
-    return [
-      { type: 'RECEIPT', from: supplier, to: wh.inputLocationId, label: 'Penerimaan' },
-      { type: 'INTERNAL_TRANSFER', from: wh.inputLocationId, to: wh.qualityLocationId, label: 'Kontrol kualitas' },
-      { type: 'INTERNAL_TRANSFER', from: wh.qualityLocationId, to: stock, label: 'Simpan ke gudang' },
-    ];
-  }
-  return null;
+/** Whether goods that fail a quality check can go somewhere else: not what goes back to the vendor, and not what never comes here */
+export function canReject(op: { type: StockOperationType; returnOfId: string | null }): boolean {
+  return op.type === 'RECEIPT' || op.type === 'INTERNAL_TRANSFER' || (op.type === 'DELIVERY' && !op.returnOfId);
 }
 
 const postingLineInclude = {
@@ -219,12 +198,33 @@ export class StockOperationsService {
     private readonly fefo: LotFefoService,
     private readonly events: DomainEventsService,
     private readonly putaway: PutawayRulesService,
+    private readonly autoBatch: AutoBatchService,
+    private readonly packages: PackageLedgerService,
+    private readonly kits: KitLinesService,
+    private readonly routes: StockRoutesService,
+    private readonly supplies: StockSupplyService,
+    private readonly quality: QualityGateService,
+    private readonly allocations: StockAllocationLedgerService,
+    private readonly production: ProductionSupplyService,
   ) { }
 
   async getOperation(actor: InventoryActor, id: string): Promise<StockOperationDetailDto> {
     const op = await this.repo.findDetail(this.prisma, actor.tenantId, actor.companyId, id);
     if (!op) throw new NotFoundException('Stock operation not found');
-    return op;
+    const open = op.status === 'DRAFT' || op.status === 'READY';
+    return { ...op, supplies: open ? [...(await this.supplies.waitingFor(actor, id)), ...(await this.allocations.suppliesOf(actor, id))] : [] };
+  }
+
+  /** Ships goods that are still to be bought or made from any stock there is (Odoo: the move becomes "take from stock") */
+  async takeFromStock(actor: InventoryActor, id: string, version: number): Promise<StockOperationDetailDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const op = await this.lockAndLoad(tx, actor, id, version);
+      if (op.status !== 'DRAFT' && op.status !== 'READY') throw new BadRequestException('This operation is finished');
+      const freed = (await this.supplies.takeFromStock(tx, id)) + (await this.allocations.forget(tx, actor.companyId, id, 'expected'));
+      if (freed === 0) throw new BadRequestException('Nothing here waits for goods that are on their way');
+    }, TX_OPTIONS);
+    await this.log(actor, 'inventory.operation.supply-released', id, {});
+    return this.markReady(actor, id, version);
   }
 
   async getOperationType(actor: InventoryActor, id: string): Promise<StockOperationType> {
@@ -237,18 +237,20 @@ export class StockOperationsService {
   }
 
   listOperations(actor: InventoryActor, q: QueryOperationsDto): Promise<PaginatedResult<StockOperationListItemDto>> {
-    return this.repo.findMany(actor.tenantId, actor.companyId, q);
+    return this.repo.findMany(actor.tenantId, actor.companyId, q, actor.userId);
   }
 
   // DRAFT LIFECYCLE (no stock effect)
 
-  async create(actor: InventoryActor, dto: CreateStockOperationDto): Promise<StockOperationDetailDto> {
+  /** `samePlace`: a transfer inside one location, whose lines each say where they go (started by scanning) */
+  async create(actor: InventoryActor, dto: CreateStockOperationDto, opts: { samePlace?: boolean; showExpected?: boolean } = {}): Promise<StockOperationDetailDto> {
     const { tenantId, companyId } = actor;
     if (dto.type === 'ADJUSTMENT' && !dto.adjustmentReason) {
       throw new BadRequestException('An adjustment reason is required');
     }
-    const locations = await this.warehouses.resolveOperationLocations(this.prisma, tenantId, companyId, dto.type, dto);
-    const partnerId = await this.resolvePartner(tenantId, companyId, dto.partnerId);
+    const locations = await this.warehouses.resolveOperationLocations(this.prisma, tenantId, companyId, dto.type, dto, opts.samePlace);
+    const [partnerId, ownerId] = await Promise.all([this.resolvePartner(tenantId, companyId, dto.partnerId), this.resolvePartner(tenantId, companyId, dto.ownerId)]);
+    const info = await this.infoData(actor, dto);
     const lines = await this.buildLines(tenantId, companyId, dto.type, dto.lines);
 
     const id = await this.prisma.$transaction(async (tx) => {
@@ -287,9 +289,11 @@ export class StockOperationsService {
           operationTypeId: opConfig?.id ?? null,
           ...locations,
           partnerId,
+          ownerId,
           adjustmentReason: dto.type === 'ADJUSTMENT' ? dto.adjustmentReason : null,
+          showExpected: opts.showExpected ?? true,
           scheduledDate: dto.scheduledDate ? documentDateOf(dto.scheduledDate, 'scheduled date') : new Date(),
-          notes: dto.notes?.trim() || null,
+          ...info,
           createdById: actor.userId,
           lines: { create: lines },
         },
@@ -326,21 +330,28 @@ export class StockOperationsService {
       });
     }
     const partnerId = dto.partnerId !== undefined ? await this.resolvePartner(tenantId, companyId, dto.partnerId) : undefined;
+    const ownerId = dto.ownerId !== undefined ? await this.resolvePartner(tenantId, companyId, dto.ownerId) : undefined;
+    if (ownerId && existing.type === 'DROPSHIP') throw new BadRequestException('Dropshipped goods belong to the vendor until the customer has them: they have no other owner');
+    const info = await this.infoData(actor, dto);
     const lines = dto.lines ? await this.buildLines(tenantId, companyId, existing.type, dto.lines) : undefined;
 
     await this.prisma.$transaction(async (tx) => {
       // A partial reservation of a waiting draft no longer matches what was edited: it is made again on request
       await tx.stockReservation.deleteMany({ where: { operationLine: { operationId: id } } });
-      await tx.stockOperationLine.updateMany({ where: { operationId: id, sourceLocationId: { not: null } }, data: { sourceLocationId: null } });
+      // A line that was scanned keeps the shelf it was taken from, unless the whole transfer starts somewhere else
+      const moved = locations !== undefined && locations.sourceLocationId !== existing.sourceLocationId;
+      await tx.stockOperationLine.updateMany({ where: { operationId: id, sourceLocationId: { not: null }, ...(moved ? {} : { doneQuantity: 0 }) }, data: { sourceLocationId: null } });
       const res = await tx.stockOperation.updateMany({
         where: { id, companyId, version: dto.version, status: 'DRAFT' },
         data: {
           reservationRequestedAt: null,
           ...(locations ?? {}),
           partnerId,
+          ownerId,
           scheduledDate: dto.scheduledDate ? documentDateOf(dto.scheduledDate, 'scheduled date') : undefined,
           adjustmentReason: existing.type === 'ADJUSTMENT' ? dto.adjustmentReason : undefined,
-          notes: dto.notes !== undefined ? dto.notes?.trim() || null : undefined,
+          ...info,
+          ...(info.carrierId !== undefined && info.carrierId !== existing.carrierId ? { courierService: null, courierServiceName: null } : {}),
           version: { increment: 1 },
         },
       });
@@ -353,6 +364,162 @@ export class StockOperationsService {
 
     await this.log(actor, 'inventory.operation.updated', id, { documentNumber: existing.documentNumber });
     return this.getOperation(actor, id);
+  }
+
+  /** Priority, responsible, deadline, carrier and notes can change until the document is cancelled: they move no stock (a tracking number often comes after the delivery) */
+  async updateInfo(actor: InventoryActor, id: string, dto: UpdateOperationInfoDto): Promise<StockOperationDetailDto> {
+    const existing = await this.prisma.stockOperation.findFirst({ where: { id, tenantId: actor.tenantId, companyId: actor.companyId }, select: { status: true, documentNumber: true, carrierId: true, trackingReference: true } });
+    if (!existing) throw new NotFoundException('Stock operation not found');
+    if (existing.status === 'CANCELLED') throw new BadRequestException('A cancelled operation cannot be edited');
+    const info = await this.infoData(actor, dto);
+    const moved = info.carrierId !== undefined && info.carrierId !== existing.carrierId;
+    if (moved || (info.trackingReference !== undefined && info.trackingReference !== existing.trackingReference)) {
+      await this.assertNoCourier(this.prisma, id);
+    }
+    const res = await this.prisma.stockOperation.updateMany({
+      where: { id, companyId: actor.companyId, version: dto.version, status: { not: 'CANCELLED' } },
+      data: { ...info, ...(moved ? { courierService: null, courierServiceName: null } : {}), version: { increment: 1 } },
+    });
+    if (res.count === 0) throw new ConflictException(CONCURRENCY_MESSAGE);
+    await this.log(actor, 'inventory.operation.updated', id, { ...dto, documentNumber: existing.documentNumber });
+    return this.getOperation(actor, id);
+  }
+
+  /** What the courier was told would not be true any more, and it would come for nothing */
+  private async assertNoCourier(db: Prisma.TransactionClient | PrismaService, operationId: string): Promise<void> {
+    const shipment = await db.stockShipment.findFirst({ where: { operationId }, orderBy: { createdAt: 'desc' }, select: { status: true } });
+    if (isBooked(shipment)) throw new BadRequestException('A courier is booked for this. Cancel the booking first');
+  }
+
+  private async infoData(actor: InventoryActor, dto: StockOperationInfoDto) {
+    await assertOwned(this.prisma, actor, { user: [dto.responsibleId] });
+    if (dto.carrierId) {
+      const carrier = await this.prisma.deliveryCarrier.findFirst({ where: { id: dto.carrierId, tenantId: actor.tenantId, OR: [{ companyId: actor.companyId }, { companyId: null }] }, select: { id: true } });
+      if (!carrier) throw new BadRequestException('Delivery method not found in this company');
+    }
+    const text = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() || null);
+    return {
+      isUrgent: dto.isUrgent,
+      deadline: dto.deadline === undefined ? undefined : dto.deadline ? documentDateOf(dto.deadline, 'deadline') : null,
+      responsibleId: dto.responsibleId === undefined ? undefined : dto.responsibleId || null,
+      shippingPolicy: dto.shippingPolicy,
+      carrierId: dto.carrierId === undefined ? undefined : dto.carrierId || null,
+      trackingReference: text(dto.trackingReference),
+      shippingWeight: dto.shippingWeight,
+      origin: text(dto.origin),
+      notes: text(dto.notes),
+    };
+  }
+
+  /**
+   * Picks lines out of their open transfers for a wave (Odoo _add_to_wave): a transfer whose lines are all taken goes as a whole,
+   * otherwise the chosen lines move, with what they reserved, to a new transfer that is the same in everything else.
+   */
+  async takeLines(tx: Prisma.TransactionClient, actor: InventoryActor, lineIds: string[]): Promise<string[]> {
+    const wanted = new Set(lineIds);
+    const owners = await tx.stockOperationLine.findMany({ where: { id: { in: [...wanted] }, tenantId: actor.tenantId, companyId: actor.companyId }, select: { operationId: true } });
+    if (owners.length !== wanted.size) throw new BadRequestException('A selected line was not found. Reload and try again.');
+    const taken: string[] = [];
+    for (const id of Array.from(new Set(owners.map((o) => o.operationId))).sort()) {
+      await this.ledger.lockOperation(tx, actor.tenantId, actor.companyId, id);
+      const op = await tx.stockOperation.findUniqueOrThrow({ where: { id }, include: { lines: { include: { reservation: true, uom: true, product: { select: { baseUom: true } } } }, chainedSuccessors: { select: { id: true } } } });
+      if (op.status !== 'DRAFT' && op.status !== 'READY') throw new BadRequestException(`${op.documentNumber} is already ${op.status.toLowerCase()}`);
+      if (op.batchId) throw new BadRequestException(`${op.documentNumber} is already in a batch or wave`);
+      const moving = op.lines.filter((l) => wanted.has(l.id));
+      if (moving.length === op.lines.length) {
+        taken.push(id);
+        continue;
+      }
+      // shortcut: the next steps of a multi-step route follow the whole document, split them too when waves are needed on a pick step
+      if (op.chainedSuccessors.length) throw new BadRequestException(`${op.documentNumber} is followed by another step: add all of its lines`);
+      const config = await this.repo.typeConfigOf(tx, op);
+      const copy = await tx.stockOperation.create({
+        data: {
+          tenantId: op.tenantId,
+          companyId: op.companyId,
+          documentNumber: await this.repo.generateDocumentNumber(tx, op.tenantId, op.companyId, op.type, op.operationTypeId ? config?.sequencePrefix : null),
+          type: op.type,
+          ...carriedOver(op),
+          backorderOfId: op.id,
+          returnOfId: op.returnOfId,
+          chainedPredecessorId: op.chainedPredecessorId,
+          origin: op.origin,
+          notes: op.notes,
+          createdById: actor.userId,
+        },
+      });
+      await tx.stockOperationLine.updateMany({ where: { id: { in: moving.map((l) => l.id) } }, data: { operationId: copy.id } });
+      // Each half is ready or waiting on its own now
+      const outgoing = OUTGOING_TYPES.includes(op.type);
+      const reserved = (lines: typeof op.lines) =>
+        lines.every((l) => (l.reservation?.status === 'ACTIVE' ? l.reservation.baseQuantity : ZERO).gte(toBaseQuantity(l.plannedQuantity, l.uom.conversionFactor, l.product.baseUom.conversionFactor)));
+      for (const [half, lines] of [[op.id, op.lines.filter((l) => !wanted.has(l.id))], [copy.id, moving]] as const) {
+        const ready = outgoing ? reserved(lines) : op.status === 'READY';
+        await tx.stockOperation.update({
+          where: { id: half },
+          data: { status: ready ? 'READY' : 'DRAFT', reservationRequestedAt: ready ? null : op.reservationRequestedAt, version: { increment: 1 } },
+        });
+      }
+      await this.allocations.split(tx, op.companyId, op.id, copy.id);
+      taken.push(copy.id);
+    }
+    return taken;
+  }
+
+  /**
+   * Restocks a location from another warehouse (Odoo resupply route): one transfer takes the goods out to the inter-warehouse
+   * transit location, the next one, which waits for it, brings them in.
+   */
+  async createResupply(
+    actor: InventoryActor,
+    req: { fromWarehouseId: string; toLocationId: string; origin: string; scheduledDate?: Date; lines: Array<{ productId: string; uomId: string; quantity: Prisma.Decimal }> },
+  ): Promise<LinkedOperationRef> {
+    const { tenantId, companyId } = actor;
+    const from = await this.prisma.warehouse.findFirst({ where: { id: req.fromWarehouseId, tenantId, companyId, isActive: true }, select: { id: true, code: true, stockLocationId: true } });
+    if (!from?.stockLocationId) throw new BadRequestException('The warehouse to restock from was not found or is archived');
+    const to = await this.prisma.stockLocation.findFirstOrThrow({ where: { id: req.toLocationId, tenantId, companyId }, select: { id: true, code: true, warehouseId: true } });
+    const transit = await this.warehouses.interWarehouseTransit(this.prisma, tenantId, companyId);
+    const first = await this.prisma.$transaction(async (tx) => {
+      const steps = [
+        { warehouseId: from.id, sourceLocationId: from.stockLocationId!, destinationLocationId: transit },
+        { warehouseId: to.warehouseId, sourceLocationId: transit, destinationLocationId: to.id },
+      ];
+      let previous: string | null = null;
+      let head: LinkedOperationRef | null = null;
+      for (const [i, step] of steps.entries()) {
+        const config = await this.repo.typeConfigOf(tx, { companyId, type: 'INTERNAL_TRANSFER', warehouseId: step.warehouseId, operationTypeId: null });
+        const created: LinkedOperationRef = await tx.stockOperation.create({
+          data: {
+            tenantId,
+            companyId,
+            documentNumber: await this.repo.generateDocumentNumber(tx, tenantId, companyId, 'INTERNAL_TRANSFER', config?.sequencePrefix),
+            type: 'INTERNAL_TRANSFER',
+            operationTypeId: config?.id ?? null,
+            ...step,
+            stepNumber: i + 1,
+            totalSteps: steps.length,
+            chainedPredecessorId: previous,
+            origin: req.origin,
+            scheduledDate: req.scheduledDate,
+            notes: `Resupply of ${to.code} from ${from.code}`,
+            createdById: actor.userId,
+            lines: { create: req.lines.map((l, k) => ({ tenantId, companyId, sequence: k + 1, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity })) },
+          },
+          select: { id: true, documentNumber: true, status: true, type: true },
+        });
+        previous = created.id;
+        head ??= created;
+      }
+      if (await this.reservesAutomatically(tx, head!.id)) {
+        const complete = await this.reserveFor(tx, tenantId, companyId, head!.id);
+        await tx.stockOperation.update({ where: { id: head!.id }, data: complete ? { status: 'READY', version: { increment: 1 } } : { reservationRequestedAt: new Date(), version: { increment: 1 } } });
+        if (complete) head!.status = 'READY';
+      }
+      return head!;
+    }, TX_OPTIONS);
+    await this.log(actor, 'inventory.operation.generated', first.id, { documentNumber: first.documentNumber, source: 'Resupply', from: from.code, to: to.code });
+    await this.autoBatch.run(tenantId, companyId);
+    return first;
   }
 
   /**
@@ -379,7 +546,91 @@ export class StockOperationsService {
     }, TX_OPTIONS);
 
     await this.log(actor, outcome.complete ? 'inventory.operation.ready' : 'inventory.operation.waiting', id, { documentNumber: outcome.documentNumber });
+    await this.autoBatch.run(actor.tenantId, companyId);
     return this.getOperation(actor, id);
+  }
+
+  /**
+   * Goods that failed a quality check go to `locationId` (Odoo quality.check _move_to_failure_location). On a receipt or a transfer they
+   * travel there instead of to the destination. Goods that leave for a customer are taken off the shelf at once by a transfer of their
+   * own, so the delivery can take good ones: from the same place, or through the whole route again when they came from an earlier step
+   * (`reorder`: what the caller has to ask `ensureOperationForOrder` for once this transaction is through).
+   * `quantity` null = the whole line. `rest`: the lines that were cut off with the goods that did pass, by the line they came from.
+   */
+  async rejectGoods(
+    tx: Prisma.TransactionClient,
+    actor: InventoryActor,
+    id: string,
+    rejected: Array<{ lineId: string; quantity: Prisma.Decimal | null }>,
+    locationId: string,
+    reference: string,
+  ): Promise<{ transfer: LinkedOperationRef | null; rest: Map<string, string>; reorder: { salesOrderId: string; quantities: Map<string, Prisma.Decimal> } | null }> {
+    const { tenantId, companyId } = actor;
+    await this.ledger.lockOperation(tx, tenantId, companyId, id);
+    const op = await tx.stockOperation.findUniqueOrThrow({ where: { id }, include: { lines: { include: { ...postingLineInclude, reservation: true }, orderBy: { sequence: 'asc' } } } });
+    if (op.status !== 'DRAFT' && op.status !== 'READY') throw new BadRequestException(`${op.documentNumber} is already ${op.status.toLowerCase()}`);
+    if (!canReject(op)) throw new BadRequestException('These goods leave anyway: they cannot be sent to a failure location');
+    if (locationId === op.sourceLocationId) throw new BadRequestException('The goods are at this location already: choose another failure location');
+    const rest = new Map<string, string>();
+    let sequence = Math.max(0, ...op.lines.map((l) => l.sequence)) + 1;
+    const lines = rejected.map(({ lineId, quantity }) => {
+      const line = op.lines.find((l) => l.id === lineId);
+      if (!line) throw new ConflictException(CONCURRENCY_MESSAGE);
+      return { line, quantity: Prisma.Decimal.min(quantity ?? line.plannedQuantity, line.plannedQuantity) };
+    });
+    const cut = async (line: (typeof op.lines)[number], quantity: Prisma.Decimal, data: Prisma.StockOperationLineUncheckedUpdateInput, reservation = line.reservation) => {
+      const { lot: _lot, ...own } = line;
+      const other = await splitLine(tx, { ...own, reservation }, quantity, data, sequence++);
+      if (other) rest.set(line.id, other);
+    };
+
+    const leaves = op.type === 'DELIVERY' || (op.type === 'INTERNAL_TRANSFER' && op.salesOrderId !== null);
+    if (!leaves) {
+      for (const { line, quantity } of lines) await cut(line, quantity, { destinationLocationId: locationId });
+      await tx.stockOperation.update({ where: { id }, data: { version: { increment: 1 } } });
+      return { transfer: null, rest, reorder: null };
+    }
+
+    // shortcut: goods of another owner have no transfer of their own here, give postTransfer an owner when consignment goods are checked on delivery
+    if (op.ownerId) throw new BadRequestException('These goods belong to another owner: keep them in the delivery, or take them out with a transfer of that owner');
+    const taken = new Map<string, Array<{ productId: string; uomId: string; quantity: Prisma.Decimal; lotId: string | null }>>();
+    const again = new Map<string, Prisma.Decimal>();
+    // A later step has nothing else at its source: the goods have to be picked again
+    const viaRoute = op.chainedPredecessorId !== null && op.salesOrderId !== null;
+    for (const { line, quantity } of lines) {
+      const held = line.reservation?.status === 'ACTIVE' ? line.reservation : null;
+      if (!held) continue;
+      const factors = [line.uom.conversionFactor, line.product.baseUom.conversionFactor] as const;
+      const failed = Prisma.Decimal.min(quantity, fromBaseQuantity(held.baseQuantity, ...factors));
+      taken.set(held.locationId, [...(taken.get(held.locationId) ?? []), { productId: line.productId, uomId: line.uomId, quantity: failed, lotId: line.lotId }]);
+      if (viaRoute && line.salesOrderLineId) {
+        const base = toBaseQuantity(failed, ...factors);
+        for (const key of [line.salesOrderLineId, `${line.salesOrderLineId}|${line.productId}`]) again.set(key, (again.get(key) ?? ZERO).add(base));
+        if (failed.gte(line.plannedQuantity)) await tx.stockOperationLine.delete({ where: { id: line.id } });
+        else {
+          await tx.stockOperationLine.update({ where: { id: line.id }, data: { plannedQuantity: line.plannedQuantity.sub(failed), doneQuantity: Prisma.Decimal.min(line.doneQuantity, line.plannedQuantity.sub(failed)) } });
+          rest.set(line.id, line.id);
+        }
+        continue;
+      }
+      // The line asks for other goods now: any lot, from anywhere, not picked yet
+      await cut(line, failed, { lotId: null, lotNumberSnapshot: null, sourceLocationId: null, packageId: null }, null);
+      await tx.stockOperationLine.update({ where: { id: line.id }, data: { doneQuantity: ZERO } });
+    }
+    if (taken.size === 0) throw new BadRequestException(`Nothing is reserved on ${op.documentNumber} that could be taken to the failure location. Check its availability first.`);
+    await tx.stockReservation.deleteMany({ where: { operationLine: { operationId: id } } });
+    let transfer: LinkedOperationRef | null = null;
+    for (const [from, goods] of taken) {
+      const moved = await this.postTransfer(tx, actor, { fromLocationId: from, toLocationId: locationId, notes: `Gagal pemeriksaan kualitas ${reference} dari ${op.documentNumber}`, lines: goods });
+      transfer ??= { id: moved.operationId, documentNumber: moved.documentNumber, status: 'DONE', type: 'INTERNAL_TRANSFER' };
+    }
+    if ((await tx.stockOperationLine.count({ where: { operationId: id } })) === 0) {
+      await this.cancelLocked(tx, id, companyId, op.version, `Every item failed the quality check ${reference}`);
+    } else {
+      const { complete } = await this.reserveLines(tx, actor, id);
+      await tx.stockOperation.update({ where: { id }, data: { status: complete ? 'READY' : 'DRAFT', reservationRequestedAt: complete ? null : new Date(), version: { increment: 1 } } });
+    }
+    return { transfer, rest, reorder: again.size > 0 ? { salesOrderId: op.salesOrderId!, quantities: again } : null };
   }
 
   /** READY (or a draft waiting for stock) → plain DRAFT, releasing what was reserved so other operations can take it. */
@@ -390,6 +641,7 @@ export class StockOperationsService {
       const reserved = await tx.stockReservation.count({ where: { operationLine: { operationId: id }, status: 'ACTIVE' } });
       if (op.status === 'DRAFT' && reserved === 0 && !op.reservationRequestedAt) throw new BadRequestException('Nothing is reserved on this operation');
       await this.releaseReservations(tx, id, 'RELEASED');
+      await this.allocations.forget(tx, actor.companyId, id, 'arrived');
       await this.bumpStatus(tx, id, actor.companyId, version, ['READY', 'DRAFT'], { status: 'DRAFT', reservationRequestedAt: null });
       return { documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: Array.from(new Set(op.lines.map((l) => l.productId))) };
     }, TX_OPTIONS);
@@ -404,8 +656,9 @@ export class StockOperationsService {
    * reservations and holds). Tracked products reserve per lot: a line without a lot takes lots by earliest expiry and is split
    * into one line per lot (what no lot can cover stays on a lot-less line without reservation); a line with a lot reserves
    * that lot. Earlier reservations of the operation are replaced. `complete` is true when every line is fully reserved.
+   * `change`: no more than what it held before plus that.
    */
-  private async reserveLines(tx: Prisma.TransactionClient, actor: InventoryActor, operationId: string): Promise<{ complete: boolean; partsOf: Map<string, string[]> }> {
+  private async reserveLines(tx: Prisma.TransactionClient, actor: InventoryActor, operationId: string, change?: Quantities): Promise<{ complete: boolean; partsOf: Map<string, string[]> }> {
     const { tenantId, companyId } = actor;
     const op = await tx.stockOperation.findUniqueOrThrow({
       where: { id: operationId },
@@ -415,54 +668,78 @@ export class StockOperationsService {
 
     const productIds = Array.from(new Set(op.lines.map((l) => l.productId)));
     await this.ledger.lockProducts(tx, companyId, productIds);
+    const limits = change && (await this.allocations.limitsOf(tx, companyId, operationId, change));
     await tx.stockReservation.deleteMany({ where: { operationLine: { operationId } } });
 
     const [onHand, reservedByOthers] = await Promise.all([
-      this.ledger.onHandAtLocation(tx, companyId, op.sourceLocationId, productIds),
-      this.ledger.reservedAtLocation(tx, companyId, op.sourceLocationId, productIds, operationId),
+      this.ledger.onHandAtLocation(tx, companyId, op.sourceLocationId, productIds, { ownerId: op.ownerId }),
+      this.ledger.reservedAtLocation(tx, companyId, op.sourceLocationId, productIds, operationId, undefined, { ownerId: op.ownerId }),
     ]);
-    const remaining = new Map<string, Prisma.Decimal>(
-      productIds.map((p) => [p, Prisma.Decimal.max(ZERO, (onHand.get(p) ?? ZERO).sub(reservedByOthers.get(p) ?? ZERO))]),
-    );
+    const needs = op.lines.reduce((sum, l) => addTo(sum, l.productId, toBaseQuantity(l.plannedQuantity, l.uom.conversionFactor, l.product.baseUom.conversionFactor)), new Map() as Quantities);
+    const remaining = await this.allocations.cap(tx, companyId, operationId, new Map(productIds.map((p) => [p, (onHand.get(p) ?? ZERO).sub(reservedByOthers.get(p) ?? ZERO)])), needs, limits);
+    // A line that waits for its own goods (make to order) takes no more than what arrived for it
+    const arrived = op.returnOfId ? new Map<string, Prisma.Decimal>() : await this.supplies.arrivedFor(tx, companyId, op);
     const taken = new Map<string, Prisma.Decimal>(); // base quantity of each lot (at each location) used by earlier lines of this operation
     const takenAt = new Map<string, Prisma.Decimal>(); // base quantity of each untracked product at each location used by earlier lines
 
     // Where the stock is: the source location and the locations under it. One piece per location the stock sits in; a flat
     // location has one piece and the line stays as it is.
-    type Part = { lotId: string | null; lotNumber: string | null; locationId: string | null; need: Prisma.Decimal; reserve: Prisma.Decimal };
+    type Part = { lotId: string | null; lotNumber: string | null; locationId: string | null; packageId?: string | null; need: Prisma.Decimal; reserve: Prisma.Decimal };
     const plans: Array<{ line: (typeof op.lines)[number]; parts: Part[] }> = [];
     let complete = true;
 
-    for (const line of op.lines) {
-      const need = toBaseQuantity(line.plannedQuantity, line.uom.conversionFactor, line.product.baseUom.conversionFactor);
-      const room = remaining.get(line.productId) ?? ZERO;
-      let parts: Part[];
+    // A lot that is only known by the number somebody typed is the lot to take, not the one that expires first
+    const typed = op.lines.filter((l) => l.product.trackingMethod !== 'NONE' && !l.lotId && l.lotNumberSnapshot);
+    const typedLots = typed.length ? await tx.lotSerial.findMany({ where: { tenantId, companyId, OR: typed.map((l) => ({ productId: l.productId, lotNumber: l.lotNumberSnapshot! })) }, select: { id: true, productId: true, lotNumber: true } }) : [];
 
-      if (line.product.trackingMethod === 'NONE' || line.lotId) {
+    // What is already picked (scanned) comes first and from the place it was picked at: the rest of the lines takes what is left
+    const pickedFirst = [...op.lines].sort((a, b) => Number(b.doneQuantity.gt(0)) - Number(a.doneQuantity.gt(0)));
+    for (const line of pickedFirst) {
+      const from = (line.doneQuantity.gt(0) && line.sourceLocationId) || op.sourceLocationId;
+      const need = toBaseQuantity(line.plannedQuantity, line.uom.conversionFactor, line.product.baseUom.conversionFactor);
+      const free = remaining.get(line.productId) ?? ZERO;
+      const own = arrived.get(supplyKey(line));
+      const room = own ? Prisma.Decimal.min(free, own) : free;
+      const use = (base: Prisma.Decimal) => {
+        remaining.set(line.productId, free.sub(base));
+        if (own) arrived.set(supplyKey(line), own.sub(base));
+      };
+      let parts: Part[];
+      const lotId = line.lotId ?? typedLots.find((x) => x.productId === line.productId && x.lotNumber === line.lotNumberSnapshot)?.id ?? null;
+
+      if (line.product.trackingMethod === 'NONE' || lotId) {
         // The product (or the lot the line names) in the locations that hold it, the source location first
         const take = Prisma.Decimal.min(need, room);
-        const pieces = await this.piecesFromLocations(tx, companyId, op.sourceLocationId, line.productId, line.lotId ?? null, take, operationId, line.lotId ? taken : takenAt);
+        const pieces = await this.ledger.freePieces(tx, companyId, from, line.productId, lotId, take, operationId, lotId ? taken : takenAt, { ownerId: op.ownerId, packageId: line.packageId });
         const got = pieces.reduce((sum, x) => sum.add(x.base), ZERO);
-        remaining.set(line.productId, room.sub(got));
-        const lot = line.lotId ? { lotId: line.lotId, lotNumber: line.lotNumberSnapshot ?? line.lot?.lotNumber ?? null } : { lotId: null, lotNumber: null };
+        use(got);
+        const lot = lotId ? { lotId, lotNumber: line.lotNumberSnapshot ?? line.lot?.lotNumber ?? null } : { lotId: null, lotNumber: null };
         if (pieces.length <= 1) {
-          parts = [{ ...lot, locationId: pieces[0]?.locationId ?? null, need, reserve: got }];
+          parts = [{ ...lot, locationId: pieces[0]?.locationId ?? null, packageId: pieces[0]?.packageId, need, reserve: got }];
+          // Half of it packed, half of it missing: what is missing may come from anywhere, so it stays a line of its own
+          if (pieces[0]?.packageId && !line.packageId && need.gt(got)) parts = [{ ...parts[0]!, need: got }, { ...lot, locationId: null, need: need.sub(got), reserve: ZERO }];
         } else {
-          parts = pieces.map((x) => ({ ...lot, locationId: x.locationId, need: x.base, reserve: x.base }));
+          parts = pieces.map((x) => ({ ...lot, locationId: x.locationId, packageId: x.packageId, need: x.base, reserve: x.base }));
           if (need.gt(got)) parts.push({ ...lot, locationId: null, need: need.sub(got), reserve: ZERO });
         }
+      } else if (line.lotNumberSnapshot) {
+        // No such lot yet: nothing to hold, and validating says which one is missing
+        parts = [{ lotId: null, lotNumber: line.lotNumberSnapshot, locationId: null, need, reserve: ZERO }];
       } else {
         const want = Prisma.Decimal.min(need, room);
         const { picks } = want.gt(0)
-          ? await this.fefo.autoPick(tx, actor, line.productId, op.sourceLocationId, want, line.product.trackingMethod === 'SERIAL', { excludeOperationId: operationId, taken })
+          ? await this.fefo.autoPick(tx, actor, line.productId, op.sourceLocationId, want, line.product.trackingMethod === 'SERIAL', { excludeOperationId: operationId, taken, ownerId: op.ownerId })
           : { picks: [] as Array<{ lotId: string; lotNumber: string; locationId: string; base: Prisma.Decimal }> };
         let got = ZERO;
-        parts = picks.map((x) => {
-          got = got.add(x.base);
-          taken.set(lotAtKey(x.lotId, x.locationId), (taken.get(lotAtKey(x.lotId, x.locationId)) ?? ZERO).add(x.base));
-          return { lotId: x.lotId, lotNumber: x.lotNumber, locationId: x.locationId, need: x.base, reserve: x.base };
-        });
-        remaining.set(line.productId, room.sub(got));
+        parts = [];
+        for (const x of picks) {
+          for (const piece of await this.ledger.splitPackages(tx, companyId, x.locationId, line.productId, x.lotId, x.base, operationId, taken, { ownerId: op.ownerId })) {
+            got = got.add(piece.base);
+            taken.set(lotAtKey(x.lotId, x.locationId), (taken.get(lotAtKey(x.lotId, x.locationId)) ?? ZERO).add(piece.base));
+            parts.push({ lotId: x.lotId, lotNumber: x.lotNumber, locationId: x.locationId, packageId: piece.packageId, need: piece.base, reserve: piece.base });
+          }
+        }
+        use(got);
         const rest = need.sub(got);
         if (rest.gt(0) || parts.length === 0) parts.push({ lotId: null, lotNumber: null, locationId: null, need: rest, reserve: ZERO });
       }
@@ -471,6 +748,7 @@ export class StockOperationsService {
       plans.push({ line, parts });
     }
 
+    plans.sort((a, b) => op.lines.indexOf(a.line) - op.lines.indexOf(b.line));
     // Write the lines (split per lot and per location where needed) and their reservations
     const pinnedOf = (locationId: string | null) => (locationId && locationId !== op.sourceLocationId ? locationId : null);
     const split = plans.some((x) => x.parts.length > 1 || (x.parts[0]!.lotId && x.parts[0]!.lotId !== x.line.lotId));
@@ -517,6 +795,9 @@ export class StockOperationsService {
               returnOfLineId: line.returnOfLineId,
               ...(op.returnOfId ? { doneQuantity: planned } : {}),
               sourceLocationId: pinned,
+              destinationLocationId: line.destinationLocationId,
+              packageId: line.packageId,
+              resultPackageId: line.resultPackageId,
               ...lotData,
             },
             select: { id: true },
@@ -526,7 +807,7 @@ export class StockOperationsService {
         ids.push(lineId);
         if (part.reserve.gt(0)) {
           await tx.stockReservation.create({
-            data: { tenantId, companyId, operationLineId: lineId, productId: line.productId, locationId: part.locationId ?? op.sourceLocationId, lotId: part.lotId, baseQuantity: part.reserve },
+            data: { tenantId, companyId, operationLineId: lineId, productId: line.productId, locationId: part.locationId ?? op.sourceLocationId, lotId: part.lotId, ownerId: op.ownerId, packageId: part.packageId ?? null, baseQuantity: part.reserve },
           });
         }
       }
@@ -536,7 +817,30 @@ export class StockOperationsService {
   }
 
   /**
-   * Operations that wait for stock reserve again, oldest request first, after stock arrived or was freed at one of the
+   * Goods that were set aside came in, or will not come any more. Each document first reserves just what came for it, so the
+   * goods of one are never taken by another; the ones that lost something then try the free stock.
+   */
+  async reserveAllocated(actor: InventoryActor, outcomes: AllocationOutcome[]): Promise<void> {
+    const arrived = outcomes.filter((o) => o.arrived.size > 0).map((o) => ({ ...o, change: o.arrived as Quantities | undefined }));
+    for (const { change, ...document } of [...arrived, ...outcomes.filter((o) => o.lost).map((o) => ({ ...o, change: undefined }))]) {
+      await this.prisma
+        .$transaction((tx) => this.reserveDocument(tx, actor, document, change), TX_OPTIONS)
+        .catch((err) => this.logger.warn(`Could not reserve ${document.kind} ${document.id} for its goods: ${err instanceof Error ? err.message : String(err)}`));
+    }
+  }
+
+  /** Reserves again for a document that is still open (see reserveLines for `change`) */
+  async reserveDocument(tx: Prisma.TransactionClient, actor: InventoryActor, document: AllocationDocument, change?: Quantities): Promise<void> {
+    if (document.kind === 'PRODUCTION') return this.production.hold(tx, actor, document.id, change);
+    await this.ledger.lockOperation(tx, actor.tenantId, actor.companyId, document.id);
+    const op = await tx.stockOperation.findFirst({ where: { id: document.id, companyId: actor.companyId, status: { in: ['DRAFT', 'READY'] } }, select: { id: true, reservationRequestedAt: true } });
+    if (!op) return;
+    const { complete } = await this.reserveLines(tx, actor, op.id, change);
+    await tx.stockOperation.update({ where: { id: op.id }, data: { status: complete ? 'READY' : 'DRAFT', reservationRequestedAt: complete ? null : op.reservationRequestedAt ?? new Date(), version: { increment: 1 } } });
+  }
+
+  /**
+   * Operations that wait for stock reserve again, urgent ones first, then the oldest request, after stock arrived or was freed at one of the
    * locations. Runs after the triggering transaction (other modules call it once their own stock posting has committed);
    * a failure here never fails the caller.
    */
@@ -545,20 +849,24 @@ export class StockOperationsService {
     try {
       // An operation that takes from a location also waits for stock that arrives in a sub-location of it
       locationIds = await this.ledger.withAncestors(this.prisma, actor.companyId, locationIds);
-      const waiting = await this.prisma.stockOperation.findMany({
-        where: {
-          tenantId: actor.tenantId,
-          companyId: actor.companyId,
-          status: 'DRAFT',
-          type: { in: OUTGOING_TYPES },
-          reservationRequestedAt: { not: null },
-          sourceLocationId: { in: locationIds },
-          lines: { some: { productId: { in: productIds } } },
-        },
-        orderBy: [{ reservationRequestedAt: 'asc' }, { createdAt: 'asc' }],
-        select: { id: true, sourceLocationId: true, lines: { select: { productId: true } } },
-        take: 50,
-      });
+      const waitingWith = (line: Prisma.StockOperationLineWhereInput) =>
+        this.prisma.stockOperation.findMany({
+          where: {
+            tenantId: actor.tenantId,
+            companyId: actor.companyId,
+            status: 'DRAFT',
+            type: { in: OUTGOING_TYPES },
+            reservationRequestedAt: { not: null },
+            sourceLocationId: { in: locationIds },
+            lines: { some: { productId: { in: productIds }, ...line } },
+          },
+          orderBy: [{ isUrgent: 'desc' }, { reservationRequestedAt: 'asc' }, { createdAt: 'asc' }],
+          select: { id: true, sourceLocationId: true, ownerId: true, lines: { select: { productId: true } } },
+          take: 50,
+        });
+      // Goods that were bought or made for a sale go to that sale before anyone else can reserve them
+      const ordered = await waitingWith({ salesOrderLine: { stockSupplies: { some: { waits: true, productId: { in: productIds } } } } });
+      const waiting = [...ordered, ...(await waitingWith({})).filter((w) => !ordered.some((o) => o.id === w.id))];
       const productsAt = new Map<string, Set<string>>();
       for (const w of waiting) {
         const set = productsAt.get(w.sourceLocationId) ?? new Set<string>();
@@ -579,7 +887,7 @@ export class StockOperationsService {
       for (const [locationId, products] of productsAt) await refreshFree(locationId, Array.from(products));
       for (const w of waiting) {
         const wanted = Array.from(new Set(w.lines.map((l) => l.productId)));
-        if (wanted.every((p) => (freeAt.get(w.sourceLocationId)?.get(p) ?? ZERO).lte(0))) continue;
+        if (!w.ownerId && wanted.every((p) => (freeAt.get(w.sourceLocationId)?.get(p) ?? ZERO).lte(0))) continue;
         await this.prisma.$transaction(async (tx) => {
           await this.ledger.lockOperation(tx, actor.tenantId, actor.companyId, w.id);
           const op = await tx.stockOperation.findFirst({ where: { id: w.id, companyId: actor.companyId, status: 'DRAFT', reservationRequestedAt: { not: null } }, select: { id: true } });
@@ -604,8 +912,11 @@ export class StockOperationsService {
 
   async validate(actor: InventoryActor, id: string, dto: ValidateStockOperationDto): Promise<ValidateStockOperationResult> {
     const { tenantId, companyId } = actor;
+    // Outside the transaction: a validation that is refused rolls back, and the checks it waits for have to stay
+    await this.quality.sync(actor, [id]);
 
     let outcome: {
+      allocated: AllocationOutcome[];
       documentNumber: string;
       type: StockOperationType;
       movements: number;
@@ -628,17 +939,30 @@ export class StockOperationsService {
         let splitOf: Map<string, string[]> | null = null;
         const outgoing = OUTGOING_TYPES.includes(op.type);
         const nothingTyped = (dto.lines ?? []).length === 0;
+        // Once something is picked, what is not picked stays behind (Odoo `picked`)
+        const takeAll = nothingTyped && !op.lines.some((l) => l.doneQuantity.gt(0));
         const reserveCount = outgoing ? await tx.stockReservation.count({ where: { operationLine: { operationId: op.id }, status: 'ACTIVE' } }) : 0;
         // Odoo: validating a document that holds nothing yet reserves what it can first, and a document with sub-locations is split
-        if (outgoing && ((nothingTyped && reserveCount === 0) || (op.lines.some((l) => !l.sourceLocationId) && (await this.ledger.subtreeIds(tx, companyId, op.sourceLocationId)).length > 1))) {
+        const packed = outgoing && reserveCount < op.lines.length && (await this.ledger.packaged(tx, companyId, { locationIds: await this.ledger.subtreeIds(tx, companyId, op.sourceLocationId), productIds: op.lines.map((l) => l.productId) })).length > 0;
+        if (outgoing && ((nothingTyped && reserveCount === 0) || packed || (op.lines.some((l) => !l.sourceLocationId) && (await this.ledger.subtreeIds(tx, companyId, op.sourceLocationId)).length > 1))) {
+          // The lots that were typed on the lines are the ones to take
+          for (const l of dto.lines ?? []) {
+            const line = op.lines.find((x) => x.id === l.lineId);
+            const number = l.lotNumber?.trim();
+            if (!line || (l.lotId ? l.lotId === line.lotId : !number || number === line.lotNumberSnapshot)) continue;
+            if (l.lotId && !(await tx.lotSerial.count({ where: { id: l.lotId, companyId, productId: line.productId } }))) throw new BadRequestException(`Lot/Serial "${number || l.lotId}" not found in inventory for "${line.product.name}"`);
+            await tx.stockOperationLine.update({ where: { id: line.id }, data: { lotId: l.lotId ?? null, lotNumberSnapshot: number ?? null } });
+          }
           splitOf = (await this.reserveLines(tx, actor, op.id)).partsOf;
           op = await this.lockAndLoad(tx, actor, id, dto.version);
         }
         // What the user did not type is what is reserved (a delivery or transfer) or what was planned (a receipt): Odoo fills the
         // done quantity from the reservation, so Validate on its own processes what is ready
         const reservedOf = new Map<string, Prisma.Decimal>();
+        const packageOf = new Map(op.lines.map((l) => [l.id, l.packageId]));
         if (outgoing) {
-          for (const r of await tx.stockReservation.findMany({ where: { operationLine: { operationId: op.id }, status: 'ACTIVE' }, select: { operationLineId: true, baseQuantity: true } })) {
+          for (const r of await tx.stockReservation.findMany({ where: { operationLine: { operationId: op.id }, status: 'ACTIVE' }, select: { operationLineId: true, baseQuantity: true, packageId: true } })) {
+            if (r.packageId) packageOf.set(r.operationLineId, r.packageId);
             reservedOf.set(r.operationLineId, (reservedOf.get(r.operationLineId) ?? ZERO).add(r.baseQuantity));
           }
         }
@@ -678,6 +1002,7 @@ export class StockOperationsService {
 
         await this.ledger.lockProducts(tx, companyId, op.lines.map((l) => l.productId));
 
+        let push: PushRules = null;
         const movements: Prisma.StockMovementCreateManyInput[] = [];
         const doneByLine = new Map<string, Prisma.Decimal>();
         const lineLotUpdates = new Map<string, { lotId: string; lotNumber: string }>();
@@ -686,12 +1011,20 @@ export class StockOperationsService {
         const expiredLots: string[] = [];
         // What the lines of this validation already take from each lot (a lot on two lines is checked for the sum)
         const lotDemand = new Map<string, Prisma.Decimal>();
-        const putawayPending = new Map<string, Map<string, Prisma.Decimal>>();
+        const putawayPending: PutawayPending = new Map();
         const putawayByLine = new Map<string, string>();
+        const packageStoredAt = new Map<string, string>();
+        const outermost = await this.packages.outermost(tx, companyId, [...packageOf.values(), ...op.lines.map((l) => l.resultPackageId)].filter((v): v is string => Boolean(v)));
+
+        const boxOf = (line: (typeof op.lines)[number]) => {
+          const box = line.resultPackageId ?? packageOf.get(line.id);
+          return box && (outermost.get(box) ?? box);
+        };
+        const typeOfBox = new Map((await tx.stockPackage.findMany({ where: { id: { in: Array.from(new Set(outermost.values())) } }, select: { id: true, packageTypeId: true } })).map((p) => [p.id, p.packageTypeId]));
 
         // Odoo use_create_lots / use_existing_lots of the operation type: whether a receipt may make new lot numbers and pick existing ones
-        const typeConfig = op.type === 'RECEIPT' && !op.returnOfId
-          ? await tx.operationTypeConfig.findFirst({ where: { companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] })
+        const typeConfig = (op.type === 'RECEIPT' || op.type === 'DROPSHIP') && !op.returnOfId
+          ? await this.repo.typeConfigOf(tx, op)
           : null;
         const createdLots = new Set<string>();
         // Serial numbers that come into stock on this document: one serial is one unit, so it can appear on one line only
@@ -732,14 +1065,7 @@ export class StockOperationsService {
 
           if (lot && !isOutgoing && line.product.trackingMethod === 'SERIAL') {
             // Odoo stock.quant check_quantity: "The serial number has already been assigned"
-            const [onHand] = await tx.$queryRaw<Array<{ qty: Prisma.Decimal | null }>>`
-              SELECT SUM(CASE WHEN dl.type IN ('INTERNAL','TRANSIT') THEN m."baseQuantity" ELSE 0 END)
-                   - SUM(CASE WHEN sl.type IN ('INTERNAL','TRANSIT') THEN m."baseQuantity" ELSE 0 END) AS qty
-              FROM mod_inventory_movements m
-              JOIN mod_inventory_locations dl ON dl.id = m."destinationLocationId"
-              JOIN mod_inventory_locations sl ON sl.id = m."sourceLocationId"
-              WHERE m."companyId" = ${companyId} AND m."lotId" = ${lot.id}`;
-            if (new Prisma.Decimal(onHand?.qty ?? 0).gt(0)) {
+            if ((await this.ledger.ownedOfLot(tx, companyId, lot.id)).gt(0)) {
               throw new BadRequestException(`Serial "${lot.lotNumber}" of "${line.product.name}" is already in stock`);
             }
           }
@@ -762,8 +1088,8 @@ export class StockOperationsService {
             let removalDate: Date | null = null;
             let alertDate: Date | null = null;
 
-            if (overrideExpDate) {
-              expirationDate = new Date(overrideExpDate);
+            if (overrideExpDate || line.expirationDate) {
+              expirationDate = new Date(overrideExpDate || line.expirationDate!);
             } else if (line.product.useExpirationDate && line.product.expirationTimeDays) {
               expirationDate = new Date(now.getTime() + line.product.expirationTimeDays * 86400000);
             }
@@ -786,11 +1112,11 @@ export class StockOperationsService {
           }
 
           if (isOutgoing) {
-            const lotBalanceRows = [{ qty: (await this.ledger.onHandOfLots(tx, companyId, fromLocationId, [lot.id], { exact: true })).get(lot.id) ?? ZERO }];
+            const lotBalanceRows = [{ qty: (await this.ledger.onHandOfLots(tx, companyId, fromLocationId, [lot.id], { exact: true, ownerId: op.ownerId })).get(lot.id) ?? ZERO }];
             // Quantity on the lot that a confirmed manufacturing order holds is not available to a delivery or transfer
-            const heldOnLot = (await this.ledger.heldOnLots(tx, companyId, fromLocationId, [lot.id], undefined, { exact: true })).get(lot.id) ?? ZERO;
+            const heldOnLot = (await this.ledger.heldOnLots(tx, companyId, fromLocationId, [lot.id], undefined, { exact: true, ownerId: op.ownerId })).get(lot.id) ?? ZERO;
             // ... and neither is what other operations reserved on the lot (this operation's own reservation is)
-            const reservedByOthers = (await this.ledger.reservedOnLots(tx, companyId, fromLocationId, [lot.id], op.id, { exact: true })).get(lot.id) ?? ZERO;
+            const reservedByOthers = (await this.ledger.reservedOnLots(tx, companyId, fromLocationId, [lot.id], op.id, { exact: true, ownerId: op.ownerId })).get(lot.id) ?? ZERO;
             const lotBalance = new Prisma.Decimal(lotBalanceRows[0]?.qty ?? 0).sub(heldOnLot).sub(reservedByOthers);
             const baseQty = toBaseQuantity(quantity, line.uom.conversionFactor, line.product.baseUom.conversionFactor);
             const demandKey = `${lot.id}|${fromLocationId}`;
@@ -838,6 +1164,8 @@ export class StockOperationsService {
           baseQuantity,
           lotId: lotInfo?.lotId ?? null,
           lotNumberSnapshot: lotInfo?.lotNumber ?? null,
+          ownerId: op.ownerId,
+          packageId: packageOf.get(line.id) ?? null,
           effectiveAt: now,
           createdById: actor.userId,
         });
@@ -846,8 +1174,8 @@ export class StockOperationsService {
           // Difference is always computed here, under the product locks, against current stock
           const productIds = op.lines.map((l) => l.productId);
           // A count is made at one location: its sub-locations are counted on their own
-          const onHand = await this.ledger.onHandAtLocation(tx, companyId, op.destinationLocationId, productIds, { exact: true });
-          const reserved = await this.ledger.reservedAtLocation(tx, companyId, op.destinationLocationId, productIds, op.id, undefined, { exact: true });
+          const onHand = await this.ledger.onHandAtLocation(tx, companyId, op.destinationLocationId, productIds, { exact: true, ownerId: op.ownerId });
+          const reserved = await this.ledger.reservedAtLocation(tx, companyId, op.destinationLocationId, productIds, op.id, undefined, { exact: true, ownerId: op.ownerId });
 
           // A tracked product is counted lot by lot: the difference is against the stock of THAT lot, not of the whole product
           // (counting lot A at its real 5 while lot B holds another 5 used to remove 5 from A)
@@ -862,7 +1190,8 @@ export class StockOperationsService {
                 : undefined);
             if (lotId) countedLotId.set(line.id, lotId);
           }
-          const lotOnHand = await this.ledger.onHandOfLots(tx, companyId, op.destinationLocationId, Array.from(countedLotId.values()), { exact: true });
+          const lotOnHand = await this.ledger.onHandOfLots(tx, companyId, op.destinationLocationId, Array.from(countedLotId.values()), { exact: true, ownerId: op.ownerId });
+          let extraLines = 1;
           // Stock of each product once all its counted lines are applied: it cannot fall below what is already reserved
           const afterCount = new Map<string, { qty: Prisma.Decimal; name: string; symbol: string }>();
 
@@ -887,7 +1216,24 @@ export class StockOperationsService {
             const isOutgoing = diff.lt(0);
             const lotInfo = await resolveLotForLine(line, abs, isOutgoing, line.lotId, line.lotNumberSnapshot, undefined, from);
             if (lotInfo) lineLotUpdates.set(line.id, lotInfo);
-            movements.push(movement(line, abs.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP), line.product.baseUomId, abs, from, to, lotInfo));
+            // What is missing is missing from the loose stock first, then from the oldest package
+            const pieces = isOutgoing ? await this.ledger.splitPackages(tx, companyId, from, line.productId, lotInfo?.lotId ?? null, abs, op.id, new Map(), { ownerId: op.ownerId }) : [];
+            const split = pieces.reduce((sum, x) => sum.add(x.base), ZERO);
+            if (split.lt(abs)) pieces.push({ locationId: from, packageId: null, base: abs.sub(split) });
+            for (const [i, x] of pieces.entries()) {
+              const moved = { ...movement(line, x.base.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP), line.product.baseUomId, x.base, from, to, lotInfo), packageId: x.packageId };
+              // A line has one movement: what came out of another package is a line of its own, without a count
+              if (i > 0) {
+                const own = await tx.stockOperationLine.create({
+                  data: { tenantId, companyId, operationId: op.id, sequence: op.lines.length + extraLines++, productId: line.productId, uomId: line.uomId, plannedQuantity: ZERO, packageId: x.packageId, lotId: lotInfo?.lotId, lotNumberSnapshot: lotInfo?.lotNumber },
+                  select: { id: true },
+                });
+                moved.operationLineId = own.id;
+              } else if (x.packageId) {
+                await tx.stockOperationLine.update({ where: { id: line.id }, data: { packageId: x.packageId } });
+              }
+              movements.push(moved);
+            }
           }
           for (const [productId, after] of afterCount) {
             const reservedQty = reserved.get(productId) ?? ZERO;
@@ -897,12 +1243,29 @@ export class StockOperationsService {
               );
             }
           }
+          // A count restarts the count schedule of the location; writing off a damaged or lost item is not a count
+          if (op.adjustmentReason === 'COUNT_CORRECTION' || op.adjustmentReason === 'INITIAL_STOCK') {
+            const today = jakartaDay();
+            const counted = await tx.stockLocation.findUniqueOrThrow({ where: { id: op.destinationLocationId }, select: { countEveryDays: true } });
+            await tx.stockLocation.update({
+              where: { id: op.destinationLocationId },
+              data: { lastCountDate: today, nextCountDate: counted.countEveryDays ? addDays(today, counted.countEveryDays) : null },
+            });
+          }
         } else {
+          push = await this.pushesOf(tx, actor, op);
           const required = new Map<string, Prisma.Decimal>();
+          const packed = new Map<string, Quantities>();
           for (const line of op.lines) {
             const override = lineOverrides.get(line.id);
-            const done = override ? override.doneQuantity : nothingTyped && line.doneQuantity.lte(0) ? defaultDone(line) : line.doneQuantity;
+            const done = override ? override.doneQuantity : takeAll ? defaultDone(line) : line.doneQuantity;
             doneByLine.set(line.id, done);
+            const box = boxOf(line);
+            if (box && done.gt(0)) packed.set(box, addTo(packed.get(box) ?? new Map(), line.productId, toBaseQuantity(done, line.uom.conversionFactor, line.product.baseUom.conversionFactor)));
+          }
+          for (const line of op.lines) {
+            const override = lineOverrides.get(line.id);
+            const done = doneByLine.get(line.id)!;
             if (done.lte(0)) continue;
             const isOutgoing = OUTGOING_TYPES.includes(op.type);
             // The (sub-)location the line takes its stock from: the one its reservation named, else the source of the operation
@@ -921,22 +1284,32 @@ export class StockOperationsService {
             required.set(line.productId, (required.get(line.productId) ?? ZERO).add(base));
             // Putaway rules (Odoo): the goods are stored where the rule of the destination says
             let lineTo = op.destinationLocationId;
+            const arrives = this.pushedOn(push, line, op.destinationLocationId);
             if (line.destinationLocationId) {
               lineTo = line.destinationLocationId;
-            } else if (op.type !== 'DELIVERY') {
-              lineTo = (await this.putaway.resolve(tx, companyId, op.destinationLocationId, { id: line.productId, categoryId: line.product.categoryId }, base, putawayPending)) ?? op.destinationLocationId;
+            } else if (op.type !== 'DELIVERY' && op.type !== 'DROPSHIP') {
+              // A package, and the pallet it is on, is stored in one place, whatever its products would get on their own
+              const into = boxOf(line);
+              const goods: PutawayGoods = into ? { packageTypeId: typeOfBox.get(into) ?? null, contents: packed.get(into)! } : { packageTypeId: null, contents: new Map([[line.productId, base]]) };
+              lineTo = (into && packageStoredAt.get(into)) || ((await this.putaway.resolve(tx, companyId, arrives, { id: line.productId, categoryId: line.product.categoryId }, goods, putawayPending)) ?? arrives);
+              if (into) packageStoredAt.set(into, lineTo);
               if (lineTo !== op.destinationLocationId) putawayByLine.set(line.id, lineTo);
             }
+            if (lineFrom === lineTo && !line.resultPackageId) throw new BadRequestException(`"${line.product.name}" would stay where it is: choose (or scan) where it goes`);
             movements.push(movement(line, done, line.uomId, base, lineFrom, lineTo, lotInfo));
           }
           if (movements.length === 0) {
             throw new BadRequestException('Enter a done quantity on at least one line before validating');
           }
+          await this.quality.assertChecked(tx, op.id, { lineIds: new Set(movements.map((m) => m.operationLineId)), productIds: new Set(movements.map((m) => m.productId)) });
           if (OUTGOING_TYPES.includes(op.type)) {
-            await this.assertAvailable(tx, companyId, op.sourceLocationId, op.id, required, op.lines);
+            await this.assertAvailable(tx, companyId, op.sourceLocationId, op.id, required, op.lines, undefined, op.ownerId);
+            await this.assertInPlace(tx, op, movements);
           }
-          if ((op.salesOrderId || op.purchaseOrderId) && !op.returnOfId && (op.type === 'DELIVERY' || op.type === 'RECEIPT')) {
-            await this.assertWithinOrder(tx, actor, op, movements);
+          if (!op.returnOfId && (op.type === 'DELIVERY' || op.type === 'RECEIPT' || op.type === 'DROPSHIP')) {
+            // A dropship delivers the sales order and receives the purchase order at the same time
+            if (op.salesOrderId) await this.assertWithinOrder(tx, actor, 'sales', op.salesOrderId, op.lines, movements);
+            if (op.purchaseOrderId) await this.assertWithinOrder(tx, actor, 'purchase', op.purchaseOrderId, op.lines, movements);
           }
         }
 
@@ -947,19 +1320,27 @@ export class StockOperationsService {
           });
         }
 
+        await this.packages.settle(tx, companyId, op, movements);
+        const movedOn = new Map(movements.map((m) => [m.operationLineId, m]));
+
         for (const [lineId, done] of doneByLine) {
           const lotInfo = lineLotUpdates.get(lineId);
+          const moved = movedOn.get(lineId);
           await tx.stockOperationLine.update({
             where: { id: lineId },
             data: {
               doneQuantity: done,
               ...(putawayByLine.has(lineId) ? { destinationLocationId: putawayByLine.get(lineId) } : {}),
               ...(lotInfo ? { lotId: lotInfo.lotId, lotNumberSnapshot: lotInfo.lotNumber } : {}),
+              packageId: moved?.packageId ?? null,
+              resultPackageId: moved?.resultPackageId ?? null,
             },
           });
         }
         if (movements.length > 0) {
           await tx.stockMovement.createMany({ data: movements });
+          await this.quality.settle(tx, op.id, movements);
+          await this.packages.assertOnePlace(tx, companyId, movements);
           await this.valuation.recordOperationValuation(tx, actor, op.id);
           // A purchase receipt may complete subcontract orders (Manufacturing); a thrown error aborts the validation
           if (op.type === 'RECEIPT' && op.purchaseOrderId) await this.hooks.run('stock-receipt.validated', tx, { tenantId, companyId, documentId: op.id, userId: actor.userId });
@@ -968,15 +1349,11 @@ export class StockOperationsService {
         await this.releaseReservations(tx, op.id, 'CONSUMED');
 
         let backorderId: string | null = null;
-        const opConfig = await tx.operationTypeConfig.findFirst({
-          where: {
-            companyId,
-            type: op.type,
-            isActive: true,
-            ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}),
-          },
-          orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        });
+        const opConfig = await this.repo.typeConfigOf(tx, op);
+        if (op.type === 'DELIVERY' && !op.returnOfId && (op.shippingPolicy ?? opConfig?.shippingPolicy) === 'ONE') {
+          const short = op.lines.find((l) => (doneByLine.get(l.id) ?? ZERO).lt(l.plannedQuantity));
+          if (short) throw new BadRequestException(`${op.documentNumber} ships everything at once and "${short.product.name}" is not complete yet. Change its shipping policy to deliver a part now.`);
+        }
 
         // Determine backorder creation policy (Odoo 19 create_backorder: 'ask' | 'always' | 'never')
         let shouldCreateBackorder = false;
@@ -1007,6 +1384,7 @@ export class StockOperationsService {
                 lotId: line.lotId,
                 lotNumberSnapshot: line.lotNumberSnapshot,
                 returnOfLineId: line.returnOfLineId,
+                packageId: line.packageId,
                 salesOrderLineId: line.salesOrderLineId,
                 purchaseOrderLineId: line.purchaseOrderLineId,
               });
@@ -1026,24 +1404,17 @@ export class StockOperationsService {
                 companyId,
                 documentNumber,
                 type: op.type,
-                warehouseId: op.warehouseId,
-                sourceLocationId: op.sourceLocationId,
-                destinationLocationId: op.destinationLocationId,
-                partnerId: op.partnerId,
-                salesOrderId: op.salesOrderId,
-                purchaseOrderId: op.purchaseOrderId,
+                ...carriedOver(op),
                 backorderOfId: op.id,
                 // The backorder of a return is still a return: it is not checked against the order, and it counts negative there
                 returnOfId: op.returnOfId,
-                scheduledDate: op.scheduledDate,
-                stepNumber: op.stepNumber,
-                totalSteps: op.totalSteps,
                 notes: `Sisa (backorder) dari ${op.documentNumber}`,
                 createdById: actor.userId,
                 lines: { create: remaining },
               },
             });
             backorderId = backorder.id;
+            await this.allocations.consumed(tx, actor, op.id, op.id, { kind: 'TRANSFER', id: backorder.id });
             // Odoo: what was reserved and not delivered stays reserved for the backorder
             if (hadReservation) {
               const complete = await this.reserveFor(tx, tenantId, companyId, backorder.id);
@@ -1068,19 +1439,11 @@ export class StockOperationsService {
                   documentNumber: copyNumber,
                   type: step.type,
                   status: 'DRAFT',
-                  warehouseId: step.warehouseId,
-                  sourceLocationId: step.sourceLocationId,
-                  destinationLocationId: step.destinationLocationId,
-                  partnerId: step.partnerId,
-                  salesOrderId: step.salesOrderId,
-                  purchaseOrderId: step.purchaseOrderId,
-                  stepNumber: step.stepNumber,
-                  totalSteps: step.totalSteps,
+                  ...carriedOver(step),
                   chainedPredecessorId: previousNew,
-                  scheduledDate: step.scheduledDate,
                   notes: step.notes,
                   createdById: actor.userId,
-                  lines: { create: remaining.map(({ lotId: _lot, lotNumberSnapshot: _lotNumber, returnOfLineId: _returnLine, ...line }) => line) },
+                  lines: { create: remaining.map(({ lotId: _lot, lotNumberSnapshot: _lotNumber, returnOfLineId: _returnLine, packageId: _package, ...line }) => line) },
                 },
                 select: { id: true },
               });
@@ -1090,6 +1453,8 @@ export class StockOperationsService {
           }
         }
 
+        if (!backorderId) await this.allocations.consumed(tx, actor, op.id, op.id, null);
+
         await this.bumpStatus(tx, op.id, companyId, dto.version, ['DRAFT', 'READY'], {
           status: 'DONE',
           reservationRequestedAt: null,
@@ -1098,17 +1463,21 @@ export class StockOperationsService {
         });
 
         // Chained multi-step routing (pick -> pack -> ship, receive -> check -> store): the next step takes exactly what this
-        // step moved, lot by lot, and is ready when its stock is reserved. Lines are matched by the order line they serve: one
-        // order line may have been split over several lots by the reservation.
-        const keyOf = (l: { salesOrderLineId: string | null; purchaseOrderLineId: string | null; sequence: number }) => l.salesOrderLineId ?? l.purchaseOrderLineId ?? `seq:${l.sequence}`;
-        const movedBy = new Map<string, { total: Prisma.Decimal; lots: Array<{ lotId: string; lotNumber: string; qty: Prisma.Decimal }> }>();
+        // step moved, lot by lot, and is ready when its stock is reserved. Lines are matched by the order line they serve (by product
+        // when there is no order): one line may have been split over several lots by the reservation.
+        // (a kit has one line per component for the same order line)
+        const keyOf = (l: { salesOrderLineId: string | null; purchaseOrderLineId: string | null; productId: string; uomId: string }) => `${l.salesOrderLineId ?? l.purchaseOrderLineId ?? l.uomId}|${l.productId}`;
+        const movedBy = new Map<string, { total: Prisma.Decimal; pieces: Array<{ lotId: string | null; lotNumberSnapshot: string | null; packageId: string | null; qty: Prisma.Decimal }> }>();
+        // Goods that were sent somewhere else (they failed a quality check) are not there for the next step
+        const arrivedAt = op.lines.some((l) => l.destinationLocationId) ? new Set(await this.ledger.subtreeIds(tx, companyId, op.destinationLocationId)) : null;
         for (const l of op.lines) {
           const done = doneByLine.get(l.id) ?? ZERO;
-          if (!done.gt(0)) continue;
+          if (!done.gt(0) || (arrivedAt && !arrivedAt.has(movedOn.get(l.id)!.destinationLocationId))) continue;
           const lot = lineLotUpdates.get(l.id) ?? (l.lotId ? { lotId: l.lotId, lotNumber: l.lotNumberSnapshot ?? '' } : null);
-          const m = movedBy.get(keyOf(l)) ?? { total: ZERO, lots: [] };
+          const packageId = movedOn.get(l.id)?.resultPackageId ?? null;
+          const m = movedBy.get(keyOf(l)) ?? { total: ZERO, pieces: [] };
           m.total = m.total.add(done);
-          if (lot) m.lots.push({ ...lot, qty: done });
+          if (lot || packageId) m.pieces.push({ lotId: lot?.lotId ?? null, lotNumberSnapshot: lot?.lotNumber ?? null, packageId, qty: done });
           movedBy.set(keyOf(l), m);
         }
         const successors = await tx.stockOperation.findMany({
@@ -1123,15 +1492,12 @@ export class StockOperationsService {
               await tx.stockOperationLine.delete({ where: { id: sl.id } });
               continue;
             }
-            const [first, ...others] = m.lots;
-            await tx.stockOperationLine.update({
-              where: { id: sl.id },
-              data: { plannedQuantity: first ? first.qty : m.total, ...(first ? { lotId: first.lotId, lotNumberSnapshot: first.lotNumber } : {}) },
-            });
-            const extra = others.map((o) => ({ qty: o.qty, lotId: o.lotId as string | null, lotNumber: o.lotNumber as string | null }));
-            const uncovered = m.lots.length > 0 ? m.total.sub(m.lots.reduce((a, o) => a.add(o.qty), ZERO)) : ZERO;
-            if (uncovered.gt(0)) extra.push({ qty: uncovered, lotId: null, lotNumber: null });
-            for (const x of extra) {
+            const [first, ...extra] = m.pieces;
+            const { qty: firstQty, ...firstIs } = first ?? { qty: m.total };
+            await tx.stockOperationLine.update({ where: { id: sl.id }, data: { plannedQuantity: firstQty, ...firstIs } });
+            const uncovered = m.pieces.length > 0 ? m.total.sub(m.pieces.reduce((a, o) => a.add(o.qty), ZERO)) : ZERO;
+            if (uncovered.gt(0)) extra.push({ qty: uncovered, lotId: null, lotNumberSnapshot: null, packageId: null });
+            for (const { qty, ...piece } of extra) {
               await tx.stockOperationLine.create({
                 data: {
                   tenantId,
@@ -1140,9 +1506,8 @@ export class StockOperationsService {
                   sequence: nextSequence++,
                   productId: sl.productId,
                   uomId: sl.uomId,
-                  plannedQuantity: x.qty,
-                  lotId: x.lotId,
-                  lotNumberSnapshot: x.lotNumber,
+                  plannedQuantity: qty,
+                  ...piece,
                   salesOrderLineId: sl.salesOrderLineId,
                   purchaseOrderLineId: sl.purchaseOrderLineId,
                 },
@@ -1163,13 +1528,17 @@ export class StockOperationsService {
           });
         }
 
+        if (push) await this.pushOnwards(tx, actor, push, op);
+        const allocated = await this.allocations.arrive(tx, actor, op.id, op.id, backorderId ? { kind: 'TRANSFER', id: backorderId } : null);
+
         // Stock arrived or was freed here: operations waiting for it get their turn after this transaction
         return {
           documentNumber: op.documentNumber,
           type: op.type,
           movements: movements.length,
           backorderId,
-          locationIds: [op.sourceLocationId, op.destinationLocationId],
+          allocated,
+          locationIds: Array.from(new Set([op.sourceLocationId, op.destinationLocationId, ...(push ? movements.map((m) => m.destinationLocationId) : [])])),
           productIds: Array.from(new Set(op.lines.map((l) => l.productId))),
           salesOrderId: op.salesOrderId,
           purchaseOrderId: op.purchaseOrderId,
@@ -1190,10 +1559,15 @@ export class StockOperationsService {
       backorderId: outcome.backorderId,
     });
 
+    await this.reserveAllocated(actor, outcome.allocated);
     await this.assignWaiting(actor, outcome.locationIds, outcome.productIds);
+    await this.autoBatch.settle(id);
+    await this.autoBatch.run(tenantId, companyId);
     // What was delivered or received changes the receipt and billing status of the order behind it (Invoicing listens)
-    const orderLink = outcome.salesOrderId ? { kind: 'sales' as const, orderId: outcome.salesOrderId } : outcome.purchaseOrderId ? { kind: 'purchase' as const, orderId: outcome.purchaseOrderId } : null;
-    if (orderLink) await this.events.emit('inventory.order-operation.validated', { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, ...orderLink });
+    for (const [kind, orderId] of [['sales', outcome.salesOrderId], ['purchase', outcome.purchaseOrderId]] as const) {
+      if (orderId) await this.events.emit('inventory.order-operation.validated', { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, kind, orderId });
+    }
+    await this.events.emit('inventory.operation.validated', { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId, orderId: id });
     const operation = await this.getOperation(actor, id);
     const backorder = operation.backorders.find((b) => b.id === outcome.backorderId) ?? null;
     return { operation, backorder };
@@ -1278,7 +1652,7 @@ export class StockOperationsService {
     }
 
     const now = new Date();
-    const rows = req.type === 'DELIVERY' ? await this.spreadSource(tx, companyId, sourceLocationId, lotted) : lotted.map((l, i) => ({ ...l, fromLocationId: null as string | null, srcIndex: i }));
+    const rows = req.type === 'DELIVERY' ? await this.spreadSource(tx, companyId, sourceLocationId, lotted) : lotted.map((l, i) => ({ ...l, fromLocationId: null as string | null, packageId: null as string | null, srcIndex: i }));
     const documentNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, req.type);
     const op = await tx.stockOperation.create({
       data: {
@@ -1306,6 +1680,7 @@ export class StockOperationsService {
             plannedQuantity: l.quantity,
             doneQuantity: l.quantity,
             sourceLocationId: l.fromLocationId,
+            packageId: l.packageId,
             lotId: l.lotId,
             lotNumberSnapshot: l.lotNumber,
           })),
@@ -1321,6 +1696,7 @@ export class StockOperationsService {
         operationLineId: op.lines[i]!.id,
         productId: l.productId,
         sourceLocationId: l.fromLocationId ?? sourceLocationId,
+        packageId: l.packageId,
         destinationLocationId,
         quantity: l.quantity,
         uomId: l.uomId,
@@ -1346,9 +1722,13 @@ export class StockOperationsService {
     const { tenantId, companyId } = actor;
     if (req.consume.length === 0) throw new BadRequestException('The order consumes no components');
     if (!req.produce.quantity.gt(0)) throw new BadRequestException('The produced quantity must be greater than 0');
+    const push = req.forSale ? null : await this.routes.pushes(tx, actor, (await tx.stockLocation.findUnique({ where: { id: req.finishedLocationId }, select: { warehouseId: true } }))?.warehouseId ?? null, [req.produce.productId, ...(req.byProducts ?? []).map((x) => x.productId)]);
+    const pushRules: PushRules = push && ((line, at) => push(line.productId, at));
+    // shortcut: by-products follow the automatic rule of the main product, until they need a destination of their own
+    const finishedLocationId = this.pushedOn(pushRules, req.produce, req.finishedLocationId);
     const [from, to] = await Promise.all([
       tx.stockLocation.findFirst({ where: { id: req.componentLocationId, tenantId, companyId, isActive: true, type: 'INTERNAL' }, select: { id: true, warehouseId: true } }),
-      tx.stockLocation.findFirst({ where: { id: req.finishedLocationId, tenantId, companyId, isActive: true, type: 'INTERNAL' }, select: { id: true, warehouseId: true } }),
+      tx.stockLocation.findFirst({ where: { id: finishedLocationId, tenantId, companyId, isActive: true, type: 'INTERNAL' }, select: { id: true, warehouseId: true } }),
     ]);
     if (!from) throw new BadRequestException('The component location was not found, is inactive, or is not an internal location of this company');
     if (!to) throw new BadRequestException('The finished goods location was not found, is inactive, or is not an internal location of this company');
@@ -1434,7 +1814,7 @@ export class StockOperationsService {
           validatedAt: now,
           validatedById: actor.userId,
           createdById: actor.userId,
-          lines: { create: spread.map((l, i) => ({ tenantId, companyId, sequence: i + 1, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity, doneQuantity: l.quantity, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, sourceLocationId: l.fromLocationId })) },
+          lines: { create: spread.map((l, i) => ({ tenantId, companyId, sequence: i + 1, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity, doneQuantity: l.quantity, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, sourceLocationId: l.fromLocationId, packageId: l.packageId })) },
         },
         include: { lines: { orderBy: { sequence: 'asc' }, select: { id: true } } },
       });
@@ -1446,6 +1826,7 @@ export class StockOperationsService {
           operationLineId: op.lines[i]!.id,
           productId: l.productId,
           sourceLocationId: l.fromLocationId ?? source,
+          packageId: l.packageId,
           destinationLocationId: destination,
           quantity: l.quantity,
           uomId: l.uomId,
@@ -1512,6 +1893,7 @@ export class StockOperationsService {
     for (const { x, total } of shares) byLines.push(await expand(x, total));
     const produceOp = await post(virtual.PRODUCTION, to.id, to.warehouseId, `Hasil produksi ${req.reference}`, [...mainLines, ...byLines.flat()]);
     await this.valuation.recordOperationValuation(tx, actor, produceOp.id);
+    if (pushRules) await this.pushOnwards(tx, actor, pushRules, produceOp);
     return {
       consumeOperationId: consumeOp.id,
       produceOperationId: produceOp.id,
@@ -1523,6 +1905,74 @@ export class StockOperationsService {
       byProducts: shares.map(({ x, total }) => ({ productId: x.productId, totalValue: total, unitCost: per(total, x.base) })),
       producedLots,
     };
+  }
+
+  /** The rules that send goods on from where this document leaves them. None for a return, and for a document that has a next step */
+  private async pushesOf(tx: Prisma.TransactionClient, actor: InventoryActor, op: { id: string; type: StockOperationType; returnOfId: string | null; warehouseId: string | null; lines: Array<{ productId: string; purchaseOrderLineId: string | null }> }): Promise<PushRules> {
+    if ((op.type !== 'RECEIPT' && op.type !== 'INTERNAL_TRANSFER') || op.returnOfId) return null;
+    const rule = await this.routes.pushes(tx, actor, op.warehouseId, op.lines.map((l) => l.productId));
+    if (!rule || (await tx.stockOperation.count({ where: { chainedPredecessorId: op.id, companyId: actor.companyId, status: { not: 'CANCELLED' } } })) > 0) return null;
+    // What was bought for a sale stays where that sale expects it
+    const forSale = new Set((await tx.purchaseOrderLine.findMany({ where: { id: { in: op.lines.flatMap((l) => l.purchaseOrderLineId ?? []) }, salesOrderLineId: { not: null } }, select: { id: true } })).map((l) => l.id));
+    return (line, at) => (line.salesOrderLineId || forSale.has(line.purchaseOrderLineId ?? '') ? null : rule(line.productId, at));
+  }
+
+  /** Where goods end up that arrive at `at`, after the rules that change the destination without a document (Odoo "Automatic No Step Added") */
+  private pushedOn(push: PushRules, line: Parameters<NonNullable<PushRules>>[0], at: string): string {
+    const seen = new Set([at]);
+    for (let rule = push?.(line, at); rule?.isAutomatic && !seen.has(rule.to); rule = push?.(line, at)) {
+      at = rule.to;
+      seen.add(at);
+    }
+    return at;
+  }
+
+  /** Push rules (Odoo): what a document brought somewhere is sent on by a transfer of its own, one per rule */
+  private async pushOnwards(tx: Prisma.TransactionClient, actor: InventoryActor, push: NonNullable<PushRules>, op: { id: string; documentNumber: string; ownerId: string | null }): Promise<void> {
+    const { tenantId, companyId } = actor;
+    const moved = await tx.stockMovement.findMany({
+      where: { operationId: op.id },
+      orderBy: { operationLine: { sequence: 'asc' } },
+      select: { productId: true, uomId: true, quantity: true, lotId: true, lotNumberSnapshot: true, resultPackageId: true, destinationLocationId: true, operationLine: { select: { salesOrderLineId: true, purchaseOrderLineId: true } } },
+    });
+    const groups = new Map<string, { rule: RouteRule; lines: LineCreate[] }>();
+    for (const m of moved) {
+      const rule = push({ productId: m.productId, ...m.operationLine }, m.destinationLocationId);
+      if (!rule || rule.isAutomatic) continue;
+      const key = [rule.routeId, rule.from, rule.to, rule.operationTypeId, rule.leadDays].join('|');
+      const group = groups.get(key) ?? { rule, lines: [] };
+      group.lines.push({ tenantId, companyId, sequence: group.lines.length + 1, productId: m.productId, uomId: m.uomId, plannedQuantity: m.quantity, lotId: m.lotId, lotNumberSnapshot: m.lotNumberSnapshot, packageId: m.resultPackageId });
+      groups.set(key, group);
+    }
+    for (const { rule, lines } of groups.values()) {
+      const [from, type] = await Promise.all([
+        tx.stockLocation.findUniqueOrThrow({ where: { id: rule.from! }, select: { warehouseId: true } }),
+        rule.operationTypeId ? tx.operationTypeConfig.findFirst({ where: { id: rule.operationTypeId, companyId }, select: { id: true, sequencePrefix: true } }) : null,
+      ]);
+      const next = await tx.stockOperation.create({
+        data: {
+          tenantId,
+          companyId,
+          documentNumber: await this.repo.generateDocumentNumber(tx, tenantId, companyId, 'INTERNAL_TRANSFER', type?.sequencePrefix),
+          type: 'INTERNAL_TRANSFER',
+          status: 'DRAFT',
+          warehouseId: from.warehouseId,
+          operationTypeId: type?.id ?? null,
+          sourceLocationId: rule.from!,
+          destinationLocationId: rule.to,
+          ownerId: op.ownerId,
+          origin: op.documentNumber,
+          chainedPredecessorId: op.id,
+          routeId: rule.routeId,
+          scheduledDate: new Date(Date.now() + (rule.leadDays ?? 0) * 86_400_000),
+          notes: `Lanjutan dari ${op.documentNumber}`,
+          createdById: actor.userId,
+          lines: { create: lines },
+        },
+        select: { id: true, documentNumber: true, status: true, type: true },
+      });
+      await this.reserveNew(tx, actor, next);
+    }
   }
 
   /** Lines of an immediate document: goods only, a unit of the product's own kind, and a lot for tracked products. */
@@ -1589,12 +2039,12 @@ export class StockOperationsService {
         validatedAt: now,
         validatedById: actor.userId,
         createdById: actor.userId,
-        lines: { create: spread.map((l, i) => ({ tenantId, companyId, sequence: i + 1, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity, doneQuantity: l.quantity, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, sourceLocationId: l.fromLocationId })) },
+        lines: { create: spread.map((l, i) => ({ tenantId, companyId, sequence: i + 1, productId: l.productId, uomId: l.uomId, plannedQuantity: l.quantity, doneQuantity: l.quantity, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, sourceLocationId: l.fromLocationId, packageId: l.packageId })) },
       },
       include: { lines: { orderBy: { sequence: 'asc' }, select: { id: true } } },
     });
     await tx.stockMovement.createMany({
-      data: spread.map((l, i) => ({ tenantId, companyId, operationId: op.id, operationLineId: op.lines[i]!.id, productId: l.productId, sourceLocationId: l.fromLocationId ?? d.source, destinationLocationId: d.destination, quantity: l.quantity, uomId: l.uomId, baseQuantity: l.base, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, effectiveAt: now, createdById: actor.userId })),
+      data: spread.map((l, i) => ({ tenantId, companyId, operationId: op.id, operationLineId: op.lines[i]!.id, productId: l.productId, sourceLocationId: l.fromLocationId ?? d.source, packageId: l.packageId, destinationLocationId: d.destination, quantity: l.quantity, uomId: l.uomId, baseQuantity: l.base, lotId: l.lotId ?? null, lotNumberSnapshot: l.lotNumber ?? null, effectiveAt: now, createdById: actor.userId })),
     });
     return { id: op.id, documentNumber, lineIds: op.lines.map((l) => l.id) };
   }
@@ -1658,11 +2108,14 @@ export class StockOperationsService {
       if (op.status !== 'DRAFT' && op.status !== 'READY') {
         throw new BadRequestException(`An operation with status ${op.status} cannot be cancelled`);
       }
-      await this.cancelLocked(tx, op.id, actor.companyId, dto.version, dto.reason.trim());
-      return { documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: Array.from(new Set(op.lines.map((l) => l.productId))) };
+      await this.assertNoCourier(tx, op.id);
+      const allocated = await this.cancelLocked(tx, op.id, actor.companyId, dto.version, dto.reason.trim());
+      return { allocated, documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: Array.from(new Set(op.lines.map((l) => l.productId))) };
     }, TX_OPTIONS);
 
     await this.log(actor, 'inventory.operation.cancelled', id, { documentNumber: documentNumber.documentNumber, reason: dto.reason.trim() });
+    await this.autoBatch.settle(id);
+    await this.reserveAllocated(actor, documentNumber.allocated);
     await this.assignWaiting(actor, [documentNumber.locationId], documentNumber.productIds);
     return this.getOperation(actor, id);
   }
@@ -1688,6 +2141,7 @@ export class StockOperationsService {
       if (op._count.movements > 0) {
         throw new BadRequestException('An operation with posted stock movements cannot be deleted');
       }
+      await this.assertNoCourier(tx, id);
       if (op._count.backorders > 0 || op._count.returns > 0 || op._count.chainedSuccessors > 0) {
         throw new BadRequestException('Cannot delete an operation referenced by linked backorders, returns, or chained steps');
       }
@@ -1695,10 +2149,12 @@ export class StockOperationsService {
       await tx.stockReservation.deleteMany({ where: { operationLine: { operationId: op.id } } });
       await tx.stockOperationLine.deleteMany({ where: { operationId: op.id } });
       await tx.stockOperation.delete({ where: { id: op.id } });
-      return { documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: Array.from(new Set(op.lines.map((l) => l.productId))) };
+      const allocated = await this.allocations.drop(tx, actor.companyId, op.id);
+      return { allocated, documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: Array.from(new Set(op.lines.map((l) => l.productId))) };
     }, TX_OPTIONS);
 
     await this.log(actor, 'inventory.operation.deleted', id, { documentNumber: freed.documentNumber });
+    await this.reserveAllocated(actor, freed.allocated);
     if (freed.productIds.length > 0) {
       await this.assignWaiting(actor, [freed.locationId], freed.productIds);
     }
@@ -1707,19 +2163,22 @@ export class StockOperationsService {
   /**
    * Idempotently ensure an open receipt/delivery exists for the outstanding quantities of a confirmed order.
    * Serialized per order with a row lock, so retries and concurrent calls never create duplicates.
-   */
-  /**
-   * `only` (an order edit): base quantities per order line for which a new chain of documents is created, whatever is open
+   * `only` (an order edit): base quantities per demand (order line, or component of a kit) for which a new chain of documents is created, whatever is open
    * already, instead of everything that is outstanding.
    */
   async ensureOperationForOrder(actor: InventoryActor, kind: OrderKind, orderId: string, only?: Map<string, Prisma.Decimal>): Promise<{ operation: LinkedOperationRef | null; created: boolean }> {
     const { tenantId, companyId } = actor;
-    const type: StockOperationType = kind === 'sales' ? 'DELIVERY' : 'RECEIPT';
+    const purchase = kind === 'purchase'
+      ? await this.prisma.purchaseOrder.findFirst({ where: { id: orderId, tenantId, companyId }, select: { warehouseId: true, salesOrderId: true, dropshipContactId: true } })
+      : null;
+    // The vendor ships to the customer himself: one document receives the purchase and delivers the sale it was bought for, if any
+    const dropship = Boolean(purchase?.dropshipContactId);
+    const type: StockOperationType = kind === 'sales' ? 'DELIVERY' : dropship ? 'DROPSHIP' : 'RECEIPT';
     // A sales order delivers from the warehouse chosen on the order (an order for JKT01 used to ship from the oldest warehouse)
     // A purchase order receives into the warehouse chosen on it (Odoo "Deliver To"); without one, the default receiving warehouse
     const orderWarehouseId = kind === 'sales'
       ? ((await this.prisma.salesOrder.findFirst({ where: { id: orderId, tenantId, companyId }, select: { warehouseId: true } }))?.warehouseId ?? null)
-      : ((await this.prisma.purchaseOrder.findFirst({ where: { id: orderId, tenantId, companyId }, select: { warehouseId: true } }))?.warehouseId ?? null);
+      : (purchase?.warehouseId ?? null);
     const locations = await this.warehouses.resolveOperationLocations(this.prisma, tenantId, companyId, type, { warehouseId: orderWarehouseId });
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1731,32 +2190,37 @@ export class StockOperationsService {
         throw new BadRequestException('Stock documents can only be created for CONFIRMED orders');
       }
 
-      const link = kind === 'sales' ? { salesOrderId: orderId } : { purchaseOrderId: orderId };
+      const link = kind === 'sales' ? { salesOrderId: orderId } : { purchaseOrderId: orderId, ...(dropship ? { salesOrderId: purchase!.salesOrderId } : {}) };
       const open = await tx.stockOperation.findFirst({
-        where: { companyId, ...link, status: { in: ['DRAFT', 'READY'] } },
+        where: { companyId, ...orderDocuments(kind, orderId), status: { in: ['DRAFT', 'READY'] } },
         select: { id: true, documentNumber: true, status: true, type: true },
         orderBy: { createdAt: 'asc' },
       });
       if (open && !only) return { operation: open, created: false };
 
       const lineInclude = {
-        product: { select: { productType: true, baseUom: { select: { conversionFactor: true } } } },
+        product: { select: { productType: true, customerLeadDays: true, baseUom: { select: { conversionFactor: true } } } },
         uom: { select: { conversionFactor: true } },
       } as const;
       let partnerId: string;
       let documentRef: string;
       let scheduledDate: Date;
-      let orderLines: Array<{ id: string; productId: string | null; uomId: string | null; quantity: Prisma.Decimal; product: { productType: string; baseUom: { conversionFactor: Prisma.Decimal } } | null; uom: { conversionFactor: Prisma.Decimal } | null }>;
+      let orderLines: Array<{ id: string; productId: string | null; uomId: string | null; quantity: Prisma.Decimal; product: { productType: string; customerLeadDays: number; baseUom: { conversionFactor: Prisma.Decimal } } | null; uom: { conversionFactor: Prisma.Decimal } | null; salesOrderLineId?: string | null }>;
       let salesWarehouse: any = null;
+      let shipping: OrderShipping | undefined;
       if (kind === 'sales') {
         const order = await tx.salesOrder.findUniqueOrThrow({
           where: { id: orderId },
-          select: { customerId: true, documentNumber: true, warehouseId: true },
+          select: { customerId: true, documentNumber: true, warehouseId: true, deliveryDate: true, carrierId: true, courierService: true, courierServiceName: true },
         });
+        const { carrierId, courierService, courierServiceName } = order;
+        shipping = { carrierId, courierService, courierServiceName };
         partnerId = order.customerId;
         documentRef = order.documentNumber;
-        scheduledDate = new Date();
-        orderLines = await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false }, include: lineInclude, orderBy: { sequence: 'asc' } });
+        orderLines = await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false, isDropship: false }, include: lineInclude, orderBy: { sequence: 'asc' } });
+        // Odoo: the date promised on the order, otherwise today plus the longest customer lead time of its goods
+        const leadDays = Math.max(0, ...orderLines.map((l) => (l.product?.productType === 'GOODS' ? l.product.customerLeadDays : 0)));
+        scheduledDate = order.deliveryDate ?? new Date(Date.now() + leadDays * 86_400_000);
 
         if (order.warehouseId) {
           salesWarehouse = await tx.warehouse.findUnique({
@@ -1781,26 +2245,42 @@ export class StockOperationsService {
 
       // Services and free-text lines never move stock
       const goods = orderLines.filter((l): l is typeof l & { productId: string; uom: { conversionFactor: Prisma.Decimal } } => Boolean(l.productId && l.uom && l.product?.productType === 'GOODS'));
+      await this.kits.freeze(tx, { tenantId, companyId }, kind, goods, !only);
+      // The document of a dropship moves the sold line too, which counts its kits by the same components
+      const sold = dropship ? goods.flatMap((l) => (l.salesOrderLineId ? [{ id: l.salesOrderLineId, productId: l.productId }] : [])) : [];
+      if (sold.length > 0) await this.kits.freeze(tx, { tenantId, companyId }, 'sales', sold, !only);
+      const demands = await this.kits.demands(tx, kind, goods);
       const posted = await this.ledger.postedForOrderLines(tx, kind === 'sales' ? 'salesOrderLineId' : 'purchaseOrderLineId', goods.map((l) => l.id));
 
-      const lines: LineCreate[] = [];
-      for (const l of goods) {
-        const baseFactor = l.product!.baseUom.conversionFactor;
-        const ordered = toBaseQuantity(l.quantity, l.uom.conversionFactor, baseFactor);
-        const done = only ? ZERO : posted.get(l.id) ?? ZERO;
-        const outstanding = only ? only.get(l.id) ?? ZERO : ordered.sub(done);
+      const lineOf = new Map<string, LineCreate>();
+      for (const d of demands) {
+        const done = only ? ZERO : posted.get(d.key) ?? ZERO;
+        const outstanding = only ? only.get(d.key) ?? ZERO : d.baseQuantity.sub(done);
         if (outstanding.lte(0)) continue;
-        lines.push({
+        lineOf.set(d.key, {
           tenantId,
           companyId,
-          sequence: lines.length + 1,
-          productId: l.productId!,
-          uomId: l.uomId!,
-          plannedQuantity: done.isZero() && !only ? l.quantity : fromBaseQuantity(outstanding, l.uom.conversionFactor, baseFactor),
-          ...(kind === 'sales' ? { salesOrderLineId: l.id } : { purchaseOrderLineId: l.id }),
+          productId: d.productId,
+          uomId: d.uomId,
+          plannedQuantity: done.isZero() && !only ? d.quantity : fromBaseQuantity(outstanding, d.uomFactor, d.baseFactor),
+          ...(kind === 'sales' ? { salesOrderLineId: d.lineId } : { purchaseOrderLineId: d.lineId, ...(dropship ? { salesOrderLineId: goods.find((l) => l.id === d.lineId)!.salesOrderLineId } : {}) }),
         });
       }
-      if (lines.length === 0) return { operation: null, created: false };
+      if (lineOf.size === 0) return { operation: null, created: false };
+
+      // Goods that follow a route of their own get their own chain of documents; the rest takes the standard steps of the warehouse
+      const moving = demands.filter((d) => lineOf.has(d.key));
+      const chains = await this.chainsFor(tx, actor, kind, orderId, moving, Boolean(only));
+      const order = { partnerId, link, scheduledDate, documentRef, shipping };
+      let routed: LinkedOperationRef | null = null;
+      for (const chain of new Map(Array.from(chains.values()).map((c) => [c.key, c])).values()) {
+        const own = moving.filter((d) => chains.get(d.key)?.key === chain.key);
+        const head = await this.createChain(tx, actor, order, locations.warehouseId, chain, own.map((d) => lineOf.get(d.key)!));
+        own.forEach((d) => lineOf.delete(d.key));
+        routed ??= head;
+      }
+      const lines = Array.from(lineOf.values()).map((l, i) => ({ ...l, sequence: i + 1 }));
+      if (lines.length === 0) return { operation: routed, created: true };
 
       // Multi-step routes (Odoo warehouse routes): the warehouse decides how many documents the order creates and in which order.
       //   delivery  ship_only | pick_ship | pick_pack_ship     stock -> (packing) -> output -> customer
@@ -1811,46 +2291,7 @@ export class StockOperationsService {
         ? salesWarehouse
         : await tx.warehouse.findFirst({ where: { companyId, isActive: true, stockLocationId: locations.destinationLocationId } });
       const route = routeWarehouse ? routeSteps(kind, routeWarehouse, locations) : null;
-      if (route && route.length > 1) {
-        const created: Array<{ id: string; documentNumber: string; status: StockOperationStatus; type: StockOperationType }> = [];
-        for (const [i, step] of route.entries()) {
-          const stepNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, step.type);
-          const op = await tx.stockOperation.create({
-            data: {
-              tenantId,
-              companyId,
-              documentNumber: stepNumber,
-              type: step.type,
-              status: 'DRAFT',
-              warehouseId: routeWarehouse!.id,
-              sourceLocationId: step.from,
-              destinationLocationId: step.to,
-              partnerId,
-              ...link,
-              stepNumber: i + 1,
-              totalSteps: route.length,
-              ...(i > 0 ? { chainedPredecessorId: created[i - 1]!.id } : {}),
-              scheduledDate,
-              notes: `${step.label} untuk ${documentRef}`,
-              createdById: actor.userId,
-              lines: { create: lines.map((l) => ({ ...l })) },
-            },
-            select: { id: true, documentNumber: true, status: true, type: true },
-          });
-          created.push(op);
-        }
-        // A first step that takes stock out reserves it now; when stock cannot cover it, it waits as a draft
-        const first = created[0]!;
-        if (OUTGOING_TYPES.includes(first.type) && (await this.reservesAutomatically(tx, first.id))) {
-          if (await this.reserveFor(tx, tenantId, companyId, first.id)) {
-            await tx.stockOperation.update({ where: { id: first.id }, data: { status: 'READY', version: { increment: 1 } } });
-            first.status = 'READY';
-          } else {
-            await tx.stockOperation.update({ where: { id: first.id }, data: { reservationRequestedAt: new Date(), version: { increment: 1 } } });
-          }
-        }
-        return { operation: first, created: true };
-      }
+      if (route && route.length > 1) return { operation: await this.createChain(tx, actor, order, routeWarehouse!.id, { key: null, steps: route }, lines), created: true };
       // Default 1-step operation creation
       const documentNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, type);
       const op = await tx.stockOperation.create({
@@ -1862,6 +2303,7 @@ export class StockOperationsService {
           ...locations,
           partnerId,
           ...link,
+          ...shipping,
           scheduledDate,
           notes: `Dibuat otomatis dari ${documentRef}`,
           createdById: actor.userId,
@@ -1869,16 +2311,7 @@ export class StockOperationsService {
         },
         select: { id: true, documentNumber: true, status: true, type: true },
       });
-      // Odoo reservation method of the type: "at confirmation" reserves now, "manually" waits for Check availability, "by date" for
-      // the scheduler. Short of stock the document waits (as a draft) and reserves again when stock arrives.
-      if (OUTGOING_TYPES.includes(type) && (await this.reservesAutomatically(tx, op.id))) {
-        if (await this.reserveFor(tx, tenantId, companyId, op.id)) {
-          await tx.stockOperation.update({ where: { id: op.id }, data: { status: 'READY', version: { increment: 1 } } });
-          op.status = 'READY';
-        } else {
-          await tx.stockOperation.update({ where: { id: op.id }, data: { reservationRequestedAt: new Date(), version: { increment: 1 } } });
-        }
-      }
+      await this.reserveNew(tx, actor, op);
       return { operation: op, created: true };
     }, TX_OPTIONS);
 
@@ -1888,32 +2321,153 @@ export class StockOperationsService {
         source: kind === 'sales' ? 'SalesOrder' : 'PurchaseOrder',
         orderId,
       });
+      await this.autoBatch.run(tenantId, companyId);
     }
     return result;
   }
 
-  /** Cancel every open operation of an order whose source document was cancelled. Completed operations are kept. */
+  /** Another delivery method on the order is one for the deliveries that did not leave yet */
+  async followShipping(actor: InventoryActor, salesOrderId: string): Promise<void> {
+    const order = await this.prisma.salesOrder.findFirst({ where: { id: salesOrderId, tenantId: actor.tenantId, companyId: actor.companyId }, select: { carrierId: true, courierService: true, courierServiceName: true } });
+    if (!order) return;
+    await this.prisma.stockOperation.updateMany({ where: { salesOrderId, companyId: actor.companyId, type: 'DELIVERY', returnOfId: null, status: { in: ['DRAFT', 'READY'] } }, data: { ...order, version: { increment: 1 } } });
+  }
+
+  /**
+   * Odoo reservation method of the type: "at confirmation" reserves now, "manually" waits for Check availability, "by date" for the
+   * scheduler. Short of stock the document waits (as a draft) and reserves again when stock arrives.
+   */
+  private async reserveNew(tx: Prisma.TransactionClient, { tenantId, companyId }: InventoryActor, op: LinkedOperationRef): Promise<void> {
+    if (!OUTGOING_TYPES.includes(op.type) || !(await this.reservesAutomatically(tx, op.id))) return;
+    const ready = await this.reserveFor(tx, tenantId, companyId, op.id);
+    await tx.stockOperation.update({ where: { id: op.id }, data: { ...(ready ? { status: 'READY' } : { reservationRequestedAt: new Date() }), version: { increment: 1 } } });
+    if (ready) op.status = 'READY';
+  }
+
+  /** One document per step, each waiting (as a draft) for the one before it; the first reserves its stock now. Returns the first. */
+  private async createChain(
+    tx: Prisma.TransactionClient,
+    actor: InventoryActor,
+    order: { partnerId: string; link: { salesOrderId?: string | null; purchaseOrderId?: string }; scheduledDate: Date; documentRef: string; shipping?: OrderShipping },
+    warehouseId: string | null,
+    chain: { key: string | null; steps: RouteStep[] },
+    lines: LineCreate[],
+  ): Promise<LinkedOperationRef> {
+    const { tenantId, companyId } = actor;
+    const { steps } = chain;
+    // A route can pass through another warehouse: its documents belong to the people there
+    const places = chain.key ? await tx.stockLocation.findMany({ where: { id: { in: steps.flatMap((s) => [s.from, s.to]) } }, select: { id: true, warehouseId: true } }) : [];
+    const ownerOf = (s: RouteStep) => places.find((p) => p.id === s.from)?.warehouseId ?? places.find((p) => p.id === s.to)?.warehouseId ?? warehouseId;
+    let first: LinkedOperationRef | null = null;
+    let previous: string | null = null;
+    for (const [i, step] of steps.entries()) {
+      const type = step.operationTypeId ? await tx.operationTypeConfig.findFirst({ where: { id: step.operationTypeId, companyId }, select: { id: true, sequencePrefix: true } }) : null;
+      const daysBefore = steps.slice(i).reduce((sum, s) => sum + (s.leadDays ?? 0), 0);
+      const op: LinkedOperationRef = await tx.stockOperation.create({
+        data: {
+          tenantId,
+          companyId,
+          documentNumber: await this.repo.generateDocumentNumber(tx, tenantId, companyId, step.type, type?.sequencePrefix),
+          type: step.type,
+          status: 'DRAFT',
+          warehouseId: ownerOf(step),
+          operationTypeId: type?.id ?? null,
+          sourceLocationId: step.from,
+          destinationLocationId: step.to,
+          partnerId: order.partnerId,
+          ...order.link,
+          // The steps inside the warehouse need no courier
+          ...(step.type === 'DELIVERY' ? order.shipping : {}),
+          stepNumber: i + 1,
+          totalSteps: steps.length,
+          routeId: step.routeId ?? null,
+          routeKey: chain.key,
+          chainedPredecessorId: previous,
+          scheduledDate: new Date(order.scheduledDate.getTime() - daysBefore * 86_400_000),
+          notes: `${step.label} untuk ${order.documentRef}`,
+          createdById: actor.userId,
+          lines: { create: lines.map((l, n) => ({ ...l, sequence: n + 1 })) },
+        },
+        select: { id: true, documentNumber: true, status: true, type: true },
+      });
+      previous = op.id;
+      first ??= op;
+    }
+    await this.reserveNew(tx, actor, first!);
+    return first!;
+  }
+
+  /**
+   * The demands of an order that do not take the standard steps of the warehouse, by demand key. An order that is edited (`running`)
+   * keeps the steps its goods already have, whatever the routes say today.
+   */
+  private async chainsFor(
+    tx: Prisma.TransactionClient,
+    actor: InventoryActor,
+    kind: OrderKind,
+    orderId: string,
+    demands: StockDemand[],
+    running: boolean,
+  ): Promise<Map<string, { key: string; steps: RouteStep[] }>> {
+    const chains = new Map<string, { key: string; steps: RouteStep[] }>();
+    const settled = new Set<string>();
+    if (running) {
+      const col = kind === 'sales' ? ('salesOrderLineId' as const) : ('purchaseOrderLineId' as const);
+      const ops = await tx.stockOperation.findMany({
+        where: { companyId: actor.companyId, ...orderDocuments(kind, orderId), returnOfId: null, status: { not: 'CANCELLED' } },
+        orderBy: { createdAt: 'asc' },
+        select: { type: true, sourceLocationId: true, destinationLocationId: true, operationTypeId: true, routeId: true, routeKey: true, stepNumber: true, lines: { select: { salesOrderLineId: true, purchaseOrderLineId: true, productId: true } } },
+      });
+      for (const d of demands) {
+        const own = ops.filter((o) => o.lines.some((l) => l[col] === d.lineId && l.productId === d.productId));
+        if (own.length === 0) continue;
+        settled.add(d.key);
+        const key = own[own.length - 1]!.routeKey;
+        if (!key) continue;
+        const steps = new Map(own.filter((o) => o.routeKey === key).map((o) => [o.stepNumber, { type: o.type, from: o.sourceLocationId, to: o.destinationLocationId, label: 'Rute', operationTypeId: o.operationTypeId, routeId: o.routeId }]));
+        chains.set(d.key, { key, steps: Array.from(steps.entries()).sort(([x], [y]) => x - y).map(([, step]) => step) });
+      }
+    }
+    const fresh = demands.filter((d) => !settled.has(d.key));
+    if (fresh.length === 0) return chains;
+    if (kind === 'sales') {
+      for (const [demand, plan] of await this.supplies.chainsOf(tx, actor, orderId, fresh)) chains.set(demand, { key: plan.key!, steps: plan.steps });
+      return chains;
+    }
+    if ((await tx.purchaseOrderLine.count({ where: { id: { in: fresh.map((d) => d.lineId) }, salesOrderLineId: { not: null } } })) === 0) return chains;
+    const { warehouseId } = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: orderId }, select: { warehouseId: true } });
+    const locations = await this.warehouses.resolveOperationLocations(tx, actor.tenantId, actor.companyId, 'RECEIPT', { warehouseId });
+    for (const [lineId, to] of await this.supplies.receivedAt(tx, fresh.map((d) => d.lineId), locations.destinationLocationId, actor.companyId)) {
+      const steps: RouteStep[] = [{ type: 'RECEIPT', from: locations.sourceLocationId, to, label: 'Penerimaan' }];
+      for (const d of fresh.filter((x) => x.lineId === lineId)) chains.set(d.key, { key: stepsKey(steps), steps });
+    }
+    return chains;
+  }
+
   /**
    * The lines of a confirmed order were edited: its open stock documents follow (Odoo: the stock moves of a confirmed order are
    * changed with it). Every step of the route has to move the whole ordered quantity, so what a step still asks for is the ordered
    * quantity minus what that step already moved (for the delivery or receipt step, net of returns, as the order sees it). The open
    * documents of a step are brought to that quantity: a smaller one shrinks their lines (a line that reaches zero goes, a document
    * without lines is cancelled), a larger one grows the last of them, a new line of the order is added. A step that already moved
-   * what was ordered is left alone, so an edit never strands goods in an intermediate location. When the first step has nothing open
+   * what was ordered is left alone, so an edit never strands goods in an intermediate location. Goods with a route of their own have a
+   * chain of documents of their own, and the steps are counted per chain. When the first step has nothing open
    * but still has something to move (the order was delivered in full, then increased), a new chain of documents is created for it.
    * `lineIds` limits the work to the lines whose quantity or product changed: a price edit never creates or changes a document.
    */
   async syncOpenOperationsWithOrder(actor: InventoryActor, kind: OrderKind, orderId: string, lineIds?: string[], allowNew = true): Promise<void> {
     const { tenantId, companyId } = actor;
-    const link = kind === 'sales' ? { salesOrderId: orderId } : { purchaseOrderId: orderId };
+    const link = orderDocuments(kind, orderId);
     const col = kind === 'sales' ? ('salesOrderLineId' as const) : ('purchaseOrderLineId' as const);
     const only = lineIds ? new Set(lineIds) : null;
+    const allocated: AllocationOutcome[] = [];
     // A line removed from the order left the open documents (Inventory's hook): a document without lines has nothing to move
     if (allowNew) {
       await this.prisma.$transaction(async (tx) => {
         const empty = await tx.stockOperation.findMany({ where: { companyId, ...link, status: { in: ['DRAFT', 'READY'] }, returnOfId: null, lines: { none: {} } }, select: { id: true, version: true } });
-        for (const op of empty) await this.cancelLocked(tx, op.id, companyId, op.version, 'The order no longer needs it');
+        for (const op of empty) allocated.push(...(await this.cancelLocked(tx, op.id, companyId, op.version, 'The order no longer needs it')));
       }, TX_OPTIONS);
+      await this.reserveAllocated(actor, allocated.splice(0));
     }
     if (only && only.size === 0) return;
     const freed: Array<{ locationId: string; productIds: string[] }> = [];
@@ -1935,79 +2489,85 @@ export class StockOperationsService {
         uom: { select: { conversionFactor: true } },
       } as const;
       const orderLines = kind === 'sales'
-        ? await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false }, include: lineInclude, orderBy: { sequence: 'asc' } })
+        ? await tx.salesOrderLine.findMany({ where: { salesOrderId: orderId, lineType: 'PRODUCT', isOptional: false, isDropship: false }, include: lineInclude, orderBy: { sequence: 'asc' } })
         : await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: orderId }, include: lineInclude, orderBy: { sequence: 'asc' } });
       const goods = orderLines.filter((l) => Boolean(l.productId && l.uom && l.product?.productType === 'GOODS') && (!only || only.has(l.id)));
       if (goods.length === 0) return;
+      await this.kits.freeze(tx, { tenantId, companyId }, kind, goods, false);
+      const demands = await this.kits.demands(tx, kind, goods);
+      const byLine = new Set(goods.map((g) => g.id));
+      // (a line that was scanned piece by piece is counted in the base unit, whatever the order is in)
+      const demandOf = (l: { productId: string; uomId: string; product: { baseUomId: string }; salesOrderLineId: string | null; purchaseOrderLineId: string | null }) =>
+        demands.find((d) => d.lineId === l[col] && d.productId === l.productId && (d.uomId === l.uomId || l.uomId === l.product.baseUomId));
 
       // What each step already moved, per order line: raw movements of the step; the delivery or receipt step is read net of returns
       const posted = await this.ledger.postedForOrderLines(tx, col, goods.map((l) => l.id));
       const rawCol = Prisma.raw(`l."${col}"`);
-      const moved = await tx.$queryRaw<Array<{ lineId: string; step: number; type: string; qty: Prisma.Decimal }>>`
-        SELECT ${rawCol} AS "lineId", COALESCE(o."stepNumber", 1) AS step, o.type::text AS type, SUM(m."baseQuantity") AS qty
+      const key = this.ledger.orderLineKey(col);
+      const moved = await tx.$queryRaw<Array<{ lineId: string; chain: string; step: number; type: string; qty: Prisma.Decimal }>>`
+        SELECT ${key} AS "lineId", COALESCE(o."routeKey", '') AS chain, COALESCE(o."stepNumber", 1) AS step, o.type::text AS type, SUM(m."baseQuantity") AS qty
         FROM mod_inventory_movements m
         JOIN mod_inventory_operation_lines l ON l.id = m."operationLineId"
         JOIN mod_inventory_operations o ON o.id = m."operationId"
         WHERE ${rawCol} IN (${Prisma.join(goods.map((g) => g.id))}) AND o."returnOfId" IS NULL
-        GROUP BY ${rawCol}, COALESCE(o."stepNumber", 1), o.type`;
-      const flowStep = new Set<number>();
+        GROUP BY 1, 2, 3, 4`;
+      const flows = (type: string) => type === 'DROPSHIP' || type === (kind === 'sales' ? 'DELIVERY' : 'RECEIPT');
+      const flowStep = new Set<string>();
       const movedAt = new Map<string, Prisma.Decimal>();
       for (const r of moved) {
-        if (r.type === 'DELIVERY' || r.type === 'RECEIPT') flowStep.add(Number(r.step));
-        movedAt.set(`${r.lineId}|${Number(r.step)}`, new Prisma.Decimal(r.qty ?? 0));
+        if (flows(r.type)) flowStep.add(`${r.chain}|${Number(r.step)}`);
+        movedAt.set(`${r.lineId}|${r.chain}|${Number(r.step)}`, new Prisma.Decimal(r.qty ?? 0));
       }
 
       const ops = await tx.stockOperation.findMany({
         where: { companyId, ...link, status: { in: ['DRAFT', 'READY'] }, returnOfId: null },
-        include: { lines: { orderBy: { sequence: 'asc' }, include: { uom: { select: { conversionFactor: true } }, product: { select: { baseUom: { select: { conversionFactor: true } } } } } } },
+        include: { lines: { orderBy: { sequence: 'asc' }, include: { uom: { select: { conversionFactor: true } }, product: { select: { baseUomId: true, baseUom: { select: { conversionFactor: true } } } } } } },
         orderBy: { createdAt: 'asc' },
       });
-      for (const op of ops) if (op.type === 'DELIVERY' || op.type === 'RECEIPT') flowStep.add(op.stepNumber ?? 1);
-      const stepOf = (op: { stepNumber: number | null }) => op.stepNumber ?? 1;
-      const steps = Array.from(new Set([1, ...ops.map(stepOf), ...Array.from(movedAt.keys()).map((k) => Number(k.split('|')[1]))])).sort((x, y) => x - y);
+      const routed = await this.chainsFor(tx, actor, kind, orderId, demands, true);
+      const chainOf = (d: StockDemand) => routed.get(d.key)?.key ?? '';
+      const stepOf = (op: { routeKey: string | null; stepNumber: number | null }) => `${op.routeKey ?? ''}|${op.stepNumber ?? 1}`;
+      for (const op of ops) if (flows(op.type)) flowStep.add(stepOf(op));
+      const steps = new Map(ops.map((o) => [stepOf(o), { at: stepOf(o), chain: o.routeKey ?? '', number: o.stepNumber ?? 1 }]));
 
-      const ordered = new Map<string, Prisma.Decimal>();
-      for (const g of goods) ordered.set(g.id, toBaseQuantity(g.quantity, g.uom!.conversionFactor, g.product!.baseUom.conversionFactor));
-      const doneAt = (lineId: string, step: number): Prisma.Decimal =>
-        flowStep.has(step) ? posted.get(lineId) ?? ZERO : movedAt.get(`${lineId}|${step}`) ?? ZERO;
-      const targetAt = (lineId: string, step: number): Prisma.Decimal => {
-        const left = ordered.get(lineId)!.sub(doneAt(lineId, step));
+      const doneAt = (demand: string, step: string): Prisma.Decimal =>
+        flowStep.has(step) ? posted.get(demand) ?? ZERO : movedAt.get(`${demand}|${step}`) ?? ZERO;
+      const targetAt = (d: StockDemand, step: string): Prisma.Decimal => {
+        const left = d.baseQuantity.sub(doneAt(d.key, step));
         return left.gt(0) ? left : ZERO;
       };
 
       // The first step has to move what is left but nothing is open there: a new chain of documents is needed for it
-      const firstOps = ops.filter((o) => stepOf(o) === 1);
-      if (allowNew && firstOps.length === 0) {
-        for (const g of goods) {
-          const t = targetAt(g.id, 1);
-          if (t.gt(0)) newChain.set(g.id, t);
+      if (allowNew) {
+        for (const d of demands) {
+          const first = `${chainOf(d)}|1`;
+          if (ops.some((o) => stepOf(o) === first)) continue;
+          const t = targetAt(d, first);
+          if (t.gt(0)) newChain.set(d.key, t);
         }
       }
 
-      for (const step of steps) {
-        const stepOps = ops.filter((o) => stepOf(o) === step);
-        if (stepOps.length === 0) continue;
+      for (const step of Array.from(steps.values()).sort((x, y) => x.number - y.number)) {
+        const stepOps = ops.filter((o) => stepOf(o) === step.at);
         const touched = new Set<string>();
         const nextSequence = new Map(stepOps.map((o) => [o.id, o.lines.reduce((m, l) => Math.max(m, l.sequence), 0)]));
-        for (const g of goods) {
-          if (newChain.has(g.id)) continue; // the new chain takes it; the rest is settled by the second pass
-          const baseFactor = g.product!.baseUom.conversionFactor;
-          // A line whose product or unit was changed on the order: its document line is replaced by one of the new product
-          for (const op of stepOps) {
-            const stale = op.lines.filter((l) => l[col] === g.id && (l.productId !== g.productId || l.uomId !== g.uomId));
-            for (const l of stale) {
-              await tx.stockOperationLine.delete({ where: { id: l.id } });
-              op.lines.splice(op.lines.indexOf(l), 1);
-              touched.add(op.id);
-            }
+        // A line whose product, unit or kit recipe was changed: its document line is replaced by one of the new product
+        for (const op of stepOps) {
+          for (const l of op.lines.filter((x) => byLine.has(x[col] ?? '') && !demandOf(x))) {
+            await tx.stockOperationLine.delete({ where: { id: l.id } });
+            op.lines.splice(op.lines.indexOf(l), 1);
+            touched.add(op.id);
           }
+        }
+        for (const d of demands) {
+          if (chainOf(d) !== step.chain || newChain.has(d.key)) continue; // the new chain takes it; the rest is settled by the second pass
           const baseOf = (l: (typeof stepOps)[number]['lines'][number]) => toBaseQuantity(l.plannedQuantity, l.uom.conversionFactor, l.product.baseUom.conversionFactor);
-          const open = stepOps.reduce((sum, op) => op.lines.filter((l) => l[col] === g.id).reduce((s2, l) => s2.add(baseOf(l)), sum), ZERO);
-          const delta = targetAt(g.id, step).sub(open);
+          const open = stepOps.reduce((sum, op) => op.lines.filter((l) => demandOf(l) === d).reduce((s2, l) => s2.add(baseOf(l)), sum), ZERO);
+          const delta = targetAt(d, step.at).sub(open);
           if (delta.isZero()) continue;
           if (delta.gt(0)) {
             const op = stepOps[stepOps.length - 1]!;
-            const lines = op.lines.filter((l) => l[col] === g.id);
+            const lines = op.lines.filter((l) => demandOf(l) === d);
             const unpinned = [...lines].reverse().find((l) => !l.lotId);
             if (unpinned) {
               const plus = fromBaseQuantity(delta, unpinned.uom.conversionFactor, unpinned.product.baseUom.conversionFactor);
@@ -2016,14 +2576,14 @@ export class StockOperationsService {
               const seq = (nextSequence.get(op.id) ?? 0) + 1;
               nextSequence.set(op.id, seq);
               await tx.stockOperationLine.create({
-                data: { tenantId, companyId, operationId: op.id, sequence: seq, productId: g.productId!, uomId: g.uomId!, plannedQuantity: fromBaseQuantity(delta, g.uom!.conversionFactor, baseFactor), [col]: g.id },
+                data: { tenantId, companyId, operationId: op.id, sequence: seq, productId: d.productId, uomId: d.uomId, plannedQuantity: fromBaseQuantity(delta, d.uomFactor, d.baseFactor), ...(op.type === 'DROPSHIP' ? { salesOrderLineId: (goods.find((g) => g.id === d.lineId) as { salesOrderLineId?: string | null }).salesOrderLineId ?? null } : {}), [col]: d.lineId },
               });
             }
             touched.add(op.id);
           } else {
             let cut = delta.neg();
             for (const op of [...stepOps].reverse()) {
-              for (const l of [...op.lines.filter((x) => x[col] === g.id)].reverse()) {
+              for (const l of [...op.lines.filter((x) => demandOf(x) === d)].reverse()) {
                 if (cut.lte(0)) break;
                 const have = baseOf(l);
                 if (have.lte(cut)) {
@@ -2042,7 +2602,7 @@ export class StockOperationsService {
         for (const op of stepOps) {
           if (!touched.has(op.id)) continue;
           if ((await tx.stockOperationLine.count({ where: { operationId: op.id } })) === 0) {
-            await this.cancelLocked(tx, op.id, companyId, op.version, 'The order no longer needs it');
+            allocated.push(...(await this.cancelLocked(tx, op.id, companyId, op.version, 'The order no longer needs it')));
             continue;
           }
           const heldStock = OUTGOING_TYPES.includes(op.type) && (op.status === 'READY' || Boolean(op.reservationRequestedAt) || (await tx.stockReservation.count({ where: { operationLine: { operationId: op.id }, status: 'ACTIVE' } })) > 0);
@@ -2061,6 +2621,7 @@ export class StockOperationsService {
       }
     }, TX_OPTIONS);
 
+    await this.reserveAllocated(actor, allocated);
     if (newChain.size > 0) {
       try {
         await this.ensureOperationForOrder(actor, kind, orderId, newChain);
@@ -2074,8 +2635,9 @@ export class StockOperationsService {
     for (const f of freed) await this.assignWaiting(actor, [f.locationId], f.productIds);
   }
 
+  /** Cancel every open operation of an order whose source document was cancelled. Completed operations are kept. */
   async cancelOpenOperationsForOrder(actor: InventoryActor, kind: OrderKind, orderId: string): Promise<number> {
-    const link = kind === 'sales' ? { salesOrderId: orderId } : { purchaseOrderId: orderId };
+    const link = orderDocuments(kind, orderId);
     const open = await this.prisma.stockOperation.findMany({
       where: { tenantId: actor.tenantId, companyId: actor.companyId, ...link, status: { in: ['DRAFT', 'READY'] } },
       select: { id: true },
@@ -2089,12 +2651,14 @@ export class StockOperationsService {
           select: { status: true, version: true, documentNumber: true, sourceLocationId: true, lines: { select: { productId: true } } },
         });
         if (op.status !== 'DRAFT' && op.status !== 'READY') return null;
-        await this.cancelLocked(tx, id, actor.companyId, op.version, 'Source order cancelled');
-        return { documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: op.lines.map((l) => l.productId) };
+        const allocated = await this.cancelLocked(tx, id, actor.companyId, op.version, 'Source order cancelled');
+        return { allocated, documentNumber: op.documentNumber, locationId: op.sourceLocationId, productIds: op.lines.map((l) => l.productId) };
       }, TX_OPTIONS);
       if (done) {
         cancelled++;
         await this.log(actor, 'inventory.operation.cancelled', id, { documentNumber: done.documentNumber, reason: 'source order cancelled' });
+        await this.autoBatch.settle(id);
+        await this.reserveAllocated(actor, done.allocated);
         await this.assignWaiting(actor, [done.locationId], done.productIds);
       }
     }
@@ -2127,7 +2691,8 @@ export class StockOperationsService {
     if (res.count === 0) throw new ConflictException(CONCURRENCY_MESSAGE);
   }
 
-  private async cancelLocked(tx: Prisma.TransactionClient, id: string, companyId: string, version: number, reason: string): Promise<void> {
+  /** Returns the documents that waited for the goods of the cancelled ones: see reserveAllocated */
+  private async cancelLocked(tx: Prisma.TransactionClient, id: string, companyId: string, version: number, reason: string): Promise<AllocationOutcome[]> {
     await this.releaseReservations(tx, id, 'RELEASED');
     await this.bumpStatus(tx, id, companyId, version, ['DRAFT', 'READY'], {
       status: 'CANCELLED',
@@ -2140,25 +2705,9 @@ export class StockOperationsService {
       where: { chainedPredecessorId: id, companyId, status: { in: ['DRAFT', 'READY'] } },
       select: { id: true, version: true },
     });
-    for (const s of next) await this.cancelLocked(tx, s.id, companyId, s.version, 'The previous step was cancelled');
-  }
-
-  /**
-   * Reserves what an outgoing operation can get at its source location (see reserveLines). True when everything is reserved;
-   * otherwise the partial reservation is kept and the caller marks the operation as waiting.
-   */
-  /** Where a line takes its stock from under the source location (see StockLedgerRepository.freePieces) */
-  private piecesFromLocations(
-    tx: Prisma.TransactionClient,
-    companyId: string,
-    sourceLocationId: string,
-    productId: string,
-    lotId: string | null,
-    base: Prisma.Decimal,
-    operationId: string,
-    takenSoFar: Map<string, Prisma.Decimal>,
-  ): Promise<Array<{ locationId: string; base: Prisma.Decimal }>> {
-    return this.ledger.freePieces(tx, companyId, sourceLocationId, productId, lotId, base, operationId, takenSoFar);
+    const allocated = await this.allocations.drop(tx, companyId, id);
+    for (const s of next) allocated.push(...(await this.cancelLocked(tx, s.id, companyId, s.version, 'The previous step was cancelled')));
+    return allocated;
   }
 
   /**
@@ -2170,24 +2719,27 @@ export class StockOperationsService {
     companyId: string,
     source: string,
     lines: L[],
-  ): Promise<Array<L & { fromLocationId: string | null; srcIndex: number }>> {
-    if ((await this.ledger.subtreeIds(tx, companyId, source)).length <= 1) return lines.map((l, i) => ({ ...l, fromLocationId: null, srcIndex: i }));
+  ): Promise<Array<L & { fromLocationId: string | null; packageId: string | null; srcIndex: number }>> {
+    const places = await this.ledger.subtreeIds(tx, companyId, source);
+    if (places.length <= 1 && (await this.ledger.packaged(tx, companyId, { locationIds: places, productIds: lines.map((l) => l.productId) })).length === 0) {
+      return lines.map((l, i) => ({ ...l, fromLocationId: null, packageId: null, srcIndex: i }));
+    }
     const taken = new Map<string, Prisma.Decimal>();
-    const rows: Array<L & { fromLocationId: string | null; srcIndex: number }> = [];
+    const rows: Array<L & { fromLocationId: string | null; packageId: string | null; srcIndex: number }> = [];
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i]!;
       const pieces = await this.ledger.freePieces(tx, companyId, source, l.productId, l.lotId ?? null, l.base, undefined, taken);
       const got = pieces.reduce((sum, x) => sum.add(x.base), ZERO);
-      if (l.base.gt(got)) pieces.push({ locationId: source, base: l.base.sub(got) });
+      if (l.base.gt(got)) pieces.push({ locationId: source, packageId: null, base: l.base.sub(got) });
       if (pieces.length === 1 && pieces[0]!.locationId === source) {
-        rows.push({ ...l, fromLocationId: null, srcIndex: i });
+        rows.push({ ...l, fromLocationId: null, packageId: pieces[0]!.packageId, srcIndex: i });
         continue;
       }
       let allocated = ZERO;
       pieces.forEach((p, k) => {
         const quantity = k === pieces.length - 1 ? l.quantity.sub(allocated) : l.quantity.mul(p.base).div(l.base);
         allocated = allocated.add(quantity);
-        rows.push({ ...l, quantity, base: p.base, fromLocationId: p.locationId === source ? null : p.locationId, srcIndex: i });
+        rows.push({ ...l, quantity, base: p.base, fromLocationId: p.locationId === source ? null : p.locationId, packageId: p.packageId, srcIndex: i });
       });
     }
     return rows;
@@ -2195,12 +2747,9 @@ export class StockOperationsService {
 
   /** Whether the operation type reserves stock for this operation by itself right now (an incoming operation has nothing to reserve) */
   private async reservesAutomatically(tx: Prisma.TransactionClient, operationId: string): Promise<boolean> {
-    const op = await tx.stockOperation.findUnique({ where: { id: operationId }, select: { companyId: true, type: true, warehouseId: true, scheduledDate: true } });
+    const op = await tx.stockOperation.findUnique({ where: { id: operationId }, select: { companyId: true, type: true, warehouseId: true, operationTypeId: true, scheduledDate: true } });
     if (!op || !OUTGOING_TYPES.includes(op.type)) return true;
-    const config = await tx.operationTypeConfig.findFirst({
-      where: { companyId: op.companyId, type: op.type, isActive: true, ...(op.warehouseId ? { warehouseId: op.warehouseId } : {}) },
-      orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-    });
+    const config = await this.repo.typeConfigOf(tx, op);
     return reservationDue(config, op.scheduledDate, new Date());
   }
 
@@ -2225,7 +2774,7 @@ export class StockOperationsService {
           scheduledDate: { lte: new Date(Date.now() + cfg.reservationDaysBefore * 86_400_000) },
         },
         select: { id: true, tenantId: true, companyId: true },
-        orderBy: { scheduledDate: 'asc' },
+        orderBy: [{ isUrgent: 'desc' }, { scheduledDate: 'asc' }],
         take: 200,
       });
       for (const o of due) {
@@ -2250,10 +2799,15 @@ export class StockOperationsService {
           this.logger.warn(`Could not reserve operation ${o.id} by date: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+      if (due.length) await this.autoBatch.run(cfg.tenantId, cfg.companyId);
     }
     return reserved;
   }
 
+  /**
+   * Reserves what an outgoing operation can get at its source location (see reserveLines). True when everything is reserved;
+   * otherwise the partial reservation is kept and the caller marks the operation as waiting.
+   */
   private async reserveFor(tx: Prisma.TransactionClient, tenantId: string, companyId: string, operationId: string): Promise<boolean> {
     return (await this.reserveLines(tx, { tenantId, companyId, userId: null }, operationId)).complete;
   }
@@ -2276,11 +2830,12 @@ export class StockOperationsService {
     required: Map<string, Prisma.Decimal>,
     lines: Array<{ productId: string; product: { name: string; baseUom: { symbol: string } } }>,
     ownHold?: { type: string; id: string },
+    ownerId?: string | null,
   ): Promise<void> {
     const productIds = Array.from(required.keys());
     const [onHand, reserved, location] = await Promise.all([
-      this.ledger.onHandAtLocation(tx, companyId, locationId, productIds),
-      this.ledger.reservedAtLocation(tx, companyId, locationId, productIds, operationId, ownHold),
+      this.ledger.onHandAtLocation(tx, companyId, locationId, productIds, { ownerId }),
+      this.ledger.reservedAtLocation(tx, companyId, locationId, productIds, operationId, ownHold, { ownerId }),
       tx.stockLocation.findUniqueOrThrow({ where: { id: locationId }, select: { code: true } }),
     ]);
     const shortages: string[] = [];
@@ -2294,7 +2849,28 @@ export class StockOperationsService {
       }
     }
     if (shortages.length > 0) {
-      throw new BadRequestException(`Insufficient stock at location ${location.code}: ${shortages.join('; ')}`);
+      throw new BadRequestException(`Insufficient stock${ownerId ? ' of this owner' : ''} at location ${location.code}: ${shortages.join('; ')}`);
+    }
+  }
+
+  /** An untracked product has to be in the (sub-)location a line takes it from, not only somewhere under the source (a lot is checked per line) */
+  private async assertInPlace(
+    tx: Prisma.TransactionClient,
+    op: { id: string; companyId: string; ownerId: string | null; sourceLocationId: string; lines: Array<{ id: string; productId: string; sourceLocationId: string | null; product: { name: string } }> },
+    movements: Prisma.StockMovementCreateManyInput[],
+  ): Promise<void> {
+    if (!op.lines.some((l) => l.sourceLocationId)) return;
+    const taken = new Map<string, { m: Prisma.StockMovementCreateManyInput; base: Prisma.Decimal }>();
+    for (const m of movements) {
+      if (m.lotId) continue;
+      const key = `${m.productId}|${m.sourceLocationId}`;
+      taken.set(key, { m, base: (taken.get(key)?.base ?? ZERO).add(m.baseQuantity as Prisma.Decimal) });
+    }
+    for (const { m, base } of taken.values()) {
+      const free = await this.ledger.freeAt(tx, op.companyId, m.sourceLocationId, m.productId, null, op.id, op.ownerId);
+      if (base.lte(free)) continue;
+      const place = await tx.stockLocation.findUniqueOrThrow({ where: { id: m.sourceLocationId }, select: { code: true } });
+      throw new BadRequestException(`Only ${formatQuantity(Prisma.Decimal.max(free, ZERO))} of "${op.lines.find((l) => l.productId === m.productId)?.product.name}" is at ${place.code}`);
     }
   }
 
@@ -2302,41 +2878,42 @@ export class StockOperationsService {
   private async assertWithinOrder(
     tx: Prisma.TransactionClient,
     actor: InventoryActor,
-    op: { salesOrderId: string | null; purchaseOrderId: string | null; lines: Array<{ id: string; salesOrderLineId: string | null; purchaseOrderLineId: string | null; product: { name: string; baseUom: { symbol: string; conversionFactor: Prisma.Decimal } } }> },
+    kind: OrderKind,
+    orderId: string,
+    lines: Array<{ id: string; productId: string; salesOrderLineId: string | null; purchaseOrderLineId: string | null; product: { name: string; baseUom: { symbol: string; conversionFactor: Prisma.Decimal } } }>,
     movements: Prisma.StockMovementCreateManyInput[],
   ): Promise<void> {
-    const isSales = Boolean(op.salesOrderId);
+    const isSales = kind === 'sales';
     const locked = isSales
-      ? await this.ledger.lockSalesOrder(tx, actor.tenantId, actor.companyId, op.salesOrderId!)
-      : await this.ledger.lockPurchaseOrder(tx, actor.tenantId, actor.companyId, op.purchaseOrderId!);
+      ? await this.ledger.lockSalesOrder(tx, actor.tenantId, actor.companyId, orderId)
+      : await this.ledger.lockPurchaseOrder(tx, actor.tenantId, actor.companyId, orderId);
     if (!locked || locked.status !== 'CONFIRMED') {
       throw new BadRequestException('The source order is no longer CONFIRMED');
     }
 
-    const thisOperation = new Map<string, Prisma.Decimal>();
-    for (const m of movements) {
-      const line = op.lines.find((l) => l.id === m.operationLineId)!;
-      const orderLineId = isSales ? line.salesOrderLineId : line.purchaseOrderLineId;
-      if (!orderLineId) continue;
-      thisOperation.set(orderLineId, (thisOperation.get(orderLineId) ?? ZERO).add(m.baseQuantity as Prisma.Decimal));
-    }
-    if (thisOperation.size === 0) return;
-
-    const ids = Array.from(thisOperation.keys());
+    const col = isSales ? 'salesOrderLineId' : 'purchaseOrderLineId';
+    const ids = Array.from(new Set(lines.map((l) => l[col]).filter((v): v is string => Boolean(v))));
+    if (ids.length === 0) return;
+    const include = { uom: { select: { conversionFactor: true } }, product: { select: { baseUom: { select: { conversionFactor: true } } } } } as const;
     const orderLines = isSales
-      ? await tx.salesOrderLine.findMany({ where: { id: { in: ids }, salesOrderId: op.salesOrderId! }, select: { id: true, quantity: true, uom: { select: { conversionFactor: true } } } })
-      : await tx.purchaseOrderLine.findMany({ where: { id: { in: ids }, purchaseOrderId: op.purchaseOrderId! }, select: { id: true, quantity: true, uom: { select: { conversionFactor: true } } } });
-    const posted = await this.ledger.postedForOrderLines(tx, isSales ? 'salesOrderLineId' : 'purchaseOrderLineId', ids);
+      ? await tx.salesOrderLine.findMany({ where: { id: { in: ids }, salesOrderId: orderId }, include })
+      : await tx.purchaseOrderLine.findMany({ where: { id: { in: ids }, purchaseOrderId: orderId }, include });
+    const demands = await this.kits.demands(tx, kind, orderLines.filter((l) => l.uom && l.product));
+    const posted = await this.ledger.postedForOrderLines(tx, col, ids);
 
-    for (const [orderLineId, qty] of thisOperation) {
-      const orderLine = orderLines.find((l) => l.id === orderLineId);
-      const line = op.lines.find((l) => (isSales ? l.salesOrderLineId : l.purchaseOrderLineId) === orderLineId)!;
-      if (!orderLine || !orderLine.uom) throw new BadRequestException('Source order line not found');
-      const ordered = toBaseQuantity(orderLine.quantity, orderLine.uom.conversionFactor, line.product.baseUom.conversionFactor);
-      const remaining = ordered.sub(posted.get(orderLineId) ?? ZERO);
-      if (qty.gt(remaining)) {
+    const thisOperation = new Map<StockDemand, { quantity: Prisma.Decimal; product: (typeof lines)[number]['product'] }>();
+    for (const m of movements) {
+      const line = lines.find((l) => l.id === m.operationLineId)!;
+      if (!line[col]) continue;
+      const demand = demands.find((d) => d.key === line[col] || d.key === `${line[col]}|${line.productId}`);
+      if (!demand) throw new BadRequestException('Source order line not found');
+      thisOperation.set(demand, { product: line.product, quantity: (thisOperation.get(demand)?.quantity ?? ZERO).add(m.baseQuantity as Prisma.Decimal) });
+    }
+    for (const [demand, { quantity, product }] of thisOperation) {
+      const remaining = demand.baseQuantity.sub(posted.get(demand.key) ?? ZERO);
+      if (quantity.gt(remaining)) {
         throw new BadRequestException(
-          `The quantity of "${line.product.name}" exceeds the remaining order quantity: remaining ${formatQuantity(Prisma.Decimal.max(remaining, ZERO))} ${line.product.baseUom.symbol}, done ${formatQuantity(qty)} ${line.product.baseUom.symbol}. Over-${isSales ? 'delivery' : 'receipt'} is not allowed.`,
+          `The quantity of "${product.name}" exceeds the remaining order quantity: remaining ${formatQuantity(Prisma.Decimal.max(remaining, ZERO))} ${product.baseUom.symbol}, done ${formatQuantity(quantity)} ${product.baseUom.symbol}. Over-${isSales ? 'delivery' : 'receipt'} is not allowed.`,
         );
       }
     }
@@ -2349,7 +2926,9 @@ export class StockOperationsService {
     return partner.id;
   }
 
-  private async buildLines(tenantId: string, companyId: string, type: StockOperationType, input: StockOperationLineDto[]): Promise<LineCreate[]> {
+  private async buildLines(tenantId: string, companyId: string, type: StockOperationType, entered: StockOperationLineDto[]): Promise<LineCreate[]> {
+    // (a count is of what is on the shelf: a kit entered there stays what it is)
+    const input = type === 'ADJUSTMENT' ? entered : await this.kits.expand(this.prisma, { tenantId, companyId }, entered);
     const [products, uoms] = await Promise.all([
       this.prisma.product.findMany({
         where: { id: { in: input.map((l) => l.productId) }, tenantId, companyId, isActive: true },
@@ -2357,6 +2936,11 @@ export class StockOperationsService {
       }),
       this.prisma.uom.findMany({ where: { id: { in: input.map((l) => l.uomId) }, tenantId, isActive: true }, select: { id: true, name: true, categoryId: true, roundingPrecision: true } }),
     ]);
+
+    const packageIds = Array.from(new Set(input.flatMap((l) => [l.packageId, l.resultPackageId]).filter((v): v is string => Boolean(v))));
+    if (packageIds.length > 0 && (await this.prisma.stockPackage.count({ where: { id: { in: packageIds }, tenantId, companyId } })) !== packageIds.length) {
+      throw new BadRequestException('Package not found in this company');
+    }
 
     const seen = new Set<string>();
     return input.map((l, idx) => {
@@ -2382,7 +2966,7 @@ export class StockOperationsService {
           );
         }
         seen.add(countKey);
-        if (l.countedQuantity === undefined || l.countedQuantity === null) {
+        if (l.countedQuantity === undefined) {
           throw new BadRequestException(`The counted quantity for "${product.name}" is required`);
         }
         return {
@@ -2393,13 +2977,16 @@ export class StockOperationsService {
           uomId: uom.id,
           plannedQuantity: ZERO,
           doneQuantity: ZERO,
-          countedQuantity: roundToPrecision(new Prisma.Decimal(l.countedQuantity), uom.roundingPrecision),
+          // null: on the list, not counted yet
+          countedQuantity: l.countedQuantity === null ? null : roundToPrecision(new Prisma.Decimal(l.countedQuantity), uom.roundingPrecision),
           lotId: l.lotId || null,
           lotNumberSnapshot: l.lotNumber?.trim() || null,
         };
       }
 
       if (!(l.plannedQuantity > 0)) throw new BadRequestException(`The planned quantity of "${product.name}" must be greater than 0`);
+      if (l.packageId && !OUTGOING_TYPES.includes(type)) throw new BadRequestException('Goods that come in cannot be taken out of a package: choose the package they go into');
+      if (l.packageId && product.trackingMethod !== 'NONE' && !l.lotId) throw new BadRequestException(`Choose the lot or serial of "${product.name}" that is taken out of the package`);
       // Quantities are kept to the precision of the unit (Odoo rounds to the unit's rounding)
       const plannedRounded = roundToPrecision(new Prisma.Decimal(l.plannedQuantity), uom.roundingPrecision);
       if (!plannedRounded.gt(0)) throw new BadRequestException(`The planned quantity of "${product.name}" is smaller than what the unit "${uom.name}" can count (${uom.roundingPrecision.toString()})`);
@@ -2413,6 +3000,8 @@ export class StockOperationsService {
         doneQuantity: roundToPrecision(new Prisma.Decimal(l.doneQuantity ?? 0), uom.roundingPrecision),
         lotId: l.lotId || null,
         lotNumberSnapshot: l.lotNumber?.trim() || null,
+        packageId: l.packageId || null,
+        resultPackageId: l.resultPackageId || null,
       };
     });
   }
@@ -2437,12 +3026,16 @@ export class StockOperationsService {
           where: { status: { not: 'CANCELLED' } },
           include: { lines: true },
         },
+        purchaseOrder: { select: { dropshipContactId: true } },
       },
     });
 
     if (!sourceOp) throw new NotFoundException('Stock operation not found');
     if (sourceOp.status !== 'DONE') {
       throw new BadRequestException('Only completed (DONE) operations can be returned');
+    }
+    if (sourceOp.sourceLocationId === sourceOp.destinationLocationId) {
+      throw new BadRequestException('Unpacking moved nothing, so there is nothing to return. Put the goods in a package again instead.');
     }
     if (sourceOp.type === 'ADJUSTMENT') {
       throw new BadRequestException('Inventory adjustments cannot be returned. Create a new adjustment instead.');
@@ -2458,6 +3051,12 @@ export class StockOperationsService {
     if (sourceOp.type === 'INTERNAL_TRANSFER' && (sourceOp.salesOrderId || sourceOp.purchaseOrderId)) {
       throw new BadRequestException('A pick, pack or storage step of an order cannot be returned. Return the delivery or receipt of the order instead.');
     }
+
+    if (dto.toWarehouseId && sourceOp.type !== 'DROPSHIP') throw new BadRequestException('Only dropshipped goods can come back to another place than they left');
+    const ownWarehouse = dto.toWarehouseId
+      ? await this.prisma.warehouse.findFirst({ where: { id: dto.toWarehouseId, tenantId, companyId, isActive: true }, select: { id: true, stockLocationId: true } })
+      : null;
+    if (dto.toWarehouseId && !ownWarehouse?.stockLocationId) throw new BadRequestException('The warehouse was not found');
 
     let returnType: StockOperationType;
     let sourceLocationId: string;
@@ -2476,6 +3075,16 @@ export class StockOperationsService {
       returnType = route ? 'INTERNAL_TRANSFER' : 'DELIVERY';
       sourceLocationId = sourceOp.destinationLocationId; // Internal warehouse location
       destinationLocationId = route ? route.destinationLocationId : sourceOp.sourceLocationId; // Subcontractor / Supplier location
+    } else if (ownWarehouse) {
+      // The customer sends the goods to us: the sale is undone, the purchase stays and the goods become our stock
+      returnType = 'RECEIPT';
+      sourceLocationId = sourceOp.destinationLocationId;
+      destinationLocationId = ownWarehouse.stockLocationId!;
+    } else if (sourceOp.type === 'DROPSHIP') {
+      // The customer sends the goods straight back to the vendor
+      returnType = 'DROPSHIP';
+      sourceLocationId = sourceOp.destinationLocationId;
+      destinationLocationId = sourceOp.sourceLocationId;
     } else if (sourceOp.type === 'INTERNAL_TRANSFER') {
       // Internal Transfer -> Reversed Internal Transfer
       returnType = 'INTERNAL_TRANSFER';
@@ -2484,6 +3093,22 @@ export class StockOperationsService {
     } else {
       throw new BadRequestException(`Operation type ${sourceOp.type} cannot be returned`);
     }
+
+    // Odoo return_picking_type_id: the return takes the numbering and, when goods come in, the location of the return type
+    const sourceType = sourceOp.operationTypeId
+      ? await this.prisma.operationTypeConfig.findFirst({ where: { id: sourceOp.operationTypeId, companyId }, select: { returnOperationTypeId: true } })
+      : await this.prisma.operationTypeConfig.findFirst({
+          where: { companyId, type: sourceOp.type, isActive: true, ...(sourceOp.warehouseId ? { warehouseId: sourceOp.warehouseId } : {}) },
+          orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+          select: { returnOperationTypeId: true },
+        });
+    const returnConfig = sourceType?.returnOperationTypeId
+      ? await this.prisma.operationTypeConfig.findFirst({
+          where: { id: sourceType.returnOperationTypeId, companyId, type: returnType, isActive: true },
+          select: { id: true, sequencePrefix: true, defaultDestinationLocation: { select: { id: true, isActive: true } } },
+        })
+      : null;
+    if (returnType === 'RECEIPT' && returnConfig?.defaultDestinationLocation?.isActive) destinationLocationId = returnConfig.defaultDestinationLocation.id;
 
     const alreadyReturnedMap = new Map<string, Prisma.Decimal>();
     for (const ret of sourceOp.returns) {
@@ -2498,6 +3123,16 @@ export class StockOperationsService {
 
     const returnLinesData: Prisma.StockOperationLineCreateManyOperationInput[] = [];
     const sourceLinesMap = new Map(sourceOp.lines.map((l) => [l.id, l]));
+
+    // Goods that come back from outside come out of the package they left in, as long as it still holds them
+    const stillPacked = new Set<string>();
+    if (!OUTGOING_TYPES.includes(returnType)) {
+      const sentIn = Array.from(new Set(sourceOp.lines.flatMap((l) => l.resultPackageId ?? [])));
+      const contents = await this.ledger.packaged(this.prisma, companyId, { packageIds: sentIn, locationIds: [sourceLocationId] });
+      for (const l of sourceOp.lines) {
+        if (contents.some((c) => c.packageId === l.resultPackageId && c.productId === l.productId && c.lotId === l.lotId && c.ownerId === sourceOp.ownerId)) stillPacked.add(l.id);
+      }
+    }
 
     const requestedLines = dto.lines.map((l) => l.lineId);
     if (new Set(requestedLines).size !== requestedLines.length) {
@@ -2547,8 +3182,9 @@ export class StockOperationsService {
         lotId: sourceLine.lotId,
         lotNumberSnapshot: sourceLine.lotNumberSnapshot,
         returnOfLineId: sourceLine.id,
+        packageId: stillPacked.has(sourceLine.id) ? sourceLine.resultPackageId : null,
         salesOrderLineId: sourceLine.salesOrderLineId,
-        purchaseOrderLineId: sourceLine.purchaseOrderLineId,
+        purchaseOrderLineId: ownWarehouse ? null : sourceLine.purchaseOrderLineId,
       });
     }
 
@@ -2574,20 +3210,22 @@ export class StockOperationsService {
         }
       }
 
-      const documentNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, returnType);
+      const documentNumber = await this.repo.generateDocumentNumber(tx, tenantId, companyId, returnType, returnConfig?.sequencePrefix);
       const created = await tx.stockOperation.create({
         data: {
           tenantId,
           companyId,
           documentNumber,
           type: returnType,
+          operationTypeId: returnConfig?.id ?? null,
           status: 'DRAFT',
-          warehouseId: sourceOp.warehouseId,
+          warehouseId: ownWarehouse?.id ?? sourceOp.warehouseId,
           sourceLocationId,
           destinationLocationId,
-          partnerId: sourceOp.partnerId,
+          partnerId: ownWarehouse ? (sourceOp.purchaseOrder?.dropshipContactId ?? null) : sourceOp.partnerId,
+          ownerId: sourceOp.ownerId,
           salesOrderId: sourceOp.salesOrderId,
-          purchaseOrderId: sourceOp.purchaseOrderId,
+          purchaseOrderId: ownWarehouse ? null : sourceOp.purchaseOrderId,
           returnOfId: sourceOp.id,
           origin: `Return of ${sourceOp.documentNumber}`,
           notes: dto.notes?.trim() || `Return of ${sourceOp.documentNumber}`,

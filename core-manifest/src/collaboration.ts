@@ -206,6 +206,8 @@ export interface DocumentMailLogSummaryDto {
   sentAt: string;
   hasAttachment: boolean;
   attachmentName?: string | null;
+  /** FAILED: the mail server did not accept it */
+  status: 'SENT' | 'FAILED';
 }
 
 export interface DocumentChatterFeedDto {

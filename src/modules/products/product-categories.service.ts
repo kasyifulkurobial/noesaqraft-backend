@@ -122,6 +122,7 @@ export class ProductCategoriesService {
           : null,
         costingMethod: c.costingMethod,
         valuationMode: c.valuationMode,
+      removalStrategy: c.removalStrategy as ProductCategoryDto['removalStrategy'],
         isActive: c.isActive,
         productCount: totalCountById.get(c.id) ?? c._count.products,
         createdAt: c.createdAt.toISOString(),
@@ -248,6 +249,7 @@ export class ProductCategoriesService {
           avataxCategoryId: dto.avataxCategoryId || null,
           costingMethod: dto.costingMethod || 'AVCO',
           valuationMode: dto.valuationMode || 'AUTOMATED',
+          removalStrategy: dto.removalStrategy ?? null,
           isActive: true,
         },
         include: {
@@ -284,6 +286,7 @@ export class ProductCategoriesService {
         : null,
       costingMethod: created.costingMethod,
       valuationMode: created.valuationMode,
+      removalStrategy: created.removalStrategy as ProductCategoryDto['removalStrategy'],
       isActive: created.isActive,
       productCount: 0,
       createdAt: created.createdAt.toISOString(),
@@ -331,6 +334,7 @@ export class ProductCategoriesService {
     if (dto.isActive !== undefined) updateData.isActive = dto.isActive;
     if (dto.costingMethod !== undefined) updateData.costingMethod = dto.costingMethod;
     if (dto.valuationMode !== undefined) updateData.valuationMode = dto.valuationMode;
+    if (dto.removalStrategy !== undefined) updateData.removalStrategy = dto.removalStrategy;
 
     // A new costing method changes what the stock of the category is worth: Inventory re-bases it in the same transaction
     const methodChanged = dto.costingMethod !== undefined && dto.costingMethod !== existing.costingMethod;
@@ -387,6 +391,7 @@ export class ProductCategoriesService {
         : null,
       costingMethod: updated.costingMethod,
       valuationMode: updated.valuationMode,
+      removalStrategy: updated.removalStrategy as ProductCategoryDto['removalStrategy'],
       isActive: updated.isActive,
       productCount: updated._count.products,
       createdAt: updated.createdAt.toISOString(),

@@ -29,6 +29,7 @@ export interface ProductCategoryDto {
   avataxCategory?: AvataxCategoryDto | null;
   costingMethod?: CostingMethod;
   valuationMode?: ValuationMode;
+  removalStrategy?: 'FEFO' | 'FIFO' | 'LIFO' | null;
   isActive: boolean;
   productCount?: number;
   createdAt: string;
@@ -137,6 +138,14 @@ export interface ProductListItemDto {
 }
 
 export interface ProductDetailDto extends ProductListItemDto {
+  responsibleId?: string | null;
+  responsibleName?: string | null;
+  customerLeadDays?: number;
+  /** The vendor ships a sale of this product straight to the customer */
+  isDropship?: boolean;
+  receiptNote?: string | null;
+  deliveryNote?: string | null;
+  transferNote?: string | null;
   category?: ProductCategoryDto | null;
   categoryBreadcrumb?: string | null;
   avataxCategory?: AvataxCategoryDto | null;

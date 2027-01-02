@@ -41,8 +41,12 @@ interface BomSnapshot {
   type: 'NORMAL' | 'PHANTOM' | 'SUBCONTRACT';
   makeToOrder: boolean;
   autoResupply: boolean;
+  /** Missing in revisions saved before lead times existed */
+  produceDays?: number;
+  prepareDays?: number;
   subcontractorIds: string[];
-  lines: Array<{ componentId: string; quantity: number; uomId: string }>;
+  /** costShare is missing in revisions saved before it existed */
+  lines: Array<{ componentId: string; quantity: number; uomId: string; costShare?: number }>;
   operations: Array<{ name: string; workCenterId: string; minutes: number }>;
   byProducts: Array<{ productId: string; quantity: number; uomId: string; costShare: number }>;
 }
@@ -58,8 +62,10 @@ function snapshotOf(b: BomRow): BomSnapshot {
     type: b.type,
     makeToOrder: b.makeToOrder,
     autoResupply: b.autoResupply,
+    produceDays: b.produceDays,
+    prepareDays: b.prepareDays,
     subcontractorIds: b.subcontractors.map((x) => x.partnerId),
-    lines: b.lines.map((l) => ({ componentId: l.componentId, quantity: Number(l.quantity), uomId: l.uomId })),
+    lines: b.lines.map((l) => ({ componentId: l.componentId, quantity: Number(l.quantity), uomId: l.uomId, costShare: Number(l.costShare) })),
     operations: b.operations.map((o) => ({ name: o.name, workCenterId: o.workCenterId, minutes: Number(o.minutes) })),
     byProducts: b.byProducts.map((x) => ({ productId: x.productId, quantity: Number(x.quantity), uomId: x.uomId, costShare: Number(x.costShare) })),
   };
@@ -102,6 +108,8 @@ function toListItem(b: BomRow, kitCost?: Map<string, Prisma.Decimal>, serviceCos
     type: b.type,
     makeToOrder: b.makeToOrder,
     autoResupply: b.autoResupply,
+    produceDays: b.produceDays,
+    prepareDays: b.prepareDays,
     revision: b.revision,
     componentCount: b.lines.length,
     operationCount: b.operations.length,
@@ -244,7 +252,7 @@ export class BomService {
       materialCost: c.materialCost.toFixed(2),
       laborCost: c.laborCost.toFixed(2),
       subcontractors: [],
-      lines: c.lines.map(({ l, unitCost, lineCost, isKit }) => ({ id: l.id, componentId: l.componentId, componentName: l.component.name, componentSku: l.component.internalReference, quantity: l.quantity.toFixed(4), uomId: l.uomId, uomSymbol: l.uom.symbol, isKit, unitCost: unitCost.toFixed(4), lineCost: lineCost.toFixed(2) })),
+      lines: c.lines.map(({ l, unitCost, lineCost, isKit }) => ({ id: l.id, componentId: l.componentId, componentName: l.component.name, componentSku: l.component.internalReference, quantity: l.quantity.toFixed(4), uomId: l.uomId, uomSymbol: l.uom.symbol, isKit, unitCost: unitCost.toFixed(4), lineCost: lineCost.toFixed(2), costShare: l.costShare.toFixed(2) })),
       byProducts: b.byProducts.map((x) => ({ id: x.id, productId: x.productId, productName: x.product.name, quantity: x.quantity.toFixed(4), uomId: x.uomId, uomSymbol: x.uom.symbol, costShare: x.costShare.toFixed(2) })),
       operations: c.operations.map(({ o, cost }) => ({ id: o.id, name: o.name, workCenterId: o.workCenterId, workCenterName: o.workCenter.name, minutes: o.minutes.toFixed(2), costPerHour: o.workCenter.costPerHour.toFixed(2), cost: cost.toFixed(2) })),
     };
@@ -302,9 +310,12 @@ export class BomService {
     }
     if (dto.autoResupply && type !== 'SUBCONTRACT') throw new BadRequestException('Automatic resupply belongs to a subcontract bill of materials');
     if (type === 'PHANTOM') {
+      const shares = dto.lines.reduce((sum, l) => sum.add(l.costShare ?? 0), ZERO);
+      if (!shares.isZero() && !shares.eq(100)) throw new BadRequestException(`The cost shares of the components add up to ${shares.toFixed(2)}%: they must make 100%, or be left empty to split the cost evenly`);
       if (dto.operations?.length) throw new BadRequestException('A kit has no operations: it is never built');
       if (dto.byProducts?.length) throw new BadRequestException('A kit has no by-products');
       if (dto.makeToOrder) throw new BadRequestException('A kit is not made to order');
+      if (dto.produceDays || dto.prepareDays) throw new BadRequestException('A kit has no lead time: it is never built');
     }
     // A product is either built or a kit, not both: orders would not know which recipe to follow
     // A kit excludes every other recipe of the product; built and subcontracted recipes may coexist (Odoo allows both)
@@ -327,6 +338,31 @@ export class BomService {
       const wcs = await this.prisma.mrpWorkCenter.findMany({ where: { id: { in: dto.operations.map((o) => o.workCenterId) }, tenantId: actor.tenantId, companyId: actor.companyId, isActive: true }, select: { id: true } });
       if (new Set(wcs.map((w) => w.id)).size !== new Set(dto.operations.map((o) => o.workCenterId)).size) throw new BadRequestException('A work center was not found or is inactive');
     }
+  }
+
+  /**
+   * Days it takes to have every component (Odoo "Compute" next to Days to prepare): the longest of making it, of the vendor's
+   * lead time, and of the same for what is in a kit.
+   */
+  async preparationDays(actor: ModuleActor, componentIds: string[]): Promise<{ days: number }> {
+    const scope = { tenantId: actor.tenantId, companyId: actor.companyId, isActive: true };
+    const seen = new Set<string>();
+    let days = 0;
+    for (let level = componentIds; level.length > 0; ) {
+      level.forEach((p) => seen.add(p));
+      const [boms, prices] = await Promise.all([
+        this.prisma.mrpBom.findMany({ where: { ...scope, productId: { in: level }, type: { in: ['NORMAL', 'PHANTOM'] } }, orderBy: { createdAt: 'desc' }, select: { productId: true, type: true, produceDays: true, prepareDays: true, lines: { select: { componentId: true } } } }),
+        this.prisma.vendorProductPrice.findMany({ where: { ...scope, productId: { in: level }, vendor: { isActive: true } }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }], select: { productId: true, leadTimeDays: true } }),
+      ]);
+      const inKits: string[] = [];
+      for (const productId of level) {
+        const bom = boms.find((b) => b.productId === productId);
+        if (bom?.type === 'PHANTOM') inKits.push(...bom.lines.map((l) => l.componentId));
+        else days = Math.max(days, bom ? bom.produceDays + bom.prepareDays : (prices.find((p) => p.productId === productId)?.leadTimeDays ?? 0));
+      }
+      level = Array.from(new Set(inKits)).filter((p) => !seen.has(p));
+    }
+    return { days };
   }
 
   /** Earlier revisions of a recipe, newest first. */
@@ -354,7 +390,7 @@ export class BomService {
     const code = dto.code.trim().toUpperCase();
     try {
       const savedId = await this.prisma.$transaction(async (tx) => {
-        const data = { code, productId: dto.productId, quantity: dto.quantity, uomId: dto.uomId, notes: dto.notes?.trim() || null, type: dto.type ?? 'NORMAL', makeToOrder: dto.makeToOrder ?? false, autoResupply: dto.autoResupply ?? false, ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}) };
+        const data = { code, productId: dto.productId, quantity: dto.quantity, uomId: dto.uomId, notes: dto.notes?.trim() || null, type: dto.type ?? 'NORMAL', makeToOrder: dto.makeToOrder ?? false, autoResupply: dto.autoResupply ?? false, produceDays: dto.produceDays ?? 0, prepareDays: dto.prepareDays ?? 0, ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}) };
         let bomId: string;
         if (id) {
           // Keep what the recipe looked like before this change
@@ -375,7 +411,7 @@ export class BomService {
         } else {
           bomId = (await tx.mrpBom.create({ data: { ...data, tenantId: actor.tenantId, companyId: actor.companyId } })).id;
         }
-        await tx.mrpBomLine.createMany({ data: dto.lines.map((l, i) => ({ bomId, sequence: i + 1, componentId: l.componentId, quantity: l.quantity, uomId: l.uomId })) });
+        await tx.mrpBomLine.createMany({ data: dto.lines.map((l, i) => ({ bomId, sequence: i + 1, componentId: l.componentId, quantity: l.quantity, uomId: l.uomId, costShare: data.type === 'PHANTOM' ? (l.costShare ?? 0) : 0 })) });
         if (dto.subcontractorIds?.length) await tx.mrpBomSubcontractor.createMany({ data: Array.from(new Set(dto.subcontractorIds)).map((partnerId) => ({ bomId, partnerId })) });
         if (dto.byProducts?.length) await tx.mrpBomByProduct.createMany({ data: dto.byProducts.map((x, i) => ({ bomId, sequence: i + 1, productId: x.productId, quantity: x.quantity, uomId: x.uomId, costShare: x.costShare })) });
         if (dto.operations?.length) await tx.mrpBomOperation.createMany({ data: dto.operations.map((o, i) => ({ bomId, sequence: i + 1, name: o.name.trim(), workCenterId: o.workCenterId, minutes: o.minutes })) });

@@ -61,6 +61,7 @@ test('Phase 18.3 — Activities & Chatter E2E Suite', async (t) => {
         sequence: 15,
         defaultDelayDays: 1,
         defaultSummary: 'Qualify lead requirements and budget',
+        chainingType: 'TRIGGER',
         nextActivityTypeId: callType.id,
       }),
     });

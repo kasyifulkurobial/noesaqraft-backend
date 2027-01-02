@@ -7,10 +7,12 @@ import { AuditService } from '../../core/audit/audit.service';
 import type { ModuleActor } from '../../core/modules/module-active.guard';
 import { StockOperationsService } from '../inventory/stock-operations.service';
 import { StockHoldService } from '../inventory/stock-hold.service';
+import { StockAllocationLedgerService, type AllocationDocument, type Quantities } from '../inventory/stock-allocation-ledger.service';
 import { ScrapService } from '../inventory/scrap.service';
 import type { CreateScrapOrderDto } from '../inventory/dto/inventory.dto';
 import { LotFefoService, lotAtKey } from '../inventory/lot-fefo.service';
 import { StockLedgerRepository } from '../inventory/stock-ledger.repository';
+import { QualityGateService } from '../inventory/quality-gate.service';
 import { toBaseQuantity } from '../inventory/inventory.constants';
 import { TX, nextDocumentNumber } from '../../common/module-support';
 import { explodeKits } from './bom-explosion';
@@ -35,6 +37,7 @@ const detailInclude = {
 } satisfies Prisma.MrpProductionInclude;
 
 type Row = Prisma.MrpProductionGetPayload<{ include: typeof detailInclude }>;
+type Scope = Omit<ModuleActor, 'can'>;
 
 function toListItem(p: Row): MrpProductionListItemDto {
   return {
@@ -69,6 +72,8 @@ export class ProductionsService {
     private readonly fefo: LotFefoService,
     private readonly ledger: StockLedgerRepository,
     private readonly scrap: ScrapService,
+    private readonly quality: QualityGateService,
+    private readonly allocations: StockAllocationLedgerService,
   ) {}
 
   async list(actor: ModuleActor, q: QueryProductionsDto): Promise<PageResult<MrpProductionListItemDto>> {
@@ -91,8 +96,8 @@ export class ProductionsService {
   /** On hand of each product at a location, in base units. */
   private async onHand(db: Prisma.TransactionClient | PrismaService, companyId: string, locationId: string, productIds: string[]): Promise<Map<string, Prisma.Decimal>> {
     const [inc, out] = await Promise.all([
-      db.stockMovement.groupBy({ by: ['productId'], where: { companyId, productId: { in: productIds }, destinationLocationId: locationId }, _sum: { baseQuantity: true } }),
-      db.stockMovement.groupBy({ by: ['productId'], where: { companyId, productId: { in: productIds }, sourceLocationId: locationId }, _sum: { baseQuantity: true } }),
+      db.stockMovement.groupBy({ by: ['productId'], where: { companyId, ownerId: null, productId: { in: productIds }, destinationLocationId: locationId }, _sum: { baseQuantity: true } }),
+      db.stockMovement.groupBy({ by: ['productId'], where: { companyId, ownerId: null, productId: { in: productIds }, sourceLocationId: locationId }, _sum: { baseQuantity: true } }),
     ]);
     const map = new Map<string, Prisma.Decimal>();
     for (const r of inc) map.set(r.productId, new Prisma.Decimal(r._sum.baseQuantity ?? 0));
@@ -118,6 +123,7 @@ export class ProductionsService {
       this.ledger.reservedAtLocation(this.prisma, actor.companyId, p.componentLocationId, compIds, undefined, { type: HOLD, id: p.id }),
       lotIds.length ? this.prisma.lotSerial.findMany({ where: { id: { in: lotIds } }, select: { id: true, lotNumber: true, expirationDate: true } }) : Promise.resolve([] as Array<{ id: string; lotNumber: string; expirationDate: Date | null }>),
     ]);
+    const allocated = p.status === 'CONFIRMED' || p.status === 'IN_PROGRESS' ? await this.allocations.suppliesOf(actor, p.id) : [];
     const userIds = Array.from(new Set(p.workOrders.flatMap((w) => w.times.map((t) => t.userId))));
     const scrapIds = p.scraps.map((x) => x.scrapOrderId);
     const [users, scrapProducts, scrapOrders, scrapLots] = await Promise.all([
@@ -138,6 +144,7 @@ export class ProductionsService {
     });
     return {
       ...toListItem(p),
+      allocated,
       bomId: p.bomId,
       uomId: p.uomId,
       componentLocationId: p.componentLocationId,
@@ -269,10 +276,22 @@ export class ProductionsService {
     return this.get(actor, id);
   }
 
+  /** Holds the components again because goods came for it or were taken back (see StockHoldService for `change`) */
+  async hold(tx: Prisma.TransactionClient, actor: Scope, id: string, change?: Quantities): Promise<void> {
+    const p = await this.lock(tx, actor, id);
+    if (p.status === 'CONFIRMED' || p.status === 'IN_PROGRESS') await this.reserveFor(tx, actor, p, change);
+  }
+
+  /** The sales line an order, or the order it continues, was made for */
+  async saleLineOf(db: Prisma.TransactionClient | PrismaService, p: { originKey: string | null; backorderOfId: string | null }): Promise<string | null> {
+    while (!p.originKey && p.backorderOfId) p = await db.mrpProduction.findUniqueOrThrow({ where: { id: p.backorderOfId }, select: { originKey: true, backorderOfId: true } });
+    return p.originKey?.startsWith('so:') ? p.originKey.split(':')[2]! : null;
+  }
+
   /** Hold what is available of the components at the component location (never more than planned). */
-  private async reserveFor(tx: Prisma.TransactionClient, actor: ModuleActor, p: { id: string; componentLocationId: string }) {
+  private async reserveFor(tx: Prisma.TransactionClient, actor: Scope, p: { id: string; componentLocationId: string }, change?: Quantities) {
     const comps = await tx.mrpProductionComponent.findMany({ where: { productionId: p.id } });
-    const held = await this.holds.reserve(tx, actor, { sourceType: HOLD, sourceId: p.id, locationId: p.componentLocationId, wants: comps.map((c) => ({ productId: c.productId, uomId: c.uomId, quantity: c.plannedQuantity })) });
+    const held = await this.holds.reserve(tx, actor, { sourceType: HOLD, sourceId: p.id, locationId: p.componentLocationId, wants: comps.map((c) => ({ productId: c.productId, uomId: c.uomId, quantity: c.plannedQuantity })), change });
     for (const c of comps) await tx.mrpProductionComponent.update({ where: { id: c.id }, data: { reservedQuantity: Prisma.Decimal.min(held.get(c.productId) ?? ZERO, c.plannedQuantity) } });
   }
 
@@ -289,6 +308,7 @@ export class ProductionsService {
       if (p.version !== dto.version) throw new ConflictException(CONCURRENCY);
       await tx.mrpProduction.update({ where: { id }, data: { status: 'CONFIRMED', version: { increment: 1 } } });
       await this.reserveFor(tx, actor, p);
+      await this.quality.openProduction(tx, actor, p);
     }, TX);
     await this.log(actor, 'manufacturing.order.confirmed', id, {});
     return this.get(actor, id);
@@ -462,7 +482,7 @@ export class ProductionsService {
    * components + work-order cost, all in one transaction with the stock and ledger postings.
    */
   async done(actor: ModuleActor, id: string, dto: DoneProductionDto): Promise<MrpProductionDetailDto> {
-    await this.prisma.$transaction(async (tx) => {
+    const allocated = await this.prisma.$transaction(async (tx) => {
       const p = await this.lock(tx, actor, id);
       if (p.status !== 'CONFIRMED' && p.status !== 'IN_PROGRESS') throw new BadRequestException('Only a confirmed or in-progress order can be marked done');
       if (p.version !== dto.version) throw new ConflictException(CONCURRENCY);
@@ -472,6 +492,7 @@ export class ProductionsService {
         tx.mrpProductionByProduct.findMany({ where: { productionId: id }, orderBy: { sequence: 'asc' } }),
       ]);
       if (workOrders.some((w) => w.status !== 'DONE')) throw new BadRequestException('Finish every work order before marking the order done');
+      const failureLocationId = await this.quality.assertProductionChecked(tx, id);
       const produced = new Prisma.Decimal(dto.producedQuantity ?? p.quantity);
       const scale = produced.div(p.quantity);
       const explicit = new Map((dto.components ?? []).map((c) => [c.id, new Prisma.Decimal(c.consumedQuantity)]));
@@ -547,15 +568,17 @@ export class ProductionsService {
       // Time that was worked is what it is. Without any, the plan is charged for the quantity actually made: the plan covers
       // the whole order, and what is left over is planned again on the backorder (charging all of it here billed it twice)
       const labor = workOrders.reduce((a, w) => a.add((w.actualMinutes.gt(0) ? w.actualMinutes : w.plannedMinutes.mul(scale)).div(60).mul(w.costPerHour)), ZERO);
+      const saleLineId = await this.saleLineOf(tx, p);
       const res = await this.stock.postProduction(tx, { tenantId: actor.tenantId, companyId: actor.companyId, userId: actor.userId }, {
         componentLocationId: p.componentLocationId,
-        finishedLocationId: p.finishedLocationId,
+        finishedLocationId: failureLocationId ?? p.finishedLocationId,
         reference: p.number,
         consume: requestLines,
         produce: { productId: p.productId, uomId: p.uomId, quantity: produced, lots: lotsFor(fg.trackingMethod, produced, lotNumber) },
         byProducts: byProducts.map((b, i) => ({ b, i, qty: q4(b.plannedQuantity.mul(scale)) })).filter((x) => x.qty.gt(0)).map(({ b, i, qty }) => ({ productId: b.productId, uomId: b.uomId, quantity: qty, costShare: b.costShare, lots: lotsFor(byTracking.find((t) => t.id === b.productId)?.trackingMethod ?? 'NONE', qty, `${lotNumber}${byTracking.find((t) => t.id === b.productId)?.trackingMethod === 'SERIAL' ? `-B${i + 1}` : ''}`) })),
         holdSource: { type: HOLD, id },
         laborCost: labor,
+        forSale: saleLineId !== null && (await tx.stockSupply.count({ where: { salesOrderLineId: saleLineId, productId: p.productId, waits: true } })) > 0,
       });
       // Costs come back per request line; a component consumed from several lots has several lines
       const costOf = new Map<string, Prisma.Decimal>();
@@ -593,6 +616,7 @@ export class ProductionsService {
         },
       });
       await this.releaseFor(tx, actor, id);
+      let backorder: AllocationDocument | null = null;
       // Backorder: what was not produced stays open as a new confirmed order of the same recipe
       if (dto.createBackorder && produced.lt(p.quantity)) {
         const bom = await tx.mrpBom.findUniqueOrThrow({
@@ -605,10 +629,17 @@ export class ProductionsService {
           data: { tenantId: actor.tenantId, companyId: actor.companyId, number, productId: p.productId, bomId: p.bomId, quantity: rest, uomId: p.uomId, status: 'CONFIRMED', componentLocationId: p.componentLocationId, finishedLocationId: p.finishedLocationId, scheduledDate: new Date(), notes: p.notes, backorderOfId: p.id, bomRevision: p.bomRevision, origin: p.origin, createdById: actor.userId },
         });
         await this.plan(tx, actor, next.id, bom as Awaited<ReturnType<ProductionsService['resolveBom']>>, rest);
+        backorder = { kind: 'PRODUCTION', id: next.id };
+        await this.allocations.consumed(tx, actor, id, res.consumeOperationId, backorder);
         await this.reserveFor(tx, actor, next);
+        await this.quality.openProduction(tx, actor, next);
+      } else {
+        await this.allocations.consumed(tx, actor, id, res.consumeOperationId, null);
       }
+      return this.allocations.arrive(tx, actor, id, res.produceOperationId, backorder);
     }, TX);
     await this.log(actor, 'manufacturing.order.done', id, { producedQuantity: dto.producedQuantity ?? null, backorder: Boolean(dto.createBackorder) });
+    await this.stock.reserveAllocated(actor, allocated);
     // What was produced is stock now: deliveries that wait for it reserve it
     const made = await this.prisma.mrpProduction.findUnique({ where: { id }, select: { productId: true, finishedLocationId: true, byProducts: { select: { productId: true } } } });
     if (made) await this.stock.assignWaiting(actor, [made.finishedLocationId], [made.productId, ...made.byProducts.map((b) => b.productId)]);
@@ -616,14 +647,17 @@ export class ProductionsService {
   }
 
   async cancel(actor: ModuleActor, id: string, dto: CancelProductionDto): Promise<MrpProductionDetailDto> {
-    await this.prisma.$transaction(async (tx) => {
+    const allocated = await this.prisma.$transaction(async (tx) => {
       const p = await this.lock(tx, actor, id);
       if (p.status === 'DONE' || p.status === 'CANCELLED') throw new BadRequestException(`The order is already ${p.status}`);
       if (p.version !== dto.version) throw new ConflictException(CONCURRENCY);
       await tx.mrpProduction.update({ where: { id }, data: { status: 'CANCELLED', cancelReason: dto.reason.trim(), version: { increment: 1 } } });
       await this.releaseFor(tx, actor, id);
+      await this.quality.cancelProduction(tx, id);
+      return this.allocations.drop(tx, actor.companyId, id);
     }, TX);
     await this.log(actor, 'manufacturing.order.cancelled', id, { reason: dto.reason.trim() });
+    await this.stock.reserveAllocated(actor, allocated);
     return this.get(actor, id);
   }
 
@@ -666,7 +700,7 @@ export class ProductionsService {
     return rows.map((r) => ({ productionId: r.id, number: r.number, finishedAt: r.finishedAt?.toISOString() ?? null, producedQuantity: r.producedQuantity.toFixed(4), materialCost: r.materialCost.toFixed(2), laborCost: r.laborCost.toFixed(2), totalCost: r.totalCost.toFixed(2), unitCost: r.unitCost.toFixed(4) }));
   }
 
-  private async lock(tx: Prisma.TransactionClient, actor: ModuleActor, id: string) {
+  private async lock(tx: Prisma.TransactionClient, actor: Scope, id: string) {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM mod_mrp_productions WHERE id = ${id} AND "tenantId" = ${actor.tenantId} AND "companyId" = ${actor.companyId} FOR UPDATE`;
     if (rows.length === 0) throw new NotFoundException('Manufacturing order not found');

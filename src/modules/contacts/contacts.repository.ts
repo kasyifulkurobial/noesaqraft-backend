@@ -48,6 +48,7 @@ function profileColumns(dto: ContactProfileDto) {
     peppolId: text(dto.peppolId),
     saleWarning: text(dto.saleWarning),
     purchaseWarning: text(dto.purchaseWarning),
+    transferWarning: text(dto.transferWarning),
     followUpMode: dto.followUpMode,
     followUpUserId: ref(dto.followUpUserId),
     nextFollowUpDate: dto.nextFollowUpDate ? documentDateOf(dto.nextFollowUpDate.slice(0, 10), 'next reminder date') : dto.nextFollowUpDate === undefined ? undefined : null,

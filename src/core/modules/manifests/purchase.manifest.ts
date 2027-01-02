@@ -90,6 +90,7 @@ export const purchaseManifest: ModuleManifest = {
       children: [
         { id: 'purchase-rfq', label: 'Requests for Quotation', icon: 'mdi-file-document-edit-outline', path: '/purchase/rfqs', order: 10, permissions: ['purchase.read'] },
         { id: 'purchase-orders', label: 'Purchase Orders', icon: 'mdi-clipboard-check-outline', path: '/purchase/orders', order: 20, permissions: ['purchase.read'] },
+        { id: 'purchase-agreements', label: 'Purchase Agreements', icon: 'mdi-file-sign', path: '/purchase/agreements', order: 25, permissions: ['purchase.read'] },
         { id: 'purchase-vendors', label: 'Vendors', icon: 'mdi-domain', path: '/purchase/vendors', order: 30, permissions: ['contacts.read'] },
       ],
     },

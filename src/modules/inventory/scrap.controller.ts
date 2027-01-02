@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
   UseGuards,
   UseInterceptors,
@@ -45,6 +46,12 @@ export class ScrapController {
   @RequirePermissions('inventory.read')
   findById(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.scrapService.findById(toActor(user), id);
+  }
+
+  @Put(':id')
+  @RequirePermissions('inventory.adjustments.manage')
+  update(@CurrentUser() user: AuthenticatedRequestUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateScrapOrderDto) {
+    return this.scrapService.update(toActor(user), id, dto);
   }
 
   @Post(':id/validate')

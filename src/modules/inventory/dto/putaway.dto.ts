@@ -1,4 +1,4 @@
-import { IsBoolean, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 const toInt = ({ value }: { value: unknown }) => (value === undefined || value === '' ? undefined : parseInt(String(value), 10));
@@ -15,6 +15,21 @@ export class CreatePutawayRuleDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid product category ID' })
   categoryId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true, message: 'Invalid package type ID' })
+  packageTypeIds?: string[];
+
+  @IsOptional()
+  @IsIn(['NO', 'LAST_USED', 'CLOSEST'])
+  sublocation?: 'NO' | 'LAST_USED' | 'CLOSEST';
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid storage category ID' })
+  storageCategoryId?: string | null;
 
   @IsUUID('all', { message: 'Invalid location ID' })
   locationOutId: string;
@@ -42,6 +57,21 @@ export class UpdatePutawayRuleDto {
   @IsOptional()
   @IsUUID('all', { message: 'Invalid product category ID' })
   categoryId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true, message: 'Invalid package type ID' })
+  packageTypeIds?: string[];
+
+  @IsOptional()
+  @IsIn(['NO', 'LAST_USED', 'CLOSEST'])
+  sublocation?: 'NO' | 'LAST_USED' | 'CLOSEST';
+
+  @IsOptional()
+  @IsUUID('all', { message: 'Invalid storage category ID' })
+  storageCategoryId?: string | null;
 
   @IsOptional()
   @IsUUID('all', { message: 'Invalid location ID' })

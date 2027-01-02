@@ -17,6 +17,14 @@ import type { Response } from 'express';
 import type { PurchaseBulkAction } from '@nusa-erp/core-manifest';
 import { TenantContext } from '@nusa-erp/core-manifest';
 import { PurchaseService } from './purchase.service.js';
+import { PurchaseAgreementsService } from './purchase-agreements.service.js';
+import { PurchaseAgreementStatus, PurchaseAgreementType } from '@prisma/client';
+import {
+  CreatePurchaseAgreementDto,
+  PURCHASE_AGREEMENT_STATUSES,
+  PURCHASE_AGREEMENT_TYPES,
+  UpdatePurchaseAgreementDto,
+} from './dto/purchase-agreement.dto.js';
 import {
   CreatePurchaseOrderDto,
   UpdatePurchaseOrderDto,
@@ -57,7 +65,10 @@ function assertUuidParam(value: string | undefined, message: string): void {
 @Controller('purchase')
 @UseGuards(AuthGuard, PermissionsGuard, PurchaseActiveGuard)
 export class PurchaseController {
-  constructor(private readonly purchaseService: PurchaseService) { }
+  constructor(
+    private readonly purchaseService: PurchaseService,
+    private readonly agreementsService: PurchaseAgreementsService,
+  ) { }
 
   private getActiveCompanyId(user: any): string {
     const companyId = user?.activeCompanyId || user?.companyId;
@@ -95,6 +106,13 @@ export class PurchaseController {
     @Query('limit') limit?: string,
     @Query('status') status?: string,
     @Query('vendorId') vendorId?: string,
+    @Query('buyerId') buyerId?: string,
+    @Query('agreementId') agreementId?: string,
+    @Query('salesOrderId') salesOrderId?: string,
+    @Query('priority') priority?: string,
+    @Query('lateRfq') lateRfq?: string,
+    @Query('notAcknowledged') notAcknowledged?: string,
+    @Query('lateReceipt') lateReceipt?: string,
     @Query('search') search?: string,
     @Query('isRfq') isRfq?: string,
     @Query('receiptStatus') receiptStatus?: string,
@@ -113,6 +131,12 @@ export class PurchaseController {
       throw new BadRequestException(`Invalid status "${status}". Use one of: ${PURCHASE_ORDER_STATUSES.join(', ')}`);
     }
     assertUuidParam(vendorId, 'Invalid vendor ID');
+    assertUuidParam(buyerId, 'Invalid buyer ID');
+    assertUuidParam(agreementId, 'Invalid purchase agreement ID');
+    assertUuidParam(salesOrderId, 'Invalid sales order ID');
+    if (priority !== undefined && priority !== '0' && priority !== '1') {
+      throw new BadRequestException('priority must be 0 or 1');
+    }
     if (search && search.length > PURCHASE_SEARCH_MAX) throw new BadRequestException(`Search text must be at most ${PURCHASE_SEARCH_MAX} characters`);
     assertFilterDate(startDate, 'startDate');
     assertFilterDate(endDate, 'endDate');
@@ -127,6 +151,13 @@ export class PurchaseController {
       limit: Number.isFinite(limitNumber) && limitNumber > 0 ? limitNumber : 20,
       status: status as PurchaseOrderStatus | undefined,
       vendorId,
+      buyerId,
+      agreementId,
+      salesOrderId,
+      priority: priority !== undefined ? Number(priority) : undefined,
+      lateRfq: lateRfq === 'true' ? true : undefined,
+      notAcknowledged: notAcknowledged === 'true' ? true : undefined,
+      lateReceipt: lateReceipt === 'true' ? true : undefined,
       search,
       isRfq: isRfq !== undefined ? isRfq === 'true' : undefined,
       receiptStatuses,
@@ -241,6 +272,27 @@ export class PurchaseController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     return this.purchaseService.unlockOrder(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('orders/:id/acknowledge')
+  @RequirePermissions('purchase.update')
+  async acknowledgeOrder(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.purchaseService.acknowledgeOrder(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('orders/:id/priority')
+  @RequirePermissions('purchase.update')
+  async setPriority(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: { priority?: number },
+  ) {
+    const val = Number(body?.priority);
+    if (val !== 0 && val !== 1) throw new BadRequestException('priority must be 0 or 1');
+    return this.purchaseService.setOrderPriority(user.tenantId, this.getActiveCompanyId(user), user.userId, id, val);
   }
 
   @Post('orders/:id/reset-to-draft')
@@ -498,6 +550,126 @@ export class PurchaseController {
       companyId,
       alternativeGroupId,
     );
+  }
+
+  // Purchase Agreements (Odoo 19 purchase.requisition)
+  @Get('agreements')
+  @RequirePermissions('purchase.read')
+  async listAgreements(
+    @CurrentUser() user: TenantContext,
+    @Query('agreementType') agreementType?: string,
+    @Query('status') status?: string,
+    @Query('buyerId') buyerId?: string,
+    @Query('vendorId') vendorId?: string,
+    @Query('isActive') isActive?: string,
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (agreementType && !PURCHASE_AGREEMENT_TYPES.includes(agreementType as any)) {
+      throw new BadRequestException('Invalid agreementType');
+    }
+    if (status && !PURCHASE_AGREEMENT_STATUSES.includes(status as any)) {
+      throw new BadRequestException('Invalid agreement status');
+    }
+    assertUuidParam(buyerId, 'Invalid buyer ID');
+    assertUuidParam(vendorId, 'Invalid vendor ID');
+    const pageNumber = Number.parseInt(page ?? '', 10);
+    const limitNumber = Number.parseInt(limit ?? '', 10);
+    return this.agreementsService.list(user.tenantId, this.getActiveCompanyId(user), {
+      agreementType: agreementType as PurchaseAgreementType | undefined,
+      status: status as PurchaseAgreementStatus | undefined,
+      buyerId,
+      vendorId,
+      isActive,
+      search,
+      page: Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1,
+      limit: Number.isFinite(limitNumber) && limitNumber > 0 ? limitNumber : 20,
+    });
+  }
+
+  @Post('agreements')
+  @RequirePermissions('purchase.create')
+  async createAgreement(
+    @CurrentUser() user: TenantContext,
+    @Body() body: CreatePurchaseAgreementDto,
+  ) {
+    return this.agreementsService.create(user.tenantId, this.getActiveCompanyId(user), user.userId, body);
+  }
+
+  @Get('agreements/:id')
+  @RequirePermissions('purchase.read')
+  async getAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.findById(user.tenantId, this.getActiveCompanyId(user), id);
+  }
+
+  @Put('agreements/:id')
+  @RequirePermissions('purchase.update')
+  async updateAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: UpdatePurchaseAgreementDto,
+  ) {
+    return this.agreementsService.update(user.tenantId, this.getActiveCompanyId(user), user.userId, id, body);
+  }
+
+  @Delete('agreements/:id')
+  @RequirePermissions('purchase.cancel')
+  async deleteAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.remove(user.tenantId, this.getActiveCompanyId(user), id);
+  }
+
+  @Post('agreements/:id/confirm')
+  @RequirePermissions('purchase.confirm')
+  async confirmAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.confirm(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('agreements/:id/close')
+  @RequirePermissions('purchase.update')
+  async closeAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.close(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('agreements/:id/cancel')
+  @RequirePermissions('purchase.cancel')
+  async cancelAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.cancel(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('agreements/:id/reset-to-draft')
+  @RequirePermissions('purchase.update')
+  async resetAgreementToDraft(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.agreementsService.resetToDraft(user.tenantId, this.getActiveCompanyId(user), user.userId, id);
+  }
+
+  @Post('agreements/:id/quotations')
+  @RequirePermissions('purchase.create')
+  async createQuotationFromAgreement(
+    @CurrentUser() user: TenantContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body?: { vendorId?: string },
+  ) {
+    assertUuidParam(body?.vendorId, 'Invalid vendor ID');
+    return this.agreementsService.createQuotation(user.tenantId, this.getActiveCompanyId(user), user.userId, id, body?.vendorId);
   }
 }
 

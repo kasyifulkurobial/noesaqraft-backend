@@ -7,9 +7,11 @@ import type {
   StockValuationRowDto,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { utcTimestamp } from '../../common/sql/utc-timestamp';
 import { AccountRole, ZERO, money } from '../invoicing/invoicing.constants';
 import { LedgerService, PostingLine } from '../invoicing/ledger.service';
-import { OWNED_LOCATION_TYPES } from './inventory.constants';
+import { OWNED_LOCATION_TYPES, toBaseQuantity } from './inventory.constants';
+import { kitPartQuantity } from './kit-lines.service';
 import { QueryValuationDto, QueryValuationLayersDto } from './dto/inventory.dto';
 import type { InventoryActor } from './stock-operations.service';
 
@@ -32,6 +34,74 @@ function counterpartRoleForExternalLocation(externalType: StockLocationType): Ac
   return 'INVENTORY_ADJUSTMENT';
 }
 
+const valuedMovementInclude = {
+  sourceLocation: { select: { id: true, type: true, code: true } },
+  destinationLocation: { select: { id: true, type: true, code: true } },
+  operation: {
+    select: {
+      id: true,
+      documentNumber: true,
+      type: true,
+      partnerId: true,
+      validatedAt: true,
+      returnOfId: true,
+    },
+  },
+  operationLine: {
+    select: {
+      id: true,
+      returnOfLineId: true,
+      purchaseOrderLine: {
+        select: {
+          unitPrice: true,
+          discountPercent: true,
+          quantity: true,
+          totalAmount: true,
+          taxAmount: true,
+          taxPriceIncluded: true,
+          uom: { select: { conversionFactor: true } },
+          product: { select: { baseUom: { select: { conversionFactor: true } } } },
+          kitComponents: { select: { productId: true, baseQuantity: true, kitQuantity: true, costShare: true, uom: { select: { conversionFactor: true, roundingPrecision: true } } } },
+        },
+      },
+    },
+  },
+  product: {
+    select: {
+      id: true,
+      name: true,
+      internalReference: true,
+      purchasePrice: true,
+      averageCost: true,
+      baseUom: { select: { symbol: true, conversionFactor: true } },
+      category: { select: { costingMethod: true, valuationMode: true } },
+    },
+  },
+} satisfies Prisma.StockMovementInclude;
+
+type ValuedMovement = Prisma.StockMovementGetPayload<{ include: typeof valuedMovementInclude }>;
+
+/**
+ * What one base unit costs on a purchase order line, or null without one. A component of a purchased kit costs its share of the price
+ * of the kit, spread over the quantity the order receives of it (Odoo purchase_mrp).
+ */
+function purchaseUnitCost({ productId, product, operationLine: { purchaseOrderLine: line } }: ValuedMovement): Prisma.Decimal | null {
+  if (!line?.uom || !line.uom.conversionFactor.gt(0)) return null;
+  const baseFactor = product.baseUom.conversionFactor;
+  // A price that includes PPN is valued without it (Odoo purchase_stock: price_subtotal / qty): the tax is not a cost of the goods
+  const net =
+    line.taxPriceIncluded && line.quantity.gt(0)
+      ? line.totalAmount.sub(line.taxAmount ?? 0).div(line.quantity)
+      : line.unitPrice.mul(new Prisma.Decimal(100).sub(line.discountPercent ?? 0)).div(100);
+  const part = line.kitComponents.find((c) => c.productId === productId);
+  if (part && line.product) {
+    const kits = toBaseQuantity(line.quantity, line.uom.conversionFactor, line.product.baseUom.conversionFactor);
+    const received = toBaseQuantity(kitPartQuantity(part, kits, baseFactor), part.uom.conversionFactor, baseFactor);
+    return received.gt(0) ? net.mul(line.quantity).mul(part.costShare).div(received).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP) : null;
+  }
+  return net.mul(baseFactor).div(line.uom.conversionFactor).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+}
+
 @Injectable()
 export class InventoryValuationService {
   constructor(
@@ -52,51 +122,16 @@ export class InventoryValuationService {
     const { tenantId, companyId } = actor;
 
     const movements = await tx.stockMovement.findMany({
-      where: { operationId, tenantId, companyId },
+      // Goods of others (consignment) are counted, never valued
+      where: { operationId, tenantId, companyId, ownerId: null },
       orderBy: [{ operationLine: { sequence: 'asc' } }, { id: 'asc' }],
-      include: {
-        sourceLocation: { select: { id: true, type: true, code: true } },
-        destinationLocation: { select: { id: true, type: true, code: true } },
-        operation: {
-          select: {
-            id: true,
-            documentNumber: true,
-            type: true,
-            partnerId: true,
-            validatedAt: true,
-            returnOfId: true,
-          },
-        },
-        operationLine: {
-          select: {
-            id: true,
-            returnOfLineId: true,
-            purchaseOrderLine: {
-              select: {
-                unitPrice: true,
-                discountPercent: true,
-                quantity: true,
-                totalAmount: true,
-                taxAmount: true,
-                taxPriceIncluded: true,
-                uom: { select: { conversionFactor: true } },
-              },
-            },
-          },
-        },
-        product: {
-          select: {
-            id: true,
-            name: true,
-            internalReference: true,
-            purchasePrice: true,
-            averageCost: true,
-            baseUom: { select: { symbol: true, conversionFactor: true } },
-            category: { select: { costingMethod: true, valuationMode: true } },
-          },
-        },
-      },
+      include: valuedMovementInclude,
     });
+
+    if (movements[0]?.operation.type === 'DROPSHIP') {
+      await this.recordDropshipValue(tx, actor, movements);
+      return;
+    }
 
     const boundaryMovements = movements.filter(
       (m) => isOwned(m.sourceLocation.type) !== isOwned(m.destinationLocation.type),
@@ -134,39 +169,8 @@ export class InventoryValuationService {
       const oldAvg = avgCostMap.get(m.productId) ?? ZERO;
       const fallbackCost = oldAvg.gt(0) ? oldAvg : new Prisma.Decimal(m.product.purchasePrice ?? 0);
 
-      // Compute PO line unit cost in Base UoM if available
-      let poBaseUnitCost: Prisma.Decimal | null = null;
-      const poLine = m.operationLine.purchaseOrderLine;
-      if (poLine && poLine.uom) {
-        // A price that includes PPN is valued without it (Odoo purchase_stock: price_subtotal / qty): the tax is not a cost of the goods
-        const netLineUnit =
-          poLine.taxPriceIncluded && new Prisma.Decimal(poLine.quantity).gt(0)
-            ? new Prisma.Decimal(poLine.totalAmount).sub(poLine.taxAmount ?? 0).div(poLine.quantity)
-            : new Prisma.Decimal(poLine.unitPrice).mul(new Prisma.Decimal(100).sub(poLine.discountPercent ?? 0)).div(100);
-        const baseFactor = new Prisma.Decimal(m.product.baseUom.conversionFactor);
-        const lineFactor = new Prisma.Decimal(poLine.uom.conversionFactor);
-        if (lineFactor.gt(0)) {
-          poBaseUnitCost = netLineUnit
-            .mul(baseFactor)
-            .div(lineFactor)
-            .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-        }
-      }
-
-      // A return is valued at what the goods cost on the movement it returns (Odoo: origin_returned_move_id), not at the
-      // average cost of today: otherwise COGS (or the vendor clearing) drifts from the entry the original movement made
-      let originUnit: Prisma.Decimal | null = null;
-      if (m.operation.returnOfId && m.operationLine.returnOfLineId) {
-        const origin = await tx.stockMovement.aggregate({
-          where: { operationLineId: m.operationLine.returnOfLineId },
-          _sum: { totalValue: true, baseQuantity: true },
-        });
-        const originQty = origin._sum.baseQuantity;
-        const originValue = origin._sum.totalValue;
-        if (originQty && originValue && originQty.gt(0) && originValue.gt(0)) {
-          originUnit = new Prisma.Decimal(originValue).div(originQty).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-        }
-      }
+      const poBaseUnitCost = purchaseUnitCost(m);
+      const originUnit = m.operation.returnOfId ? await this.originUnitCost(tx, m.operationLine.returnOfLineId) : null;
 
       let unitCost = ZERO;
       let absValue = ZERO;
@@ -403,6 +407,65 @@ export class InventoryValuationService {
     }
   }
 
+  /**
+   * A return is valued at what the goods cost on the movement it returns (Odoo: origin_returned_move_id), not at the average cost of
+   * today: otherwise COGS (or the vendor clearing) drifts from the entry the original movement made.
+   */
+  private async originUnitCost(tx: Prisma.TransactionClient, returnOfLineId: string | null): Promise<Prisma.Decimal | null> {
+    if (!returnOfLineId) return null;
+    const { _sum } = await tx.stockMovement.aggregate({ where: { operationLineId: returnOfLineId }, _sum: { totalValue: true, baseQuantity: true } });
+    if (!_sum.baseQuantity?.gt(0) || !_sum.totalValue?.gt(0)) return null;
+    return _sum.totalValue.div(_sum.baseQuantity).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  }
+
+  /**
+   * Dropshipped goods never enter our stock, so they get no valuation layer and leave the average cost alone (Odoo nets its two
+   * layers to zero). They are bought and sold at once: Dr COGS / Cr purchase clearing, at the price of the purchase order.
+   */
+  private async recordDropshipValue(tx: Prisma.TransactionClient, actor: InventoryActor, movements: ValuedMovement[]): Promise<void> {
+    const { tenantId, companyId } = actor;
+    const op = movements[0]!.operation;
+    const values: Array<{ name: string; value: Prisma.Decimal }> = [];
+    for (const m of movements) {
+      const standard = m.product.category?.costingMethod === 'STANDARD';
+      const origin = op.returnOfId ? await this.originUnitCost(tx, m.operationLine.returnOfLineId) : null;
+      const unitCost =
+        origin ?? (standard ? null : purchaseUnitCost(m)) ?? new Prisma.Decimal(m.product.purchasePrice ?? 0);
+      const value = money(m.baseQuantity.mul(unitCost));
+      assertStockValueFits(value, m.product.name);
+      await tx.stockMovement.update({ where: { id: m.id }, data: { unitCost, totalValue: value } });
+      if ((m.product.category?.valuationMode ?? 'AUTOMATED') === 'AUTOMATED' && value.gt(0)) values.push({ name: m.product.name, value });
+    }
+    if (values.length === 0) return;
+    const invoicing = await tx.moduleInstallation.findUnique({ where: { tenantId_moduleId: { tenantId, moduleId: 'invoicing' } }, select: { status: true } });
+    if (invoicing?.status !== 'INSTALLED') return;
+
+    await this.ledgerService.ensureDefaults(tenantId, companyId, tx);
+    const [journal, cogs, clearing] = await Promise.all([
+      this.ledgerService.journalByCode(tx, companyId, 'STK'),
+      this.ledgerService.accountByRole(tx, companyId, 'COGS'),
+      this.ledgerService.accountByRole(tx, companyId, 'STOCK_PURCHASE_CLEARING'),
+    ]);
+    const [debit, credit] = op.returnOfId ? [clearing, cogs] : [cogs, clearing];
+    const journalEntryId = await this.ledgerService.post(tx, {
+      tenantId,
+      companyId,
+      journalId: journal.id,
+      sourceKey: `stock-op:${op.id}`,
+      date: op.validatedAt ?? new Date(),
+      reference: op.documentNumber,
+      createdById: actor.userId,
+      lines: values.flatMap(({ name, value }) => {
+        const label = `${op.documentNumber} — ${name}`;
+        return [
+          { accountId: debit.id, partnerId: op.partnerId, label, debit: value },
+          { accountId: credit.id, partnerId: op.partnerId, label, credit: value },
+        ];
+      }),
+    });
+    await tx.stockOperation.update({ where: { id: op.id }, data: { journalEntryId } });
+  }
+
   private async onHandBeforeOperation(
     tx: Prisma.TransactionClient,
     companyId: string,
@@ -421,7 +484,7 @@ export class InventoryValuationService {
       JOIN mod_inventory_locations d ON d.id = m."destinationLocationId"
       WHERE m."companyId" = ${companyId}
         AND m."operationId" <> ${excludeOperationId}
-        AND m."productId" IN (${ids})
+        AND m."productId" IN (${ids}) AND m."ownerId" IS NULL
       GROUP BY m."productId"`;
     for (const r of rows) {
       result.set(r.productId, new Prisma.Decimal(r.qty ?? 0));
@@ -538,6 +601,49 @@ export class InventoryValuationService {
     });
   }
 
+  private costOf(
+    p: { averageCost: Prisma.Decimal; purchasePrice: Prisma.Decimal },
+    costingMethod: string,
+    onHand: Prisma.Decimal,
+    fifo: { qty: Prisma.Decimal; value: Prisma.Decimal } | undefined,
+  ): { unitCost: Prisma.Decimal; totalValue: Prisma.Decimal } {
+    const avgOrPurchase = p.averageCost.gt(0) ? p.averageCost : p.purchasePrice;
+    const unitCost = costingMethod === 'STANDARD' ? p.purchasePrice : avgOrPurchase;
+    if (!onHand.gt(0)) return { unitCost, totalValue: ZERO };
+    if (costingMethod === 'FIFO' && fifo && fifo.qty.gt(0)) {
+      const extraQty = Prisma.Decimal.max(onHand.sub(fifo.qty), ZERO);
+      const totalValue = money(fifo.value.add(extraQty.mul(avgOrPurchase)));
+      return { unitCost: totalValue.div(onHand).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP), totalValue };
+    }
+    return { unitCost, totalValue: money(onHand.mul(unitCost)) };
+  }
+
+  /** Unit cost of each product as the valuation report values it (a FIFO product: the average of its open layers). */
+  async unitCosts(tenantId: string, companyId: string, productIds: string[]): Promise<Map<string, Prisma.Decimal>> {
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: productIds }, tenantId, companyId },
+      select: { id: true, averageCost: true, purchasePrice: true, category: { select: { costingMethod: true } } },
+    });
+    const onHand = await this.currentOwnedOnHand(companyId, productIds);
+    const fifo = await this.openFifoValueByProduct(companyId, products.filter((p) => p.category?.costingMethod === 'FIFO').map((p) => p.id));
+    return new Map(products.map((p) => [p.id, this.costOf(p, p.category?.costingMethod ?? 'AVCO', onHand.get(p.id) ?? ZERO, fifo.get(p.id)).unitCost]));
+  }
+
+  /** What one base unit was worth in the books at a past moment: the value posted until then over the quantity until then */
+  async unitCostsAt(companyId: string, productIds: string[], at: Date): Promise<Map<string, Prisma.Decimal>> {
+    if (productIds.length === 0) return new Map();
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; qty: Prisma.Decimal; value: Prisma.Decimal }>>`
+      SELECT t.id, SUM(t.qty) AS qty, SUM(t.value) AS value FROM (
+        SELECT v."productId" AS id, v.quantity AS qty, v."totalValue" AS value
+        FROM mod_inventory_valuation_layers v JOIN mod_inventory_movements m ON m.id = v."movementId"
+        WHERE v."companyId" = ${companyId} AND v."productId" IN (${Prisma.join(productIds)}) AND m."effectiveAt" <= ${utcTimestamp(at)}
+        UNION ALL
+        SELECT r."productId", 0, r.difference FROM mod_inventory_revaluations r
+        WHERE r."companyId" = ${companyId} AND r."productId" IN (${Prisma.join(productIds)}) AND r."createdAt" <= ${utcTimestamp(at)}
+      ) t GROUP BY t.id`;
+    return new Map(rows.map((r) => [r.id, new Prisma.Decimal(r.qty).gt(0) ? new Prisma.Decimal(r.value).div(r.qty) : ZERO]));
+  }
+
   async getValuationReport(
     tenantId: string,
     companyId: string,
@@ -591,32 +697,7 @@ export class InventoryValuationService {
       const costingMethod = p.category?.costingMethod ?? 'AVCO';
       const valuationMode = p.category?.valuationMode ?? 'AUTOMATED';
       const onHand = onHandMap.get(p.id) ?? ZERO;
-      const avgOrPurchase = p.averageCost.gt(0) ? p.averageCost : p.purchasePrice;
-
-      let unitCost = avgOrPurchase;
-      let totalValue = ZERO;
-
-      if (onHand.gt(0)) {
-        if (costingMethod === 'STANDARD') {
-          unitCost = p.purchasePrice;
-          totalValue = money(onHand.mul(unitCost));
-        } else if (costingMethod === 'FIFO') {
-          const fifo = fifoLayersMap.get(p.id);
-          if (fifo && fifo.qty.gt(0)) {
-            const extraQty = Prisma.Decimal.max(onHand.sub(fifo.qty), ZERO);
-            totalValue = money(fifo.value.add(extraQty.mul(avgOrPurchase)));
-            unitCost = totalValue.div(onHand).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-          } else {
-            unitCost = avgOrPurchase;
-            totalValue = money(onHand.mul(unitCost));
-          }
-        } else {
-          unitCost = avgOrPurchase;
-          totalValue = money(onHand.mul(unitCost));
-        }
-      } else if (costingMethod === 'STANDARD') {
-        unitCost = p.purchasePrice;
-      }
+      const { unitCost, totalValue } = this.costOf(p, costingMethod, onHand, fifoLayersMap.get(p.id));
 
       totalInventoryValue = totalInventoryValue.add(totalValue);
 
@@ -734,7 +815,7 @@ export class InventoryValuationService {
       FROM mod_inventory_movements m
       JOIN mod_inventory_locations s ON s.id = m."sourceLocationId"
       JOIN mod_inventory_locations d ON d.id = m."destinationLocationId"
-      WHERE m."companyId" = ${companyId} AND m."productId" IN (${ids})
+      WHERE m."companyId" = ${companyId} AND m."productId" IN (${ids}) AND m."ownerId" IS NULL
       GROUP BY m."productId"`;
     for (const r of rows) {
       result.set(r.productId, new Prisma.Decimal(r.qty ?? 0));

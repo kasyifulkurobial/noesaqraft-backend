@@ -7,6 +7,8 @@ import type { SubscriptionState } from './subscriptions.js';
 
 export type SalesOrderStatus = 'DRAFT' | 'SENT' | 'CONFIRMED' | 'CANCELLED';
 /** REWARD: a discount line a Discount & Loyalty program added; the server owns it (the form never sends it back) */
+/** Where the goods of a line come from */
+export type SalesSupplyRoute = 'STOCK' | 'DROPSHIP';
 export type SalesOrderLineType = 'PRODUCT' | 'SECTION' | 'NOTE' | 'REWARD';
 export type SalesOrderInvoiceStatus = 'NOTHING' | 'TO_INVOICE' | 'INVOICED' | 'UPSELLING';
 /** Delivery progress of a confirmed order (Odoo delivery_status): from the completed Inventory operations of its goods lines */
@@ -22,6 +24,13 @@ export interface SalesOrderLineDto extends TaxedLineFields {
   /** REWARD lines: the Discount & Loyalty program that wrote the line */
   loyaltyProgramId?: string | null;
   isOptional: boolean;
+  /** Shipped by the vendor straight to the customer (set when the order is confirmed) */
+  isDropship?: boolean;
+  /** What the user chose for this line; null = as set on the product */
+  supplyRoute?: SalesSupplyRoute | null;
+  /** An inventory route chosen for this line alone */
+  routeId?: string | null;
+  routeName?: string | null;
   productId: string | null;
   productNameSnapshot: string;
   productSkuSnapshot: string | null;
@@ -121,6 +130,9 @@ export interface SalesOrderDetailDto extends SalesOrderListItemDto, TaxedDocumen
   customerEmailSnapshot: string | null;
   invoiceAddressSnapshot?: string | null;
   deliveryAddressSnapshot?: string | null;
+  /** The delivery method chosen with Add shipping, and the service at its courier */
+  carrier?: { id: string; name: string; productId: string } | null;
+  courierServiceName?: string | null;
   utmCampaignId?: string | null;
   utmCampaignName?: string | null;
   utmMediumId?: string | null;
@@ -241,6 +253,8 @@ export interface CreateSalesOrderLineInput {
   sequence?: number;
   lineType?: SalesOrderLineType;
   isOptional?: boolean;
+  supplyRoute?: SalesSupplyRoute | null;
+  routeId?: string | null;
   productId?: string | null;
   productNameSnapshot?: string;
   description?: string | null;
@@ -509,7 +523,67 @@ export function calculateLineMargin(
   };
 }
 
-export type DeliveryType = 'FIXED' | 'BASE_ON_RULE';
+/** BITESHIP and the like are courier providers: the price comes from them, and they pick the parcel up */
+export type DeliveryType = 'FIXED' | 'BASE_ON_RULE' | CourierProviderCode;
+export type CourierProviderCode = 'BITESHIP';
+export const COURIER_PROVIDERS: readonly CourierProviderCode[] = ['BITESHIP'];
+export const isCourierMethod = (type: string): type is CourierProviderCode => (COURIER_PROVIDERS as readonly string[]).includes(type);
+
+// shortcut: on-demand couriers (Gojek, Grab, Lalamove, Paxel, Borzo) need map coordinates, add them once addresses carry a pin
+export const COURIERS: ReadonlyArray<{ code: string; name: string }> = [
+  { code: 'jne', name: 'JNE' },
+  { code: 'jnt', name: 'J&T Express' },
+  { code: 'sicepat', name: 'SiCepat' },
+  { code: 'anteraja', name: 'AnterAja' },
+  { code: 'pos', name: 'POS Indonesia' },
+  { code: 'tiki', name: 'TIKI' },
+  { code: 'ninja', name: 'Ninja Xpress' },
+  { code: 'lion', name: 'Lion Parcel' },
+  { code: 'idexpress', name: 'ID Express' },
+  { code: 'sap', name: 'SAP Express' },
+  { code: 'wahana', name: 'Wahana' },
+  { code: 'rpx', name: 'RPX' },
+  { code: 'jdl', name: 'JDL Express' },
+  { code: 'jntcargo', name: 'J&T Cargo' },
+  { code: 'sentralcargo', name: 'Sentral Cargo' },
+];
+
+/** What a delivery method asks for one order or delivery; a courier provider gives one option per service */
+export interface ShippingOptionDto {
+  carrierId: string;
+  carrierName: string;
+  deliveryType: DeliveryType;
+  /** "jne/reg"; null for a method with its own price */
+  service: string | null;
+  name: string;
+  /** Days on the way as the courier words it: "2 - 3 days" */
+  duration: string | null;
+  /** What the customer pays, after margins and free shipping */
+  price: string;
+  /** What the courier asks from us */
+  cost: string;
+  isFree: boolean;
+  /** The method the customer usually gets */
+  isPreferred: boolean;
+  /** Billed at what the courier charges in the end: `price` is an estimate */
+  isEstimate: boolean;
+  isTest: boolean;
+}
+
+export interface ShippingOptionsDto {
+  /** Kg, from the weight of the products unless one was typed */
+  weight: string;
+  options: ShippingOptionDto[];
+  /** Methods that could not give a price, and why */
+  problems: Array<{ carrierId: string; carrierName: string; message: string }>;
+}
+
+export interface ChooseShippingInput {
+  carrierId: string;
+  service?: string | null;
+  weight?: number;
+  version: number;
+}
 export type DeliveryRuleVariable = 'WEIGHT' | 'VOLUME' | 'WV' | 'PRICE' | 'QUANTITY';
 export type DeliveryRuleOperator = 'EQ' | 'LTE' | 'LT' | 'GTE' | 'GT';
 
@@ -563,11 +637,25 @@ export interface DeliveryCarrierDto {
   maxWeight: string | null;
   maxVolume: string | null;
   carrierDescription: string | null;
+  /** The key itself is never sent back */
+  hasApiKey: boolean;
+  isTestKey: boolean;
+  courierCodes: string[];
+  collectionMethod: CourierCollection;
+  insurancePercent: number;
+  bookOnValidate: boolean;
+  invoicePolicy: ShippingInvoicePolicy;
+  /** Where the provider sends its status updates, after the address of the API */
+  webhookPath: string | null;
   priceRules?: DeliveryPriceRuleDto[];
   priceRulesCount?: number;
   createdAt: string;
   updatedAt: string;
 }
+
+export type CourierCollection = 'pickup' | 'drop_off';
+/** The customer pays the rate of the quotation, or what the courier charged in the end */
+export type ShippingInvoicePolicy = 'ESTIMATED' | 'REAL';
 
 export interface CreateDeliveryCarrierInput {
   name: string;
@@ -591,6 +679,13 @@ export interface CreateDeliveryCarrierInput {
   maxWeight?: number | null;
   maxVolume?: number | null;
   carrierDescription?: string | null;
+  /** Left out: the saved key stays */
+  apiKey?: string;
+  courierCodes?: string[];
+  collectionMethod?: CourierCollection;
+  insurancePercent?: number;
+  bookOnValidate?: boolean;
+  invoicePolicy?: ShippingInvoicePolicy;
   priceRules?: CreateDeliveryPriceRuleInput[];
 }
 

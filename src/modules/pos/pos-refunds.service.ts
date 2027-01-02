@@ -6,6 +6,7 @@ import type { PosOrderDetailDto } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { LedgerService } from '../invoicing/ledger.service';
 import { money, sum } from '../invoicing/invoicing.constants';
+import { ceilToPrecision, fromBaseQuantity, toBaseQuantity } from '../inventory/inventory.constants';
 import { StockOperationsService } from '../inventory/stock-operations.service';
 import { PosActor } from './pos-access';
 import { PosConfigService } from './pos-config.service';
@@ -131,53 +132,76 @@ export class PosRefundsService {
         let stockOperationId: string | null = null;
         const restock = planned.filter((p) => p.restock);
         if (restock.length > 0) {
+          // The goods of each line: a kit comes back as the components it was sold as. What goes back is counted from the start of the
+          // line, so several refunds of one line never bring back more than was sold, whatever the units round to
+          const goods = restock.flatMap((p) => {
+            const kit = p.line.kitComponents as Array<{ productId: string; uomId: string; quantity: number }> | null;
+            if (!kit) return [{ p, productId: p.line.productId, uomId: p.line.uomId, quantity: p.quantity, kit: false }];
+            return kit.map((c) => ({ p, productId: c.productId, uomId: c.uomId, quantity: new Prisma.Decimal(c.quantity), kit: true }));
+          });
+          const [uoms, products] = await Promise.all([
+            tx.uom.findMany({ where: { id: { in: goods.map((g) => g.uomId) } }, select: { id: true, conversionFactor: true, roundingPrecision: true } }),
+            tx.product.findMany({ where: { id: { in: goods.map((g) => g.productId) } }, select: { id: true, baseUom: { select: { conversionFactor: true } } } }),
+          ]);
+          const returns = goods
+            .map((g) => {
+              const uom = uoms.find((u) => u.id === g.uomId)!;
+              const baseFactor = products.find((x) => x.id === g.productId)!.baseUom.conversionFactor;
+              const upTo = (sold: Prisma.Decimal) => ceilToPrecision(g.quantity.mul(sold).div(g.p.line.quantity).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP), uom.roundingPrecision);
+              const before = g.p.line.refundedQuantity;
+              const quantity = g.kit ? upTo(before.add(g.p.quantity)).sub(upTo(before)) : g.quantity;
+              return { ...g, quantity, baseFactor, base: toBaseQuantity(quantity, uom.conversionFactor, baseFactor), factor: uom.conversionFactor };
+            })
+            .filter((g) => g.quantity.gt(0));
           // A tracked product comes back into the lots it was sold from (the movements of the sale), in the order they were taken
           const requestLines: Array<{ productId: string; uomId: string; quantity: Prisma.Decimal; lotId?: string | null }> = [];
-          const firstIndex: number[] = [];
+          const firstIndex = new Map<string, number>();
           // What earlier lines of THIS refund already send back into each lot: two lines of one tracked product must not both take the
           // same lot (the sale's movements are read per product, not per line)
           const returningNow = new Map<string, Prisma.Decimal>();
-          for (const p of restock) {
-            firstIndex.push(requestLines.length);
+          for (const g of returns) {
+            if (!firstIndex.has(g.p.line.id)) firstIndex.set(g.p.line.id, requestLines.length);
             // What each lot of the sale still has to take back: what was sold from it, less what earlier refunds returned to it
             const soldRows = order.stockOperationId
-              ? await tx.stockMovement.findMany({ where: { operationId: order.stockOperationId, productId: p.line.productId, lotId: { not: null } }, orderBy: [{ operationLine: { sequence: 'asc' } }, { id: 'asc' }], select: { lotId: true, quantity: true } })
+              ? await tx.stockMovement.findMany({ where: { operationId: order.stockOperationId, productId: g.productId, lotId: { not: null } }, orderBy: [{ operationLine: { sequence: 'asc' } }, { id: 'asc' }], select: { lotId: true, baseQuantity: true } })
               : [];
             const earlier = await tx.posRefund.findMany({ where: { orderId, stockOperationId: { not: null } }, select: { stockOperationId: true } });
             const returnedRows = earlier.length
-              ? await tx.stockMovement.findMany({ where: { operationId: { in: earlier.map((r) => r.stockOperationId!) }, productId: p.line.productId, lotId: { not: null } }, select: { lotId: true, quantity: true } })
+              ? await tx.stockMovement.findMany({ where: { operationId: { in: earlier.map((r) => r.stockOperationId!) }, productId: g.productId, lotId: { not: null } }, select: { lotId: true, baseQuantity: true } })
               : [];
             const returned = new Map<string, Prisma.Decimal>();
-            for (const m of returnedRows) returned.set(m.lotId!, (returned.get(m.lotId!) ?? new Prisma.Decimal(0)).add(m.quantity));
+            for (const m of returnedRows) returned.set(m.lotId!, (returned.get(m.lotId!) ?? new Prisma.Decimal(0)).add(m.baseQuantity));
             for (const [lotId, q] of returningNow) returned.set(lotId, (returned.get(lotId) ?? new Prisma.Decimal(0)).add(q));
             const sold = soldRows
               .map((m) => {
-                const back = Prisma.Decimal.min(returned.get(m.lotId!) ?? new Prisma.Decimal(0), m.quantity);
+                const back = Prisma.Decimal.min(returned.get(m.lotId!) ?? new Prisma.Decimal(0), m.baseQuantity);
                 returned.set(m.lotId!, (returned.get(m.lotId!) ?? new Prisma.Decimal(0)).sub(back));
-                return { lotId: m.lotId, quantity: m.quantity.sub(back) };
+                return { lotId: m.lotId, base: m.baseQuantity.sub(back) };
               })
-              .filter((m) => m.quantity.gt(0));
-            let left = p.quantity;
+              .filter((m) => m.base.gt(0));
+            let left = g.base;
             for (const m of sold) {
               if (!left.gt(0)) break;
-              const take = Prisma.Decimal.min(left, m.quantity);
-              requestLines.push({ productId: p.line.productId, uomId: p.line.uomId, quantity: take, lotId: m.lotId });
+              const take = Prisma.Decimal.min(left, m.base);
+              requestLines.push({ productId: g.productId, uomId: g.uomId, quantity: take.eq(g.base) ? g.quantity : fromBaseQuantity(take, g.factor, g.baseFactor), lotId: m.lotId });
               returningNow.set(m.lotId!, (returningNow.get(m.lotId!) ?? new Prisma.Decimal(0)).add(take));
               left = left.sub(take);
             }
-            if (left.gt(0) || soldRows.length === 0) requestLines.push({ productId: p.line.productId, uomId: p.line.uomId, quantity: left.gt(0) ? left : p.quantity });
+            if (left.gt(0)) requestLines.push({ productId: g.productId, uomId: g.uomId, quantity: left.eq(g.base) ? g.quantity : fromBaseQuantity(left, g.factor, g.baseFactor) });
           }
-          const posted = await this.stock.postImmediate(tx, actor, {
-            type: 'RECEIPT',
-            locationId: register.stockLocationId,
-            partnerId: order.customerId,
-            notes: `Retur POS ${refundNumber} atas ${order.orderNumber}`,
-            lines: requestLines,
-          });
-          stockOperationId = posted.operationId;
-          for (const [i, p] of restock.entries()) {
-            const refundLine = refund.lines.find((rl) => rl.orderLineId === p.line.id)!;
-            await tx.posRefundLine.update({ where: { id: refundLine.id }, data: { stockOperationLineId: posted.lineIds[firstIndex[i]!] } });
+          if (requestLines.length > 0) {
+            const posted = await this.stock.postImmediate(tx, actor, {
+              type: 'RECEIPT',
+              locationId: register.stockLocationId,
+              partnerId: order.customerId,
+              notes: `Retur POS ${refundNumber} atas ${order.orderNumber}`,
+              lines: requestLines,
+            });
+            stockOperationId = posted.operationId;
+            for (const [orderLineId, i] of firstIndex) {
+              const refundLine = refund.lines.find((rl) => rl.orderLineId === orderLineId)!;
+              await tx.posRefundLine.update({ where: { id: refundLine.id }, data: { stockOperationLineId: posted.lineIds[i] } });
+            }
           }
         }
 
@@ -243,11 +267,11 @@ export class PosRefundsService {
     }
     await this.config.log(actor, 'pos.order.refunded', orderId, { refundId, reason: dto.reason.trim(), method: method.name }, 'PosOrder');
     // Goods accepted back are stock again: deliveries that wait for them reserve them
-    const restocked = await this.prisma.posRefundLine.findMany({ where: { refundId, restock: true }, select: { orderLine: { select: { productId: true } } } });
+    const restocked = await this.prisma.stockOperationLine.findMany({ where: { operation: { posRefund: { id: refundId } } }, select: { productId: true } });
     if (restocked.length > 0) {
       const location = await this.prisma.posRefund.findUnique({ where: { id: refundId }, select: { order: { select: { session: { select: { register: { select: { stockLocationId: true } } } } } } } });
       const locationId = location?.order.session.register.stockLocationId;
-      if (locationId) await this.stock.assignWaiting(actor, [locationId], Array.from(new Set(restocked.map((r) => r.orderLine.productId))));
+      if (locationId) await this.stock.assignWaiting(actor, [locationId], Array.from(new Set(restocked.map((r) => r.productId))));
     }
     return this.orders.get(actor, orderId);
   }

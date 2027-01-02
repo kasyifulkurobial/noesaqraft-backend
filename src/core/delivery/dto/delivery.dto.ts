@@ -15,10 +15,12 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { COURIERS, COURIER_PROVIDERS, type CourierCollection, type DeliveryType, type ShippingInvoicePolicy } from '@nusa-erp/core-manifest';
 import { IsMoney, IsWholeNumber } from '../../../common/numeric';
 
 const DELIVERY_SEQUENCE_MAX = 2_000_000_000;
 const DELIVERY_TEXT_MAX = 10_000;
+const DELIVERY_TYPES: DeliveryType[] = ['FIXED', 'BASE_ON_RULE', ...COURIER_PROVIDERS];
 const trimText = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class CreateDeliveryPriceRuleDto {
@@ -66,8 +68,8 @@ export class CreateDeliveryCarrierDto {
   @IsBoolean()
   isActive?: boolean;
 
-  @IsIn(['FIXED', 'BASE_ON_RULE'])
-  deliveryType!: 'FIXED' | 'BASE_ON_RULE';
+  @IsIn(DELIVERY_TYPES)
+  deliveryType!: DeliveryType;
 
   @IsOptional()
   @IsBoolean()
@@ -154,6 +156,34 @@ export class CreateDeliveryCarrierDto {
   carrierDescription?: string | null;
 
   @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(1000, { message: 'The API key is too long' })
+  apiKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(COURIERS.map((c) => c.code), { each: true, message: 'Unknown courier' })
+  courierCodes?: string[];
+
+  @IsOptional()
+  @IsIn(['pickup', 'drop_off'])
+  collectionMethod?: CourierCollection;
+
+  @IsOptional()
+  @IsWholeNumber('Insurance', { max: 100 })
+  insurancePercent?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  bookOnValidate?: boolean;
+
+  @IsOptional()
+  @IsIn(['ESTIMATED', 'REAL'])
+  invoicePolicy?: ShippingInvoicePolicy;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateDeliveryPriceRuleDto)
@@ -182,8 +212,8 @@ export class UpdateDeliveryCarrierDto {
   isActive?: boolean;
 
   @IsOptional()
-  @IsIn(['FIXED', 'BASE_ON_RULE'])
-  deliveryType?: 'FIXED' | 'BASE_ON_RULE';
+  @IsIn(DELIVERY_TYPES)
+  deliveryType?: DeliveryType;
 
   @IsOptional()
   @IsBoolean()
@@ -269,6 +299,34 @@ export class UpdateDeliveryCarrierDto {
   @IsString()
   @MaxLength(DELIVERY_TEXT_MAX, { message: 'Description is too long' })
   carrierDescription?: string | null;
+
+  @IsOptional()
+  @Transform(trimText)
+  @IsString()
+  @MaxLength(1000, { message: 'The API key is too long' })
+  apiKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsIn(COURIERS.map((c) => c.code), { each: true, message: 'Unknown courier' })
+  courierCodes?: string[];
+
+  @IsOptional()
+  @IsIn(['pickup', 'drop_off'])
+  collectionMethod?: CourierCollection;
+
+  @IsOptional()
+  @IsWholeNumber('Insurance', { max: 100 })
+  insurancePercent?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  bookOnValidate?: boolean;
+
+  @IsOptional()
+  @IsIn(['ESTIMATED', 'REAL'])
+  invoicePolicy?: ShippingInvoicePolicy;
 
   @IsOptional()
   @IsArray()

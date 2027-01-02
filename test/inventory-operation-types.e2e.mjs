@@ -106,6 +106,7 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
 
     // The default warehouse is the one of the first active receipt type (findFirst without an order follows the physical row order,
     // which any update of a warehouse row changes)
+    ok(await api('GET', '/inventory/operation-types', { token }), 'operation types');
     const firstReceiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: user.activeCompanyId, type: 'RECEIPT', isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
     warehouse = await prisma.warehouse.findUniqueOrThrow({ where: { id: firstReceiptType.warehouseId } });
     assert.ok(warehouse, 'Warehouse found');
@@ -136,6 +137,29 @@ test('Nusa ERP — Inventory Operation Types Configuration (Odoo 19 Parity)', as
       },
     });
     ctx.products.push(testProduct.id);
+  });
+
+  await t.test('The first document of a new warehouse follows the operation type of that warehouse', async () => {
+    const code = `N${TAG}`;
+    const wh = await api('POST', '/inventory/warehouses', { token, body: { name: `Gudang Baru ${TAG}`, code } });
+    ok(wh, 'warehouse');
+    const op = await api('POST', '/inventory/operations', { token, body: { type: 'RECEIPT', warehouseId: wh.data.id, destinationLocationId: wh.data.stockLocationId, lines: [{ productId: testProduct.id, uomId: baseUom.id, plannedQuantity: 1 }] } });
+    ok(op, 'receipt');
+    ctx.operations.push(op.data.id);
+    assert.ok(op.data.documentNumber.startsWith(`${code}/IN/`), op.data.documentNumber);
+    const { operationType } = await prisma.stockOperation.findUniqueOrThrow({ where: { id: op.data.id }, select: { operationType: { select: { warehouseId: true, type: true } } } });
+    assert.deepEqual(operationType, { warehouseId: wh.data.id, type: 'RECEIPT' });
+
+    // Whatever comes first in the list of operation types, a document without a warehouse belongs to the oldest one
+    const main = await prisma.warehouse.findFirstOrThrow({ where: { companyId: testProduct.companyId, isActive: true }, orderBy: { createdAt: 'asc' } });
+    const own = { where: { warehouseId: wh.data.id, type: 'RECEIPT' } };
+    const { sequence } = await prisma.operationTypeConfig.findFirstOrThrow(own);
+    await prisma.operationTypeConfig.updateMany({ ...own, data: { sequence: 0 } });
+    const loose = await api('POST', '/inventory/operations', { token, body: { type: 'RECEIPT', lines: [{ productId: testProduct.id, uomId: baseUom.id, plannedQuantity: 1 }] } });
+    await prisma.operationTypeConfig.updateMany({ ...own, data: { sequence } });
+    ok(loose, 'receipt without a warehouse');
+    ctx.operations.push(loose.data.id);
+    assert.equal((await prisma.stockOperation.findUniqueOrThrow({ where: { id: loose.data.id } })).warehouseId, main.id);
   });
 
   let defaultReceiptType;

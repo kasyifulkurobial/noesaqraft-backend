@@ -159,6 +159,7 @@ export class ChatterService {
         sentAt: ml.sentAt,
         hasAttachment: ml.hasAttachment,
         attachmentName: ml.attachmentName,
+        status: ml.status === 'FAILED' ? 'FAILED' : 'SENT',
       })),
     };
   }

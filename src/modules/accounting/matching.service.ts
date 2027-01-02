@@ -6,7 +6,7 @@ import { PostingHooksService } from '../../core/events/posting-hooks.service';
 import { OrderQuantitiesService } from '../invoicing/order-quantities.service';
 import { ZERO } from '../invoicing/invoicing.constants';
 import { AccountingActor, AccountsService } from './accounts.service';
-import { ACCOUNTING_MODULE_ID, utcTimestamp } from './accounting.constants';
+import { ACCOUNTING_MODULE_ID } from './accounting.constants';
 import { ApproveMatchDto, QueryMatchingBillsDto, UpdateMatchPolicyDto } from './dto/accounting.dto';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -97,7 +97,7 @@ export class MatchingService implements OnModuleInit {
     const inventory = await this.quantities.inventoryInstalled(db, tenantId);
     // A posted bill is judged as it stood when posted: later receipts and bills never re-open it
     const cutoff = bill.status === 'POSTED' ? bill.postedAt : null;
-    const received = po && inventory ? await this.receivedBefore(db, poLines, cutoff) : new Map<string, Prisma.Decimal>();
+    const received = po && inventory ? await this.quantities.shippedQuantities(db, 'purchase', poLines, 'NET', cutoff) : new Map<string, Prisma.Decimal>();
     const linkedIds = productLines.map((l) => l.purchaseOrderLineId).filter((v): v is string => Boolean(v));
     const billedOthers = await this.billedBefore(db, linkedIds, bill.id, cutoff);
 
@@ -181,26 +181,6 @@ export class MatchingService implements OnModuleInit {
       blockingCount: lines.filter((l) => l.blocking && !l.approved).length,
       lines,
     };
-  }
-
-  /** Quantity received by completed receipts (optionally only movements before `cutoff`), in the PO line unit. */
-  private async receivedBefore(db: Db, poLines: Awaited<ReturnType<OrderQuantitiesService['orderLines']>>, cutoff: Date | null) {
-    if (!cutoff) return this.quantities.shippedQuantities(db, 'purchase', poLines);
-    const result = new Map<string, Prisma.Decimal>();
-    const goods = poLines.filter((l) => l.productType === 'GOODS' && l.baseFactor);
-    if (goods.length === 0) return result;
-    const rows = await db.$queryRaw<Array<{ lineId: string; qty: Prisma.Decimal }>>`
-      SELECT l."purchaseOrderLineId" AS "lineId", SUM(CASE WHEN o."returnOfId" IS NOT NULL THEN -m."baseQuantity" ELSE m."baseQuantity" END) AS qty
-      FROM mod_inventory_movements m
-      JOIN mod_inventory_operation_lines l ON l.id = m."operationLineId"
-      JOIN mod_inventory_operations o ON o.id = m."operationId"
-      WHERE l."purchaseOrderLineId" IN (${Prisma.join(goods.map((g) => g.id))}) AND m."effectiveAt" < ${utcTimestamp(cutoff)} AND (o.type IN ('DELIVERY', 'RECEIPT') OR (o."returnOfId" IS NOT NULL AND EXISTS (SELECT 1 FROM mod_inventory_operations src WHERE src.id = o."returnOfId" AND src.type IN ('DELIVERY', 'RECEIPT'))))
-      GROUP BY l."purchaseOrderLineId"`;
-    for (const r of rows) {
-      const line = goods.find((g) => g.id === r.lineId)!;
-      result.set(r.lineId, new Prisma.Decimal(r.qty).mul(line.baseFactor!).div(line.uomFactor).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP));
-    }
-    return result;
   }
 
   /**

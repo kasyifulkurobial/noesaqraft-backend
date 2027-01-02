@@ -7,7 +7,7 @@ import {
   ConflictException,
   Logger,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { type SalesOrderLine, Prisma } from '@prisma/client';
 import { PrismaService } from '../../core/prisma/prisma.service';
 import { addressLine, pickAddress } from '../../common/contact-address';
 import { assertActiveContactLocked } from '../../common/sql/contact-lock';
@@ -93,6 +93,27 @@ function priceFromList(
   }
   return { price: salePrice, discount: rule.discountPercent === null ? null : new Prisma.Decimal(rule.discountPercent) };
 }
+
+/** The delivery method of an order, with the service at its courier */
+export type OrderShipping = Pick<Prisma.SalesOrderUncheckedUpdateInput, 'carrierId' | 'courierService' | 'courierServiceName'>;
+
+/** A saved line as the editor would send it back */
+export const lineInput = (l: SalesOrderLine) => ({
+  sequence: l.sequence,
+  lineType: l.lineType,
+  isOptional: l.isOptional,
+  supplyRoute: l.supplyRoute,
+  routeId: l.routeId,
+  productId: l.productId,
+  productNameSnapshot: l.productNameSnapshot,
+  description: l.description,
+  quantity: Number(l.quantity),
+  uomId: l.uomId,
+  unitPrice: Number(l.unitPrice),
+  discountPercent: Number(l.discountPercent),
+  taxCodeId: l.taxCodeId,
+  analyticDistribution: readDistribution(l.analyticDistribution),
+});
 
 @Injectable()
 export class SalesService {
@@ -448,6 +469,8 @@ export class SalesService {
               sequence: line.sequence ?? (idx + 1) * 10,
               lineType: line.lineType || 'PRODUCT',
               isOptional: line.isOptional ?? false,
+              supplyRoute: line.supplyRoute ?? null,
+            routeId: line.routeId ?? null,
               productId: line.productId,
               productNameSnapshot: line.productNameSnapshot,
               productSkuSnapshot: line.productSkuSnapshot,
@@ -506,6 +529,7 @@ export class SalesService {
     userId: string,
     id: string,
     dto: UpdateSalesOrderDto,
+    shipping?: OrderShipping,
   ): Promise<SalesOrderDetailDto> {
     await this.assertModuleActive(tenantId);
 
@@ -531,7 +555,7 @@ export class SalesService {
 
     // A confirmed order can still be edited (quantities, new lines, notes), within what was delivered and invoiced already
     if (existing.status === 'CONFIRMED') {
-      return this.updateConfirmedOrder(tenantId, companyId, userId, existing, dto, Boolean(dto.overrideCreditLimit));
+      return this.updateConfirmedOrder(tenantId, companyId, userId, existing, dto, Boolean(dto.overrideCreditLimit), shipping);
     }
 
     if (existing.status !== 'DRAFT' && existing.status !== 'SENT') {
@@ -666,6 +690,8 @@ export class SalesService {
             sequence: line.sequence ?? (idx + 1) * 10,
             lineType: line.lineType || 'PRODUCT',
             isOptional: line.isOptional ?? false,
+            supplyRoute: line.supplyRoute ?? null,
+            routeId: line.routeId ?? null,
             productId: line.productId,
             productNameSnapshot: line.productNameSnapshot,
             productSkuSnapshot: line.productSkuSnapshot,
@@ -771,6 +797,7 @@ export class SalesService {
           priceListId: dto.priceListId !== undefined ? dto.priceListId : existing.priceListId,
           warehouseId: dto.warehouseId !== undefined ? dto.warehouseId : existing.warehouseId,
           deliveryDate: dto.deliveryDate !== undefined ? (dto.deliveryDate ? new Date(dto.deliveryDate) : null) : existing.deliveryDate,
+          ...(await this.shippingAfter(tx, existing, dto, shipping)),
           sourceDocument: dto.sourceDocument !== undefined ? dto.sourceDocument : existing.sourceDocument,
           utmCampaignId: dto.utmCampaignId !== undefined ? dto.utmCampaignId : existing.utmCampaignId,
           utmMediumId: dto.utmMediumId !== undefined ? dto.utmMediumId : existing.utmMediumId,
@@ -816,6 +843,14 @@ export class SalesService {
     return this.findById(tenantId, companyId, id);
   }
 
+  /** Taking the shipping line off the order takes its delivery method off too (Odoo: unlinking the delivery line) */
+  private async shippingAfter(tx: Prisma.TransactionClient, existing: { carrierId: string | null }, dto: UpdateSalesOrderDto, shipping?: OrderShipping): Promise<OrderShipping> {
+    if (shipping) return shipping;
+    if (!existing.carrierId || !dto.lines) return {};
+    const carrier = await tx.deliveryCarrier.findUnique({ where: { id: existing.carrierId }, select: { productId: true } });
+    return dto.lines.some((l) => l.productId === carrier?.productId) ? {} : { carrierId: null, courierService: null, courierServiceName: null };
+  }
+
   /**
    * Editing a CONFIRMED order (Odoo lets a sales order be changed after confirmation). The lines are edited in place by id, so the
    * stock documents and invoices that point at them keep their link: a line with an id is updated, one without is new, one that is
@@ -830,6 +865,7 @@ export class SalesService {
     existing: Prisma.SalesOrderGetPayload<object>,
     dto: UpdateSalesOrderDto,
     overrideCreditLimit = false,
+    shipping?: OrderShipping,
   ): Promise<SalesOrderDetailDto> {
     const id = existing.id;
     if (existing.isSubscription) {
@@ -885,6 +921,10 @@ export class SalesService {
         if (old && old.lineType === 'PRODUCT' && old.isOptional !== Boolean(line.isOptional)) {
           throw new BadRequestException('A line of a confirmed order cannot be made optional or required again: optional lines belong to the quotation');
         }
+        const given = userLines![idx]!;
+        if (old && ((given.supplyRoute !== undefined && (given.supplyRoute ?? null) !== old.supplyRoute) || (given.routeId !== undefined && (given.routeId ?? null) !== old.routeId))) {
+          throw new BadRequestException(`The route of "${old.productNameSnapshot}" cannot be changed once the order is confirmed. Add a new line instead`);
+        }
         if (!old || old.lineType !== 'PRODUCT') return;
         const quantity = new Prisma.Decimal(line.quantity ?? 0);
         const productChanged = old.productId !== (line.productId ?? null) || old.uomId !== (line.uomId ?? null);
@@ -929,6 +969,9 @@ export class SalesService {
             sequence: line.sequence ?? (idx + 1) * 10,
             lineType: line.lineType || 'PRODUCT',
             isOptional: line.isOptional ?? false,
+            // Its documents are running already: the route of an existing line stays
+            supplyRoute: lineId ? byId.get(lineId)!.supplyRoute : (line.supplyRoute ?? null),
+            routeId: lineId ? byId.get(lineId)!.routeId : (line.routeId ?? null),
             productId: line.productId,
             productNameSnapshot: line.productNameSnapshot,
             productSkuSnapshot: line.productSkuSnapshot,
@@ -966,6 +1009,7 @@ export class SalesService {
             : {}),
           customerReference: dto.customerReference !== undefined ? dto.customerReference : existing.customerReference,
           deliveryDate: dto.deliveryDate !== undefined ? (dto.deliveryDate ? new Date(dto.deliveryDate) : null) : existing.deliveryDate,
+          ...(await this.shippingAfter(tx, existing, dto, shipping)),
           notes: dto.notes !== undefined ? dto.notes : existing.notes,
           termsAndConditions: dto.termsAndConditions !== undefined ? dto.termsAndConditions : existing.termsAndConditions,
           updatedById: userId,
@@ -1049,21 +1093,11 @@ export class SalesService {
       isSubscription: source.isSubscription,
       subscriptionPlanId: source.subscriptionPlanId,
       // Reward lines are not copied: carryOver works them out again below, for the copy's own date and lines
-      lines: source.lines.filter((l) => l.lineType !== 'REWARD').map((l) => ({
-        sequence: l.sequence,
-        lineType: l.lineType,
-        isOptional: l.isOptional,
-        productId: l.productId,
-        productNameSnapshot: l.productNameSnapshot,
-        description: l.description,
-        quantity: Number(l.quantity),
-        uomId: l.uomId,
-        unitPrice: Number(l.unitPrice),
-        discountPercent: Number(l.discountPercent),
-        taxCodeId: l.taxCodeId,
-        analyticDistribution: readDistribution(l.analyticDistribution),
-      })),
+      lines: source.lines.filter((l) => l.lineType !== 'REWARD').map(lineInput),
     });
+    if (source.carrierId) {
+      await this.prisma.salesOrder.update({ where: { id: created.id }, data: { carrierId: source.carrierId, courierService: source.courierService, courierServiceName: source.courierServiceName } });
+    }
 
     await this.auditService.log({
       tenantId,
@@ -1075,7 +1109,7 @@ export class SalesService {
       payload: { documentNumber: created.documentNumber, sourceId: source.id, sourceDocumentNumber: source.documentNumber },
     });
     const programIds = await this.rewards.appliedProgramIds(this.prisma, source.id);
-    if (programIds.length === 0) return { ...created, skippedRewards: [] };
+    if (programIds.length === 0) return { ...(source.carrierId ? await this.findById(tenantId, companyId, created.id) : created), skippedRewards: [] };
     const skippedRewards = await this.rewards.carryOver({ tenantId, companyId, userId }, created.id, programIds);
     return { ...(await this.findById(tenantId, companyId, created.id)), skippedRewards };
   }
@@ -1452,6 +1486,7 @@ export class SalesService {
     rewards?: (productLines: ComputedOrderLine[]) => Promise<ComputedOrderLine[]>,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
+    await assertOwned(db, { tenantId, companyId }, { stockRoute: lines.map((l) => l.routeId) });
     const taxCodes = await this.taxes.resolveForLines(
       db as PrismaService,
       tenantId,
@@ -1628,6 +1663,8 @@ export class SalesService {
         sequence: line.sequence,
         lineType,
         isOptional,
+        supplyRoute: product.productType === 'GOODS' ? (line.supplyRoute ?? null) : null,
+        routeId: product.productType === 'GOODS' && !line.supplyRoute ? (line.routeId ?? null) : null,
         productId: line.productId || null,
         productNameSnapshot: productName,
         productSkuSnapshot: productSku,
@@ -1889,6 +1926,10 @@ export class SalesService {
         tx.invoice.count({ where: { salesOrderId: id, tenantId, companyId, status: { not: 'CANCELLED' } } }),
         tx.stockOperation.count({ where: { salesOrderId: id, tenantId, companyId, status: 'DONE' } }),
       ]);
+      const bought = await tx.purchaseOrder.findFirst({ where: { salesOrderId: id, tenantId, companyId, status: { not: 'CANCELLED' }, dropshipContactId: { not: null } }, select: { documentNumber: true } });
+      if (bought) {
+        throw new BadRequestException(`Cannot set order ${existing.documentNumber} to quotation because purchase order ${bought.documentNumber} buys its goods for dropshipping. Cancel it first.`);
+      }
       if (activeInvoices > 0) {
         throw new BadRequestException(
           `Cannot set order ${existing.documentNumber} to quotation because ${activeInvoices} active invoice(s) exist. Please cancel the invoices first.`,

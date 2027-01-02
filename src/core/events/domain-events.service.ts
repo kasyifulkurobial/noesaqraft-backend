@@ -18,6 +18,15 @@ export interface OrderOperationEvent extends OrderLifecycleEvent {
   lineIds?: string[];
 }
 
+/** What the couriers charge for the deliveries of a sales order in total: one amount per shipment that was not cancelled */
+export interface ShippingCostEvent extends OrderLifecycleEvent {
+  carrierId: string;
+  /** Rupiah */
+  costs: number[];
+  /** Deliveries the costs belong to, for the note when the order cannot take them */
+  reference: string;
+}
+
 /**
  * Registry of in-process domain events. Modules communicate through these
  * events instead of importing each other (see .agents/rules/architecture.md §3).
@@ -25,10 +34,15 @@ export interface OrderOperationEvent extends OrderLifecycleEvent {
 export interface DomainEventMap {
   'sales.order.confirmed': OrderLifecycleEvent;
   'sales.order.cancelled': OrderLifecycleEvent;
+  /** A delivery method was chosen on a confirmed order: its open deliveries follow */
+  'sales.order.shipping-chosen': OrderLifecycleEvent;
+  'inventory.shipping-cost.changed': ShippingCostEvent;
   'purchase.order.confirmed': OrderLifecycleEvent;
   'purchase.order.approval-requested': OrderLifecycleEvent;
   'purchase.order.cancelled': OrderLifecycleEvent;
   'inventory.order-operation.validated': OrderOperationEvent;
+  /** Any stock operation was validated, with or without an order (orderId = the operation) */
+  'inventory.operation.validated': OrderLifecycleEvent;
   /** The lines of a confirmed order were edited (kind says which): open stock documents and billing statuses follow */
   'order.lines-updated': OrderOperationEvent;
   /** A POS order left DRAFT after checkout: its last pending payment was confirmed (orderId = the POS order) */

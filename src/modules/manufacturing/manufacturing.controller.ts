@@ -8,7 +8,7 @@ import { ModuleActiveGuard, moduleActor } from '../../core/modules/module-active
 import { BomService } from './bom.service';
 import { ProductionsService } from './productions.service';
 import { SubcontractingService } from './subcontracting.service';
-import { ResupplyDto, ScrapDto, BomDto, CancelProductionDto, CreateProductionDto, DoneProductionDto, QueryBomsDto, QueryProductionsDto, UpdateProductionDto, VersionDto, WorkCenterDto, WorkOrderActionDto } from './dto/manufacturing.dto';
+import { ResupplyDto, ScrapDto, BomDto, CancelProductionDto, CreateProductionDto, DoneProductionDto, QueryBomsDto, QueryPreparationDaysDto, QueryProductionsDto, UpdateProductionDto, VersionDto, WorkCenterDto, WorkOrderActionDto } from './dto/manufacturing.dto';
 
 export const ManufacturingActiveGuard = ModuleActiveGuard('manufacturing', 'Manufacturing');
 const uuid = new ParseUUIDPipe();
@@ -51,6 +51,12 @@ export class ManufacturingController {
   @RequirePermissions('manufacturing.read')
   listBoms(@CurrentUser() user: User, @Query() q: QueryBomsDto) {
     return this.boms.list(moduleActor(user), q);
+  }
+
+  @Get('boms/preparation-days')
+  @RequirePermissions('manufacturing.read')
+  preparationDays(@CurrentUser() user: User, @Query() q: QueryPreparationDaysDto) {
+    return this.boms.preparationDays(moduleActor(user), q.componentIds);
   }
 
   @Get('boms/:id')

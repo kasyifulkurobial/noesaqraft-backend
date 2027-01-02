@@ -34,7 +34,7 @@ function build(lots) {
     uom: { findMany: async () => [{ id: 'u1', conversionFactor: D(1) }] },
     stockHold: { deleteMany: async () => {}, createMany: async ({ data }) => created.push(...data) },
   };
-  return { service: new StockHoldService(ledger, fefo), tx, created };
+  return { service: new StockHoldService(ledger, fefo, { cap: async (_tx, _company, _source, free) => free }), tx, created };
 }
 
 test('two wants of one tracked product do not hold the same lot beyond its quantity', async () => {

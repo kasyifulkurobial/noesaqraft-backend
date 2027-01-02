@@ -138,6 +138,7 @@ test('Warehouse routes E2E', async (t) => {
   await t.test('4. Receive -> store: a partial receipt, and its backorder, travel the whole route', async () => {
     // The warehouse a purchase order receives into is the one of the first active receipt operation type (by sequence, then the
     // oldest: operation types of several warehouses often share a sequence)
+    ok(await api('GET', '/inventory/operation-types', A()), 'operation types');
     const receiptType = await prisma.operationTypeConfig.findFirstOrThrow({ where: { companyId: ctx.hq, type: 'RECEIPT', isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
     const wh = await prisma.warehouse.findUniqueOrThrow({ where: { id: receiptType.warehouseId } });
     const before = { receptionSteps: wh.receptionSteps };

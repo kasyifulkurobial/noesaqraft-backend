@@ -21,6 +21,7 @@ import { TenantContext } from '@nusa-erp/core-manifest';
 import { SalesService } from './sales.service';
 import { LoyaltyProgramsService } from '../../core/loyalty/loyalty-programs.service';
 import { SalesRewardsService } from './sales-rewards.service';
+import { SalesShippingService } from './sales-shipping.service';
 import {
   CreateSalesOrderDto,
   UpdateSalesOrderDto,
@@ -34,6 +35,8 @@ import {
   QueryAvailablePriceListsDto,
   ApplyPromoCodeDto,
   ApplyRewardDto,
+  ChooseShippingDto,
+  QueryShippingOptionsDto,
   PriceSalesLinesDto,
 } from './dto/sales.dto';
 import { AuthGuard } from '../../core/auth/guards/auth.guard';
@@ -51,6 +54,7 @@ export class SalesController {
     private readonly salesService: SalesService,
     private readonly loyaltyPrograms: LoyaltyProgramsService,
     private readonly rewards: SalesRewardsService,
+    private readonly shipping: SalesShippingService,
   ) { }
 
   private getActiveCompanyId(user: any): string {
@@ -320,6 +324,19 @@ export class SalesController {
     @Param('lineId', new ParseUUIDPipe()) lineId: string,
   ) {
     return this.rewards.removeReward({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, lineId);
+  }
+
+  @Get('orders/:id/shipping-options')
+  @RequirePermissions('sales.update')
+  async shippingOptions(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string, @Query() q: QueryShippingOptionsDto) {
+    return this.shipping.options({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, q.weight);
+  }
+
+  @Post('orders/:id/shipping')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions('sales.update')
+  async chooseShipping(@CurrentUser() user: TenantContext, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: ChooseShippingDto) {
+    return this.shipping.choose({ tenantId: user.tenantId, companyId: this.getActiveCompanyId(user), userId: user.userId }, id, dto);
   }
 
   @Post('orders/:id/duplicate')

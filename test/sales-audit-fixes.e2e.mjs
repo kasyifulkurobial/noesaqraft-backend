@@ -74,7 +74,8 @@ test('Sales Odoo 19 Audit P0/P1 Fixes E2E', async (t) => {
     const navGroups = Array.isArray(navRes.data) ? navRes.data : navRes.data.data || [];
     const salesGroups = navGroups.filter((g) => g.moduleId === 'sales' || String(g.id || '').startsWith('sales-'));
     assert.ok(salesGroups.length > 0, 'Sales navigation groups should be present');
-    const allPaths = salesGroups.flatMap((g) => [g.path, ...(g.children ?? []).map((c) => c.path)]);
+    const pathsOf = (g) => [g.path, ...(g.children ?? []).flatMap(pathsOf)];
+    const allPaths = salesGroups.flatMap(pathsOf);
     assert.ok(allPaths.includes('/sales/subscriptions'), `Orders menu must expose /sales/subscriptions, got ${JSON.stringify(allPaths)}`);
     assert.ok(allPaths.includes('/sales/subscription-plans'), 'Configuration menu must expose /sales/subscription-plans');
     assert.ok(allPaths.includes('/sales/subscription-close-reasons'), 'Configuration menu must expose /sales/subscription-close-reasons');

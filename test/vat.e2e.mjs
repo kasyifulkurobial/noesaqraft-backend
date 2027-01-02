@@ -72,7 +72,7 @@ test('Nusa ERP — PPN tax codes and taxed documents E2E (Phase 17.2a)', async (
     const hq = await prisma.company.findUniqueOrThrow({ where: { id: ctx.hq } });
     ctx.originalProfile = { npwp: hq.npwp, nitku: hq.nitku, isPkp: hq.isPkp };
     ctx.hadNoCodes = (await prisma.taxCode.count({ where: { companyId: ctx.hq } })) === 0;
-    await prisma.company.update({ where: { id: ctx.hq }, data: { isPkp: false } });
+    await prisma.company.update({ where: { id: ctx.hq }, data: { npwp: null, nitku: null, isPkp: false } });
     await prisma.moduleInstallation.updateMany({ where: { tenantId: ctx.tenantId, moduleId: 'invoicing' }, data: { status: 'INSTALLED' } });
 
     const c = await prisma.contact.create({ data: { tenantId: ctx.tenantId, companyId: ctx.hq, type: 'COMPANY', name: `Mitra PPN ${TAG}`, isCustomer: true, isVendor: true } });

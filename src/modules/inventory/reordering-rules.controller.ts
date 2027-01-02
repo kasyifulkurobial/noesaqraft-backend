@@ -23,6 +23,8 @@ import {
   UpdateReorderingRuleDto,
 } from './dto/inventory.dto';
 
+const mayOrder = (user: AuthenticatedRequestUser) => user.roles.includes('system-admin') || user.permissions.includes('purchase.create');
+
 @Controller('inventory')
 @UseGuards(AuthGuard, PermissionsGuard, InventoryActiveGuard)
 export class ReorderingRulesController {
@@ -37,7 +39,7 @@ export class ReorderingRulesController {
   @Post('reordering-rules')
   @RequirePermissions('inventory.warehouses.manage')
   create(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: CreateReorderingRuleDto) {
-    return this.reorderingRulesService.create(toActor(user), dto);
+    return this.reorderingRulesService.create(toActor(user), dto, mayOrder(user));
   }
 
   @Get('reordering-rules/:id')
@@ -53,7 +55,7 @@ export class ReorderingRulesController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateReorderingRuleDto,
   ) {
-    return this.reorderingRulesService.update(toActor(user), id, dto);
+    return this.reorderingRulesService.update(toActor(user), id, dto, mayOrder(user));
   }
 
   @Delete('reordering-rules/:id')
@@ -73,6 +75,14 @@ export class ReorderingRulesController {
   @RequirePermissions('inventory.warehouses.manage', 'purchase.create')
   runReplenishment(@CurrentUser() user: AuthenticatedRequestUser, @Body() dto: RunReplenishmentDto) {
     return this.reorderingRulesService.runReplenishment(toActor(user), dto);
+  }
+
+  /** What the scheduler does every hour, now (Odoo "Run Scheduler") */
+  @Post('replenishment/run-automatic')
+  @RequirePermissions('inventory.warehouses.manage', 'purchase.create')
+  runAutomatic(@CurrentUser() user: AuthenticatedRequestUser) {
+    const actor = toActor(user);
+    return this.reorderingRulesService.runAutomatic(actor, actor.userId);
   }
 }
 

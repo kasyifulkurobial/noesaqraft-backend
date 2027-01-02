@@ -43,6 +43,14 @@ export class BomLineDto {
 
   @IsUUID('all')
   uomId: string;
+
+  /** Kits only: percent of the price of a purchased kit */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber(MONEY)
+  @Min(0)
+  @Max(100)
+  costShare?: number;
 }
 
 export class BomOperationDto {
@@ -125,6 +133,18 @@ export class BomDto {
   autoResupply?: boolean;
 
   @IsOptional()
+  @IsInt({ message: 'The manufacturing lead time is a whole number of days' })
+  @Min(0)
+  @Max(3650)
+  produceDays?: number;
+
+  @IsOptional()
+  @IsInt({ message: 'The days to prepare are a whole number' })
+  @Min(0)
+  @Max(3650)
+  prepareDays?: number;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   version?: number;
@@ -149,6 +169,14 @@ export class BomDto {
   @ValidateNested({ each: true })
   @Type(() => BomByProductDto)
   byProducts?: BomByProductDto[];
+}
+
+export class QueryPreparationDaysDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.split(',') : value))
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  componentIds: string[];
 }
 
 export class QueryBomsDto {

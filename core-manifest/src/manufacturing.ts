@@ -1,4 +1,6 @@
 // Manufacturing (Odoo 19 `mrp`): work centers, bills of materials and manufacturing orders.
+import type { PageResult } from './accounting.js';
+import type { OperationSupplyDto } from './inventory.js';
 
 export type MrpProductionStatus = 'DRAFT' | 'CONFIRMED' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
 export type MrpWorkOrderStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE';
@@ -39,6 +41,8 @@ export interface MrpBomLineDto {
   /** Current cost of one line unit (average cost, else purchase price; a kit costs the sum of its components) */
   unitCost: string;
   lineCost: string;
+  /** Kits: percent of the price of a purchased kit this component carries; 0 on every line = split evenly */
+  costShare: string;
 }
 
 export interface MrpBomByProductDto {
@@ -80,6 +84,10 @@ export interface MrpBomListItemDto {
   makeToOrder: boolean;
   /** Subcontract recipe: confirming a purchase order sends the missing components to the vendor */
   autoResupply: boolean;
+  /** Days one run takes */
+  produceDays: number;
+  /** Days needed before the run to get the components */
+  prepareDays: number;
   revision: number;
   componentCount: number;
   operationCount: number;
@@ -114,8 +122,10 @@ export interface MrpBomPayload {
   type?: MrpBomType;
   makeToOrder?: boolean;
   autoResupply?: boolean;
+  produceDays?: number;
+  prepareDays?: number;
   version?: number;
-  lines: Array<{ componentId: string; quantity: number; uomId: string }>;
+  lines: Array<{ componentId: string; quantity: number; uomId: string; costShare?: number }>;
   operations?: Array<{ name: string; workCenterId: string; minutes: number }>;
   byProducts?: Array<{ productId: string; quantity: number; uomId: string; costShare: number }>;
   subcontractorIds?: string[];
@@ -231,6 +241,8 @@ export interface MrpWorkOrderDto {
 }
 
 export interface MrpProductionDetailDto extends MrpProductionListItemDto {
+  /** Incoming goods that were set aside for its components */
+  allocated: OperationSupplyDto[];
   bomId: string;
   uomId: string;
   componentLocationId: string;
@@ -389,4 +401,136 @@ export interface MrpResupplyResultDto {
   operationId: string;
   documentNumber: string;
   lines: Array<{ productName: string; quantity: string; uomSymbol: string; lotNumber: string | null }>;
+}
+
+// Master Production Schedule (Odoo 19 `mrp_mps`): per product and warehouse, what is expected to leave and what has to arrive
+
+export type MpsScale = 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
+/** MANUAL: ordered from the schedule; AUTOMATIC: ordered by the scheduler once it is due; NEVER: planned only */
+export type MpsTrigger = 'MANUAL' | 'AUTOMATIC' | 'NEVER';
+/** How a product is replenished: by its bill of materials, from a vendor, from another warehouse, or (a kit) through its components */
+export type MpsMethod = 'MANUFACTURE' | 'BUY' | 'TRANSFER' | 'KIT';
+/**
+ * TO_LAUNCH: still to be ordered (or nothing to order yet); LAUNCHED: what is on its way covers the plan;
+ * TO_RELAUNCH: ordered before, but the plan now asks for more; TO_CORRECT: more is on its way than planned.
+ */
+export type MpsCellState = 'TO_LAUNCH' | 'LAUNCHED' | 'TO_RELAUNCH' | 'TO_CORRECT';
+export type MpsView = 'ALL' | 'TO_REPLENISH' | 'TOO_LOW' | 'TOO_HIGH' | 'LOW_FORECAST' | 'COMPONENTS';
+export type MpsFlow = 'DEMAND' | 'INDIRECT' | 'REPLENISHMENT';
+
+/** Calendar days of the business time zone, YYYY-MM-DD, both included */
+export interface MpsPeriodDto {
+  start: string;
+  end: string;
+}
+
+/** Quantities are in the base unit of the product */
+export interface MpsCellDto {
+  startingStock: number;
+  /** Deliveries, done and open */
+  actualDemand: number;
+  /** Used by manufacturing orders and subcontractors, done and open */
+  indirectActual: number;
+  lastYear: number;
+  twoYearsAgo: number;
+  forecast: number;
+  /** What the planned production of other scheduled products needs */
+  indirectDemand: number;
+  /** Receipts, requests for quotation, transfers in and manufacturing orders */
+  incoming: number;
+  toReplenish: number;
+  /** The quantity to replenish was typed over the computed one */
+  isManual: boolean;
+  forecastedStock: number;
+  /** Starting stock less the actual demand, plus what is replenished */
+  availableToPromise: number;
+  state: MpsCellState;
+  /** Has to be ordered now to arrive in time */
+  isDue: boolean;
+  /** The first period that still needs an order */
+  isNext: boolean;
+}
+
+export interface MpsScheduleDto {
+  id: string;
+  productId: string;
+  productName: string;
+  productSku: string | null;
+  uomSymbol: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  bomId: string | null;
+  vendorId: string | null;
+  vendorName: string | null;
+  safetyStock: number;
+  minToReplenish: number;
+  trigger: MpsTrigger;
+  /** Typed lead time; null follows the bill of materials, the vendor or the reordering rule */
+  leadTimeDays: number | null;
+  /** The lead time the plan uses */
+  effectiveLeadDays: number;
+  method: MpsMethod | null;
+  /** The bill of materials, vendor or warehouse it is replenished from */
+  sourceLabel: string | null;
+  /** A component of another scheduled product */
+  isComponent: boolean;
+  version: number;
+  cells: MpsCellDto[];
+}
+
+export interface MpsPlanDto extends PageResult<MpsScheduleDto> {
+  scale: MpsScale;
+  periods: MpsPeriodDto[];
+  counts: Record<MpsView, number>;
+}
+
+export interface SaveMpsSchedulePayload {
+  productId: string;
+  warehouseId: string;
+  /** Chosen recipe: its stocked components are scheduled too */
+  bomId?: string | null;
+  vendorId?: string | null;
+  safetyStock: number;
+  minToReplenish: number;
+  trigger: MpsTrigger;
+  leadTimeDays?: number | null;
+}
+export type UpdateMpsSchedulePayload = Omit<SaveMpsSchedulePayload, 'productId' | 'warehouseId'> & { version: number };
+
+export interface MpsCellPayload {
+  /** First day of the period */
+  start: string;
+  forecast?: number;
+  /** null goes back to the computed quantity */
+  replenish?: number | null;
+}
+export interface SaveMpsCellsPayload {
+  scale: MpsScale;
+  cells: MpsCellPayload[];
+}
+
+export interface MpsReplenishPayload {
+  scale: MpsScale;
+  /** Leave out to go through every schedule */
+  scheduleIds?: string[];
+  /** DUE: every period that has to be ordered now; NEXT: the first period that still needs an order */
+  mode: 'DUE' | 'NEXT';
+}
+
+export type MpsDocumentKind = 'MANUFACTURING_ORDER' | 'PURCHASE_ORDER' | 'TRANSFER';
+export interface MpsReplenishResultDto {
+  documents: Array<{ kind: MpsDocumentKind; id: string; number: string; label: string }>;
+  /** Products that could not be ordered, and why */
+  skipped: Array<{ productName: string; reason: string }>;
+}
+
+export interface MpsDocumentDto {
+  kind: MpsDocumentKind;
+  id: string;
+  number: string;
+  status: string;
+  date: string;
+  quantity: number;
+  isDone: boolean;
 }

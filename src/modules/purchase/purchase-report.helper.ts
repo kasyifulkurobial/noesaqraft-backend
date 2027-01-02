@@ -107,12 +107,12 @@ export function buildPurchaseReportLineWhere(
   const dateRange = gte || lte ? { ...(gte ? { gte } : {}), ...(lte ? { lte } : {}) } : undefined;
   const search = filters.search?.trim();
 
-  const orderWhere: Prisma.PurchaseOrderWhereInput = {
+    const orderWhere: Prisma.PurchaseOrderWhereInput = {
     tenantId,
     companyId,
     ...(statusFilterFor(scope) ? { status: statusFilterFor(scope) } : {}),
     ...(filters.vendorId ? { vendorId: filters.vendorId } : {}),
-    ...(filters.buyerId ? { createdById: filters.buyerId } : {}),
+    ...(filters.buyerId ? { OR: [{ buyerId: filters.buyerId }, { buyerId: null, createdById: filters.buyerId }] } : {}),
     ...(dateRange
       ? dateField === 'confirmationDate'
         ? { OR: [{ confirmedAt: dateRange }, { confirmedAt: null, status: 'CONFIRMED', orderDate: dateRange }] }
@@ -153,6 +153,8 @@ export const PURCHASE_REPORT_LINE_INCLUDE = {
       vendorNameSnapshot: true,
       companyId: true,
       company: { select: { id: true, name: true } },
+      buyerId: true,
+      buyer: { select: { id: true, fullName: true } },
       createdById: true,
       createdBy: { select: { id: true, fullName: true } },
       vendor: {
@@ -240,10 +242,13 @@ function bucketOf(dim: PurchasePivotDimension, line: LoadedPurchaseReportLine): 
       const code = po.vendor?.addresses?.[0]?.countryCode?.trim().toUpperCase();
       return code ? { key: code, label: countryLabel(code) } : { key: NONE, label: 'No country' };
     }
-    case 'buyer':
-      return po.createdById
-        ? { key: po.createdById, label: po.createdBy?.fullName || 'Unknown buyer' }
+    case 'buyer': {
+      const buyerKey = po.buyerId ?? po.createdById;
+      const buyerLabel = po.buyer?.fullName ?? po.createdBy?.fullName;
+      return buyerKey
+        ? { key: buyerKey, label: buyerLabel || 'Unknown buyer' }
         : { key: NONE, label: 'Unassigned' };
+    }
     case 'product':
       return line.productId
         ? { key: line.productId, label: line.productNameSnapshot || 'Unknown product' }
@@ -465,7 +470,7 @@ export function mapPurchaseReportLines(
       productName: line.productNameSnapshot,
       productSku: line.productSkuSnapshot,
       categoryName: line.product?.category?.name ?? null,
-      buyerName: po.createdBy?.fullName ?? null,
+      buyerName: po.buyer?.fullName ?? po.createdBy?.fullName ?? null,
       uomName: line.uom?.name ?? line.uomNameSnapshot,
       qtyOrdered: round4(m.qtyOrdered),
       qtyReceived: round4(m.qtyReceived),

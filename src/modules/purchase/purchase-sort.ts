@@ -7,4 +7,5 @@ export const PURCHASE_SORT: Record<string, string> = {
   expectedArrivalDate: 'expectedArrivalDate',
   totalAmount: 'totalAmount',
   status: 'status',
+  priority: 'priority',
 };

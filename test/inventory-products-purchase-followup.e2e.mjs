@@ -185,10 +185,11 @@ test('Inventory / Products / Purchase follow-up audit', async (t) => {
     assert.equal((await prisma.warehouse.findUnique({ where: { id: w.data.id } })).isActive, true);
   });
 
-  await t.test('IN-E — without a warehouse, the default operation type is chosen deterministically (lowest sequence, then oldest)', async () => {
+  await t.test('IN-E — without a warehouse, the operation type of the oldest warehouse is chosen, and always the same one', async () => {
     const p = await product('DEF');
+    const main = await prisma.warehouse.findFirstOrThrow({ where: { companyId: HQ, isActive: true, stockLocationId: { not: null } }, orderBy: { createdAt: 'asc' } });
     for (const type of ['RECEIPT', 'DELIVERY']) {
-      const candidates = await prisma.operationTypeConfig.findMany({ where: { companyId: HQ, type, isActive: true }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], take: 1 });
+      const candidates = await prisma.operationTypeConfig.findMany({ where: { companyId: HQ, type, isActive: true, warehouseId: main.id }, orderBy: [{ sequence: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], take: 1 });
       if (candidates.length === 0) continue;
       const expected = candidates[0];
       // Rewriting the winning row moves it in the table heap: before the fix the choice then flipped to another warehouse
@@ -198,7 +199,7 @@ test('Inventory / Products / Purchase follow-up audit', async (t) => {
       const row = await prisma.stockOperation.findUnique({ where: { id: r.data.id } });
       const side = type === 'RECEIPT' ? row.destinationLocationId : row.sourceLocationId;
       const want = type === 'RECEIPT' ? expected.defaultDestinationLocationId : expected.defaultSourceLocationId;
-      if (want) assert.equal(side, want, `${type} uses ${expected.name} (sequence ${expected.sequence}, oldest)`);
+      if (want) assert.equal(side, want, `${type} uses ${expected.name} of ${main.code}`);
       await api('POST', `/inventory/operations/${r.data.id}/cancel`, { ...A, body: { version: r.data.version } });
     }
   });

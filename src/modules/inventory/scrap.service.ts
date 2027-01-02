@@ -13,6 +13,7 @@ import { nextCompanySequence } from '../../common/sql/company-sequence';
 import { AuditService } from '../../core/audit/audit.service';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { WarehousesService } from './warehouses.service';
+import { ReorderingRulesService } from './reordering-rules.service';
 import { InventoryValuationService, assertStockValueFits } from './inventory-valuation.service';
 import { ZERO, toBaseQuantity, formatQuantity, OWNED_LOCATION_TYPES } from './inventory.constants';
 import {
@@ -54,6 +55,7 @@ export class ScrapService {
     private readonly ledger: StockLedgerRepository,
     private readonly warehouses: WarehousesService,
     private readonly valuation: InventoryValuationService,
+    private readonly reordering: ReorderingRulesService,
   ) { }
 
   async findAll(actor: InventoryActor, q: QueryScrapOrdersDto): Promise<PaginatedResult<ScrapOrderDto>> {
@@ -113,8 +115,9 @@ export class ScrapService {
     return this.toScrapDto(row);
   }
 
-  async create(actor: InventoryActor, dto: CreateScrapOrderDto): Promise<ScrapOrderDto> {
-    const { tenantId, companyId, userId } = actor;
+  /** The checked columns of a draft, for a new order and for a change to one */
+  private async orderData(actor: InventoryActor, dto: CreateScrapOrderDto) {
+    const { tenantId, companyId } = actor;
 
     const product = await this.prisma.product.findFirst({
       where: { id: dto.productId, tenantId, companyId },
@@ -213,6 +216,24 @@ export class ScrapService {
     const totalCost = unitCost.mul(scrapQty).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     assertStockValueFits(totalCost, product.name);
 
+    return {
+      productId: product.id,
+      lotId,
+      sourceLocationId,
+      scrapLocationId,
+      quantity: scrapQty,
+      uomId: uom.id,
+      unitCost,
+      totalCost,
+      reason: dto.reason?.trim() || null,
+      origin: dto.origin?.trim() || null,
+      shouldReplenish: dto.shouldReplenish ?? false,
+    };
+  }
+
+  async create(actor: InventoryActor, dto: CreateScrapOrderDto): Promise<ScrapOrderDto> {
+    const { tenantId, companyId, userId } = actor;
+    const data = await this.orderData(actor, dto);
     const scrapId = await this.prisma.$transaction(async (tx) => {
       const scrapNumber = await this.generateScrapNumber(tx, tenantId, companyId);
       const row = await tx.scrapOrder.create({
@@ -220,16 +241,7 @@ export class ScrapService {
           tenantId,
           companyId,
           scrapNumber,
-          productId: product.id,
-          lotId,
-          sourceLocationId,
-          scrapLocationId,
-          quantity: scrapQty,
-          uomId: uom.id,
-          unitCost,
-          totalCost,
-          reason: dto.reason?.trim() || null,
-          origin: dto.origin?.trim() || null,
+          ...data,
           status: 'DRAFT',
           createdById: userId,
         },
@@ -244,7 +256,7 @@ export class ScrapService {
       action: 'inventory.scrap.created',
       entity: 'ScrapOrder',
       entityId: scrapId,
-      payload: { productId: product.id, quantity: scrapQty.toString(), lotId },
+      payload: { productId: data.productId, quantity: data.quantity.toString(), lotId: data.lotId },
     });
 
     if (dto.autoValidate) {
@@ -252,6 +264,17 @@ export class ScrapService {
     }
 
     return this.findById(actor, scrapId);
+  }
+
+  async update(actor: InventoryActor, id: string, dto: CreateScrapOrderDto): Promise<ScrapOrderDto> {
+    const { tenantId, companyId, userId } = actor;
+    const existing = await this.findById(actor, id);
+    if (existing.status !== 'DRAFT') throw new BadRequestException('Only a draft scrap order can be changed');
+    const data = await this.orderData(actor, dto);
+    const { count } = await this.prisma.scrapOrder.updateMany({ where: { id, tenantId, companyId, status: 'DRAFT' }, data });
+    if (count === 0) throw new ConflictException(`Scrap order ${existing.scrapNumber} was changed by someone else and can no longer be edited`);
+    await this.audit.log({ tenantId, companyId, userId, action: 'inventory.scrap.updated', entity: 'ScrapOrder', entityId: id, payload: { productId: data.productId, quantity: data.quantity.toString(), lotId: data.lotId } });
+    return this.findById(actor, id);
   }
 
   async validate(actor: InventoryActor, id: string, dto: ValidateScrapOrderDto): Promise<ScrapOrderDto> {
@@ -277,13 +300,13 @@ export class ScrapService {
 
       // 1b. Claim the order while it is still a draft. The status read above was outside this transaction: a double click or
       // a second session passes it too, and would scrap the stock twice. The conditional update waits for the first
-      // transaction's row lock and then matches nothing.
+      // transaction's row lock and then matches nothing. `updatedAt`: nor may the order have been edited since it was read.
       const claimed = await tx.scrapOrder.updateMany({
-        where: { id: existing.id, tenantId, companyId, status: 'DRAFT' },
+        where: { id: existing.id, tenantId, companyId, status: 'DRAFT', updatedAt: existing.updatedAt },
         data: { validatedById: userId },
       });
       if (claimed.count === 0) {
-        throw new ConflictException(`Scrap order ${existing.scrapNumber} was already validated or cancelled by someone else`);
+        throw new ConflictException(`Scrap order ${existing.scrapNumber} was changed, validated or cancelled by someone else`);
       }
 
       const baseQty = toBaseQuantity(
@@ -352,7 +375,7 @@ export class ScrapService {
       // Only free stock is scrapped: for a lot the pieces have to cover it (the check above said it is free), never an unallocated rest
       if (baseQty.gt(got)) {
         if (existing.lotId) throw new BadRequestException(`Insufficient free stock for Lot/Serial "${existing.lot?.lotNumber}" at the source location`);
-        pieces.push({ locationId: existing.sourceLocationId, base: baseQty.sub(got) });
+        pieces.push({ locationId: existing.sourceLocationId, packageId: null, base: baseQty.sub(got) });
       }
       let movement: { id: string } | null = null;
       let quantityLeft = existing.quantity;
@@ -377,6 +400,7 @@ export class ScrapService {
             lotId: existing.lotId,
             lotNumberSnapshot: existing.lot?.lotNumber ?? null,
             sourceLocationId: piece.locationId === existing.sourceLocationId ? null : piece.locationId,
+            packageId: piece.packageId,
           },
         });
         const created = await tx.stockMovement.create({
@@ -387,6 +411,7 @@ export class ScrapService {
             operationLineId: line.id,
             productId: existing.productId,
             sourceLocationId: piece.locationId,
+            packageId: piece.packageId,
             destinationLocationId: existing.scrapLocationId,
             quantity,
             uomId: existing.uomId,
@@ -442,7 +467,10 @@ export class ScrapService {
       payload: { scrapNumber: existing.scrapNumber },
     });
 
-    return this.findById(actor, id);
+    const scrapped = await this.findById(actor, id);
+    if (!existing.shouldReplenish) return scrapped;
+    const quantity = toBaseQuantity(existing.quantity, existing.uom.conversionFactor, existing.product.baseUom.conversionFactor);
+    return { ...scrapped, replenishment: await this.reordering.replenishScrap(actor, existing.productId, existing.sourceLocationId, quantity) };
   }
 
   async cancel(actor: InventoryActor, id: string): Promise<ScrapOrderDto> {
@@ -539,6 +567,8 @@ export class ScrapService {
       unitCost: r.unitCost.toFixed(2),
       totalCost: r.totalCost.toFixed(2),
       reason: r.reason,
+      shouldReplenish: r.shouldReplenish,
+      stockOperationNumber: r.stockOperation?.documentNumber ?? null,
       status: r.status as 'DRAFT' | 'VALIDATED' | 'CANCELLED',
       origin: r.origin,
       stockOperationId: r.stockOperationId,

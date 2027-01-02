@@ -85,7 +85,7 @@ export class InventoryRevaluationService implements OnModuleInit {
       FROM mod_inventory_movements m
       JOIN mod_inventory_locations s ON s.id = m."sourceLocationId"
       JOIN mod_inventory_locations d ON d.id = m."destinationLocationId"
-      WHERE m."companyId" = ${companyId} AND m."productId" = ${productId}`;
+      WHERE m."companyId" = ${companyId} AND m."productId" = ${productId} AND m."ownerId" IS NULL`;
     return new Prisma.Decimal(row?.qty ?? 0);
   }
 

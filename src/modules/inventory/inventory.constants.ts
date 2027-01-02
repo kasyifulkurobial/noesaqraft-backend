@@ -22,6 +22,7 @@ export const OPERATION_SEQUENCE: Record<StockOperationType, { sequenceType: stri
   INTERNAL_TRANSFER: { sequenceType: 'STOCK_TRANSFER', prefix: 'INT' },
   ADJUSTMENT: { sequenceType: 'STOCK_ADJUSTMENT', prefix: 'ADJ' },
   PRODUCTION: { sequenceType: 'STOCK_PRODUCTION', prefix: 'PRD' },
+  DROPSHIP: { sequenceType: 'STOCK_DROPSHIP', prefix: 'DS' },
 };
 
 export type OperationAction = 'create' | 'validate' | 'cancel';
@@ -33,6 +34,7 @@ export const OPERATION_PERMISSIONS: Record<StockOperationType, Record<OperationA
   INTERNAL_TRANSFER: { create: 'inventory.transfers.create', validate: 'inventory.transfers.validate', cancel: 'inventory.manage' },
   ADJUSTMENT: { create: 'inventory.adjustments.manage', validate: 'inventory.adjustments.manage', cancel: 'inventory.manage' },
   PRODUCTION: { create: 'inventory.manage', validate: 'inventory.manage', cancel: 'inventory.manage' },
+  DROPSHIP: { create: 'inventory.deliveries.create', validate: 'inventory.deliveries.create', cancel: 'inventory.manage' },
 };
 
 const ZERO = new Prisma.Decimal(0);
@@ -59,6 +61,11 @@ export function roundToPrecision(quantity: Prisma.Decimal, precision: Prisma.Dec
   if (!precision || !new Prisma.Decimal(precision).gt(0)) return quantity;
   const step = new Prisma.Decimal(precision);
   return quantity.div(step).toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP).mul(step);
+}
+
+/** Round up to what the unit can count, for a need that may not fall short */
+export function ceilToPrecision(quantity: Prisma.Decimal, precision: Prisma.Decimal): Prisma.Decimal {
+  return precision.gt(0) ? quantity.div(precision).toDecimalPlaces(0, Prisma.Decimal.ROUND_UP).mul(precision) : quantity;
 }
 
 /** Convert a quantity in `lineFactor` units to the product base unit (6 dp, half-up). */

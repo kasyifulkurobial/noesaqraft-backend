@@ -54,6 +54,8 @@ export interface CommercialPdfDocument {
     /** e.g. "NPWP 0012345678901000" */
     taxId?: string | null;
   };
+  /** The vendor ships straight to this customer */
+  shipTo?: { name: string; address?: string | null; phone?: string | null } | null;
   creatorName?: string | null;
   /** Printed under the document details when set */
   paymentTermName?: string | null;
@@ -273,7 +275,7 @@ export class PdfService {
         .fontSize(12)
         .font('Helvetica-Bold')
         .fillColor(accentColor)
-        .text(docData.documentNumber, 300, 70, { align: 'right', width: 255 });
+        .text(docData.documentNumber, 300, doc.y + 2, { align: 'right', width: 255 });
 
       doc.rect(40, headerBottom + 8, 515, 1).fill('#E4EAE3');
 
@@ -309,6 +311,14 @@ export class PdfService {
       }
       if (docData.partner.email) {
         doc.text(`Email: ${docData.partner.email}`, 40, partnerCurrentY);
+      }
+      if (docData.shipTo) {
+        partnerCurrentY += (docData.partner.email ? 12 : 0) + 6;
+        doc.fontSize(9).font('Helvetica-Bold').fillColor(primaryColor).text('KIRIM LANGSUNG KE:', 40, partnerCurrentY);
+        doc.fontSize(9.5).fillColor('#1A2E24').text(docData.shipTo.name, 40, partnerCurrentY + 13, { width: 240 });
+        doc.fontSize(8.5).font('Helvetica').fillColor(mutedColor);
+        for (const text of [docData.shipTo.address, docData.shipTo.phone && `Telp: ${docData.shipTo.phone}`]) if (text) doc.text(text, 40, doc.y + 1, { width: 240 });
+        partnerCurrentY = doc.y;
       }
 
       // Right Box: Document Metadata Table

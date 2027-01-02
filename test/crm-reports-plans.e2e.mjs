@@ -307,13 +307,13 @@ test('CRM reports, activity plans, recurring plans and settings', async (t) => {
 
     const byType = await api('GET', `/crm/reports/activities-analysis?rowBy=type&colBy=state&userId=${ctx.adminId}&dateFrom=${day(-3)}&dateTo=${day(5)}`, A());
     ok(byType, 'by type x state');
-    const cell = (type, state) => byType.data.groups.find((g) => g.rowKey === type.id && g.colKey === state);
+    const cell = (type, state) => byType.data.groups.find((g) => g.rowLabel === type.name && g.colKey === state);
     assert.equal(cell(ctx.typeCall, 'overdue').count, 1);
     assert.equal(cell(ctx.typeCall, 'today').count, 1);
     assert.equal(cell(ctx.typeMail, 'planned').count, 1);
     assert.equal(cell(ctx.typeMail, 'done').doneCount, 1);
     assert.equal(cell(ctx.typeCall, 'overdue').colLabel, 'Overdue');
-    assert.ok(!byType.data.groups.some((g) => g.rowKey === ctx.typeCall.id && g.colKey === 'planned'), 'the cancelled one is left out');
+    assert.ok(!byType.data.groups.some((g) => g.rowLabel === ctx.typeCall.name && g.colKey === 'planned'), 'the cancelled one is left out');
 
     const byUser = await api('GET', `/crm/reports/activities-analysis?rowBy=user&typeId=${ctx.typeCall.id}`, A());
     assert.deepEqual(byUser.data.groups.map((g) => [g.rowKey, g.count]), [[ctx.adminId, 2], [ctx.noPermUser, 1]].sort((a, b) => b[1] - a[1]));

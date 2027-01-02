@@ -1,8 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type {
   InventoryOverviewDto,
   LinkedOperationsSummaryDto,
   PaginatedResult,
+  ProductQuantityDto,
   ProductStockSummaryDto,
   StockBalanceRowDto,
   StockMovementDto,
@@ -12,15 +14,16 @@ import type {
   StockMovesAnalysisDto,
 } from '@nusa-erp/core-manifest';
 import { PrismaService } from '../../core/prisma/prisma.service';
+import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { StockOperationsRepository } from './stock-operations.repository';
 import { InventoryValuationService } from './inventory-valuation.service';
 import { QueryMovementsDto, QueryStockDto, QueryValuationDto, QueryValuationLayersDto, QueryMovesAnalysisDto } from './dto/inventory.dto';
 import { buildOperationCards, operationCardTotal } from './operation-dashboard';
+import { WarehousesService } from './warehouses.service';
 
 /** Cards the overview shows unless the caller asks for more */
 const DEFAULT_OVERVIEW_CARDS = 60;
-import { endOfLocalDay, startOfLocalDay } from '../../common/date-range';
 
 @Injectable()
 export class InventoryReportsService {
@@ -29,9 +32,11 @@ export class InventoryReportsService {
     private readonly ledger: StockLedgerRepository,
     private readonly operations: StockOperationsRepository,
     private readonly valuation: InventoryValuationService,
+    private readonly warehouses: WarehousesService,
   ) {}
 
   async overview(tenantId: string, companyId: string, cardLimit = DEFAULT_OVERVIEW_CARDS, warehouseId?: string): Promise<InventoryOverviewDto> {
+    await this.warehouses.ensureOperationTypes(this.prisma, tenantId, companyId);
     const [warehouseCount, stockedProductCount, warehouses, openOperations, recentMovements, configs] =
       await Promise.all([
         this.prisma.warehouse.count({ where: { tenantId, companyId, isActive: true } }),
@@ -55,6 +60,7 @@ export class InventoryReportsService {
             operationTypeId: true,
             scheduledDate: true,
             backorderOfId: true,
+            batchId: true,
           },
         }),
         this.operations.recentMovements(tenantId, companyId, 8),
@@ -95,13 +101,15 @@ export class InventoryReportsService {
       pendingDeliveries: countByType('DELIVERY'),
       pendingTransfers: countByType('INTERNAL_TRANSFER'),
       pendingAdjustments: countByType('ADJUSTMENT'),
+      pendingDropships: countByType('DROPSHIP'),
       recentMovements,
       operationCards: buildOperationCards(warehouses, openOperations, mappedConfigs, new Date(), cardLimit, warehouseId),
       operationCardsTotal: operationCardTotal(warehouses, mappedConfigs, warehouseId),
     };
   }
 
-  async stock(companyId: string, q: QueryStockDto): Promise<PaginatedResult<StockBalanceRowDto>> {
+  async stock(tenantId: string, companyId: string, q: QueryStockDto & { packageIds?: string[] }): Promise<PaginatedResult<StockBalanceRowDto>> {
+    const at = q.date ? endOfLocalDay(q.date) : undefined;
     const groupBy = q.groupBy ?? 'product';
     const page = q.page ?? 1;
     const limit = q.limit ?? 50;
@@ -109,13 +117,21 @@ export class InventoryReportsService {
       warehouseId: q.warehouseId,
       locationId: q.locationId,
       productId: q.productId,
+      lotId: q.lotId,
+      packageIds: q.packageIds,
       search: q.search?.trim() || undefined,
+      at,
       page,
       limit,
     });
+    const productIds = [...new Set(rows.flatMap((r) => (r.productId ? [r.productId] : [])))];
+    const costs = at ? await this.valuation.unitCostsAt(companyId, productIds, at) : await this.valuation.unitCosts(tenantId, companyId, productIds);
     return {
       items: rows.map((r) => ({
-        key: [r.productId, r.warehouseId, r.locationId].filter(Boolean).join(':') || 'unassigned',
+        unitCost: (costs.get(r.productId ?? '') ?? new Prisma.Decimal(0)).toFixed(2),
+        // Goods of others are not ours to value
+        value: r.onHand.mul(r.ownerId ? 0 : (costs.get(r.productId ?? '') ?? 0)).toFixed(2),
+        key: [r.productId, r.warehouseId, r.locationId, r.lotId, r.packageId, r.ownerId].filter(Boolean).join(':') || 'unassigned',
         productId: r.productId,
         productName: r.productName,
         productSku: r.productSku,
@@ -125,6 +141,12 @@ export class InventoryReportsService {
         warehouseName: r.warehouseName,
         locationId: r.locationId,
         locationCode: r.locationCode,
+        lotId: r.lotId,
+        lotNumber: r.lotNumber,
+        packageId: r.packageId,
+        packageNumber: r.packageNumber,
+        ownerId: r.ownerId,
+        ownerName: r.ownerName,
         onHand: r.onHand.toString(),
         reserved: r.reserved.toString(),
         available: r.onHand.sub(r.reserved).toString(),
@@ -163,6 +185,12 @@ export class InventoryReportsService {
       available: totals.onHand.sub(totals.reserved).toString(),
       movementCount,
     };
+  }
+
+  /** On hand and forecast of the products of a list; with `grouped`, a product stands for all variants of its template */
+  async productQuantities(companyId: string, ids: string[], grouped: boolean): Promise<ProductQuantityDto[]> {
+    const rows = await this.ledger.quantitiesOf(companyId, ids, grouped);
+    return rows.map((r) => ({ productId: r.id, onHand: r.onHand.toString(), forecasted: r.onHand.add(r.open).toString() }));
   }
 
   linkedToSalesOrder(tenantId: string, companyId: string, salesOrderId: string): Promise<LinkedOperationsSummaryDto> {

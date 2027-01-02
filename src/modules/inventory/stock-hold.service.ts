@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StockLedgerRepository } from './stock-ledger.repository';
 import { LotFefoService, lotAtKey } from './lot-fefo.service';
+import { StockAllocationLedgerService, addTo, type Quantities } from './stock-allocation-ledger.service';
 import { toBaseQuantity } from './inventory.constants';
 import type { InventoryActor } from './inventory-access';
 
@@ -23,13 +24,14 @@ export class StockHoldService {
   constructor(
     private readonly ledger: StockLedgerRepository,
     private readonly fefo: LotFefoService,
+    private readonly allocations: StockAllocationLedgerService,
   ) {}
 
   /**
    * Replace the holds of `sourceId` at `locationId` with what is available now, up to each wanted quantity.
-   * Returns the held quantity per product in the unit of the want (so a screen can show "held 3 of 4").
+   * Returns the held quantity per product in the unit of the want (so a screen can show "held 3 of 4"). `change`: no more than what it held before plus that.
    */
-  async reserve(tx: Prisma.TransactionClient, actor: InventoryActor, req: { sourceType: string; sourceId: string; locationId: string; wants: StockHoldWant[] }): Promise<Map<string, Prisma.Decimal>> {
+  async reserve(tx: Prisma.TransactionClient, actor: InventoryActor, req: { sourceType: string; sourceId: string; locationId: string; wants: StockHoldWant[]; change?: Quantities }): Promise<Map<string, Prisma.Decimal>> {
     const { tenantId, companyId } = actor;
     const location = await tx.stockLocation.findFirst({ where: { id: req.locationId, tenantId, companyId, isActive: true, type: 'INTERNAL' }, select: { id: true } });
     if (!location) throw new BadRequestException('The location was not found, is inactive, or is not an internal location of this company');
@@ -40,12 +42,15 @@ export class StockHoldService {
     ]);
     // Per-product locks keep two orders from holding the same last units
     await this.ledger.lockProducts(tx, companyId, productIds);
+    const limits = req.change && (await this.allocations.limitsOf(tx, companyId, req.sourceId, req.change));
     await tx.stockHold.deleteMany({ where: { companyId, sourceType: req.sourceType, sourceId: req.sourceId } });
     const [onHand, reserved] = await Promise.all([
       this.ledger.onHandAtLocation(tx, companyId, location.id, productIds),
       this.ledger.reservedAtLocation(tx, companyId, location.id, productIds),
     ]);
-    const free = new Map(productIds.map((id) => [id, Prisma.Decimal.max(ZERO, (onHand.get(id) ?? ZERO).sub(reserved.get(id) ?? ZERO))]));
+    const needOf = (w: StockHoldWant) => toBaseQuantity(w.quantity, uoms.find((u) => u.id === w.uomId)?.conversionFactor ?? ZERO, products.find((p) => p.id === w.productId)?.baseUom.conversionFactor ?? new Prisma.Decimal(1));
+    const needs = req.wants.reduce((sum, w) => addTo(sum, w.productId, needOf(w)), new Map() as Quantities);
+    const free = await this.allocations.cap(tx, companyId, req.sourceId, new Map(productIds.map((id) => [id, (onHand.get(id) ?? ZERO).sub(reserved.get(id) ?? ZERO)])), needs, limits);
     const held = new Map<string, Prisma.Decimal>();
     const rows: Prisma.StockHoldCreateManyInput[] = [];
     // Lots already picked by earlier wants of this call, by lotAtKey (two wants of one tracked product must not take the same lot twice)
@@ -54,7 +59,7 @@ export class StockHoldService {
       const product = products.find((p) => p.id === w.productId);
       const uom = uoms.find((u) => u.id === w.uomId);
       if (!product || !uom || !w.quantity.gt(0)) continue;
-      const need = toBaseQuantity(w.quantity, uom.conversionFactor, product.baseUom.conversionFactor);
+      const need = needOf(w);
       const take = Prisma.Decimal.min(need, free.get(w.productId) ?? ZERO);
       if (!take.gt(0)) continue;
       // Tracked products are held lot by lot, earliest expiry first, never a lot another document holds or one that expired
